@@ -20,6 +20,7 @@ enum class Screen
 	Home,
 	Library,
 	GameDetail,
+	Patches,
 	TexturePacks,
 	PauseOverlay,
 	MemoryCards,
@@ -322,6 +323,7 @@ private:
 	void HandleHome(const LogicalInput& in);
 	void HandleLibrary(const LogicalInput& in);
 	void HandleGameDetail(const LogicalInput& in);
+	void HandlePatches(const LogicalInput& in);
 	void HandleTexturePacks(const LogicalInput& in);
 	void HandlePause(const LogicalInput& in);
 	void HandleMemoryCards(const LogicalInput& in);
@@ -367,6 +369,7 @@ private:
 
 	std::vector<FilterOption> Filters() const;
 	std::vector<const GameEntry*> VisibleGames() const;
+	std::vector<SettingCategory> VisibleSettingsCategories() const;
 	const GameEntry* FindGame(const std::string& id) const;
 	bool GameLaunchable(const GameEntry& game) const;
 	void SyncLibraryFocus();
@@ -402,6 +405,7 @@ private:
 	std::string m_pending_scan_added_path;
 	std::string m_detail_game_id;
 	int m_detail_index = 0;
+	int m_patch_index = 0;
 	int m_texture_index = 0;
 	int m_pause_index = 0;
 	Screen m_pause_return_screen = Screen::Home;
@@ -411,6 +415,7 @@ private:
 	Screen m_memory_return_screen = Screen::Home;
 	Screen m_settings_return_screen = Screen::Home;
 	std::string m_settings_game_id;
+	bool m_show_advanced_settings = false;
 	int m_settings_zone = 0; // 0 categories, 1 items
 	int m_settings_category = 0;
 	std::map<std::string, int> m_settings_item_by_category;

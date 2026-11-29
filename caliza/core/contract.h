@@ -87,6 +87,7 @@ enum class CommandType
 	ResetControlBindings,
 	SetAccessibility,
 	FetchOnlinePatches,
+	DownloadCovers,
 	RetryTexturePackCatalog,
 	DownloadTexturePack,
 	ImportTexturePack,
@@ -291,7 +292,17 @@ struct TexturePacks
 	OperationStatus operation;
 	std::string installed_name;
 	bool installed = false;
+	bool enabled = false;
 	bool removable = false;
+};
+
+struct GamePatchEntry
+{
+	std::string name;
+	std::string description;
+	std::string file;
+	bool cheat = false;
+	bool enabled = false;
 };
 
 struct AchievementEntry
@@ -337,6 +348,7 @@ struct Snapshot
 	AchievementsStatus achievements;
 	std::vector<OperationStatus> operations;
 	TexturePacks texture_packs; // for selected_game_id
+	std::vector<GamePatchEntry> game_patches; // patches & cheats for selected_game_id
 	std::string continue_game_id;
 	bool continue_valid = false;
 	std::string selected_game_id;

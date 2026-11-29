@@ -17,12 +17,17 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 struct OrbisPausePadState
 {
-	uint32_t buttons = 0; // ScePad bits; 0x1 is the DualSense's Create button (the old Share)
+	uint32_t buttons = 0; // ScePad bits
 	uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
 };
+
+// Configures the shortcut that opens the in-game pause menu ("L3R3", "TouchHold", "L1R1Options", "L1R1Touch").
+void OrbisPauseMenuSetShortcut(const std::string& mode);
+const char* OrbisPauseMenuShortcutLabel();
 
 // Pad thread. True when this iteration's input must not reach the game (the overlay is open, or
 // the buttons that closed it are still held). The Create button edge opens the overlay while the

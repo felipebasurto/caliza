@@ -15,6 +15,7 @@ import sys
 REQUIRED_FILES = [
     "eboot.bin",
     "sce_sys/icon0.png",
+    "sce_sys/pic1.png",
     "sce_sys/param.sfo",
     "resources/GameIndex.yaml",
     "COPYING.GPLv3",

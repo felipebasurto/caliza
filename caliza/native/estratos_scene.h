@@ -7,7 +7,10 @@
 #include "draw_list.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -63,6 +66,11 @@ public:
 	bool InitFonts(const uint8_t* text_font, size_t text_size, const uint8_t* icon_font, size_t icon_size);
 	bool Ready() const { return m_ready; }
 
+	using CoverLoader = std::function<bool(const std::string& path, Texture2D& out)>;
+	void SetCoverLoader(CoverLoader loader, bool async = true);
+	void DrainLoadedCovers();
+	void ClearFailedCovers();
+
 	const fe::Fonts& Fonts() const;
 	const Texture2D* AtlasTexture() const { return &m_atlas; }
 	const Texture2D* CoverFor(const std::string& key, const std::string& title);
@@ -74,6 +82,8 @@ public:
 	MotionMemory& Motion() { return m_motion; }
 
 private:
+	struct CoverWorker;
+
 	std::vector<uint8_t> m_text_font;
 	std::vector<uint8_t> m_icon_font;
 	fe::Fonts* m_fonts = nullptr;
@@ -81,6 +91,12 @@ private:
 	Texture2D m_glow;
 	Texture2D m_fog;
 	std::map<std::string, Texture2D> m_covers;
+	std::map<std::string, Texture2D> m_loaded_covers;
+	std::set<std::string> m_failed_covers;
+	std::set<std::string> m_pending_covers;
+	CoverLoader m_cover_loader;
+	bool m_cover_async = true;
+	std::unique_ptr<CoverWorker> m_cover_worker;
 	MotionMemory m_motion;
 	bool m_ready = false;
 };

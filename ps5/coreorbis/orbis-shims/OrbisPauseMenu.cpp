@@ -8,7 +8,9 @@
 #include "OrbisPauseMenu.h"
 
 #include "caliza/core/pause_menu.h"
+#include "ps5/frontend/fe_settings.h"
 
+#include "Config.h"
 #include "MTGS.h"
 #include "VMManager.h"
 #include "common/Error.h"
@@ -29,9 +31,14 @@
 #include <string>
 #include <vector>
 
-// main-boot.cpp: the existing back-to-menu flow (stops the VM; main() flushes cards/NVRAM and
-// re-executes into the frontend).
+// main-boot.cpp & ProsperoSmartTune.cpp
 void OrbisBackToMenuCpu();
+void orbis_reload_gs_ini_cpu();
+const char* OrbisGameIniPath();
+void OrbisOSDLabelDuration(const char* text, int frames);
+bool OrbisSmartTuneIsRunning();
+void OrbisSmartTuneStartFromMenu();
+void OrbisSmartTuneCancel();
 
 namespace
 {
@@ -98,6 +105,63 @@ caliza::VmState MapVmState(VMState state)
 	return caliza::VmState::Unavailable;
 }
 
+enum class PauseShortcut : int
+{
+	L3R3 = 0,
+	TouchHold = 1,
+	L1R1Options = 2,
+	L1R1Touch = 3,
+};
+
+std::atomic<int> s_shortcut{static_cast<int>(PauseShortcut::L3R3)};
+caliza::PauseQuickSettings s_quick_settings;
+std::atomic<bool> s_hint_shown{false};
+
+const char* ShortcutDisplayLabel(PauseShortcut mode)
+{
+	switch (mode)
+	{
+		case PauseShortcut::TouchHold: return "Hold Touchpad";
+		case PauseShortcut::L1R1Options: return "L1 + R1 + Options";
+		case PauseShortcut::L1R1Touch: return "L1 + R1 + Touchpad";
+		case PauseShortcut::L3R3:
+		default: return "L3 + R3";
+	}
+}
+
+std::string FormatUpscale(float v)
+{
+	const int iv = static_cast<int>(std::lround(v));
+	if (iv <= 1) return "1";
+	if (iv >= 4) return "4";
+	return std::to_string(iv);
+}
+
+std::string FormatAspect(AspectRatioType t)
+{
+	switch (t)
+	{
+		case AspectRatioType::R4_3: return "4:3";
+		case AspectRatioType::R16_9: return "16:9";
+		case AspectRatioType::Stretch: return "Stretch";
+		default: return "Auto 4:3/3:2";
+	}
+}
+
+caliza::PauseQuickSettings ReadCurrentQuickSettings()
+{
+	caliza::PauseQuickSettings q;
+	q.upscale = FormatUpscale(EmuConfig.GS.UpscaleMultiplier);
+	q.aspect = FormatAspect(EmuConfig.GS.AspectRatio);
+	q.deinterlace = std::to_string(static_cast<int>(EmuConfig.GS.InterlaceMode));
+	q.fxaa = EmuConfig.GS.FXAA;
+	q.vsync = EmuConfig.GS.VsyncEnable;
+	q.readbacks = std::to_string(static_cast<int>(EmuConfig.GS.HWDownloadMode));
+	q.smart_tune_running = OrbisSmartTuneIsRunning();
+	q.shortcut_label = ShortcutDisplayLabel(static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_relaxed)));
+	return q;
+}
+
 void ExecuteCommand(const QueuedCommand& qc)
 {
 	switch (qc.command.type)
@@ -110,6 +174,8 @@ void ExecuteCommand(const QueuedCommand& qc)
 				return;
 			}
 			VMManager::SetPaused(true);
+			if (MTGS::IsOpen())
+				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(true); });
 			std::printf("[pause] vm paused\n");
 			std::fflush(stdout);
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Paused");
@@ -122,6 +188,8 @@ void ExecuteCommand(const QueuedCommand& qc)
 				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "No game is running");
 				return;
 			}
+			if (MTGS::IsOpen())
+				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(false); });
 			VMManager::SetPaused(false);
 			std::printf("[pause] vm resumed\n");
 			std::fflush(stdout);
@@ -168,8 +236,42 @@ void ExecuteCommand(const QueuedCommand& qc)
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Load failed");
 			return;
 		}
+		case caliza::CommandType::SetSetting:
+		{
+			const char* ini = OrbisGameIniPath();
+			const std::string target = (ini && *ini) ? std::string(ini) : std::string("/data/caliza/gs.ini");
+			std::string what, error;
+			const fe::settings::Change change{fe::settings::Change::Set, qc.command.id, qc.command.value};
+			if (!fe::settings::EditSettingsFile(target, "# Caliza game settings", {change}, what, error))
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, error.empty() ? "Save failed" : error);
+				return;
+			}
+			orbis_reload_gs_ini_cpu();
+			std::printf("[pause] quick setting %s=%s applied (%s)\n", qc.command.id.c_str(), qc.command.value.c_str(), target.c_str());
+			std::fflush(stdout);
+			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Applied & saved");
+			return;
+		}
+		case caliza::CommandType::LaunchSmartTune:
+		{
+			if (OrbisSmartTuneIsRunning())
+			{
+				OrbisSmartTuneCancel();
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Auto-tune cancelled");
+			}
+			else
+			{
+				OrbisSmartTuneStartFromMenu();
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Auto-tune started");
+			}
+			return;
+		}
 		case caliza::CommandType::ReturnToLibrary:
 		{
+			if (MTGS::IsOpen())
+				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(false); });
+			OrbisSmartTuneCancel();
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Returning");
 			OrbisBackToMenuCpu();
 			return;
@@ -181,21 +283,25 @@ void ExecuteCommand(const QueuedCommand& qc)
 }
 } // namespace
 
+void OrbisPauseMenuSetShortcut(const std::string& mode)
+{
+	PauseShortcut s = PauseShortcut::L3R3;
+	if (mode == "TouchHold")
+		s = PauseShortcut::TouchHold;
+	else if (mode == "L1R1Options")
+		s = PauseShortcut::L1R1Options;
+	else if (mode == "L1R1Touch")
+		s = PauseShortcut::L1R1Touch;
+	s_shortcut.store(static_cast<int>(s), std::memory_order_release);
+}
+
+const char* OrbisPauseMenuShortcutLabel()
+{
+	return ShortcutDisplayLabel(static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_acquire)));
+}
+
 void OrbisPauseMenuPumpCpu()
 {
-	// The pause menu needs the GS thread to keep re-presenting while the VM is paused. Upstream
-	// enables the same mode for its fullscreen UI (FullscreenUI.cpp MTGS::SetRunIdle); here nothing
-	// else ever does. The flag is a plain atomic and the re-presents only happen outside Running,
-	// so gameplay's present path is untouched.
-	static bool s_idle_enabled = false;
-	if (!s_idle_enabled && MTGS::IsOpen())
-	{
-		s_idle_enabled = true;
-		MTGS::SetRunIdle(true);
-		std::printf("[pause] idle re-presents enabled for the paused overlay\n");
-		std::fflush(stdout);
-	}
-
 	for (;;)
 	{
 		QueuedCommand qc;
@@ -214,6 +320,16 @@ void OrbisPauseMenuPumpCpu()
 	vm.state = MapVmState(VMManager::GetState());
 	const bool valid = VMManager::HasValidVM();
 	vm.can_save = valid && (vm.state == caliza::VmState::Running || vm.state == caliza::VmState::Paused);
+	if (valid && vm.state == caliza::VmState::Running && !s_hint_shown.exchange(true, std::memory_order_acq_rel))
+	{
+		std::string msg = std::string("MENU: ") + OrbisPauseMenuShortcutLabel();
+		for (char& c : msg)
+			if (c >= 'a' && c <= 'z')
+				c = static_cast<char>(c - 'a' + 'A');
+		OrbisOSDLabelDuration(msg.c_str(), 240);
+		std::printf("[pause] startup hint shown: %s\n", msg.c_str());
+		std::fflush(stdout);
+	}
 	static std::string s_serial;
 	static u32 s_crc = 0;
 	static std::string s_title;
@@ -245,9 +361,11 @@ void OrbisPauseMenuPumpCpu()
 	}
 	vm.can_load = valid && s_can_load;
 
+	const caliza::PauseQuickSettings quick = ReadCurrentQuickSettings();
 	{
 		std::lock_guard<std::mutex> lock(s_state_mtx);
 		s_vm = vm;
+		s_quick_settings = quick;
 	}
 }
 
@@ -257,24 +375,33 @@ void OrbisPauseMenuPumpCpu()
 namespace
 {
 // ScePad bits as the rest of the port reads them (orbis-shims/OrbisPadMap.h).
-constexpr uint32_t kBitCreate = 0x00000001u;
-constexpr uint32_t kBitCircle = 0x00002000u;
-constexpr uint32_t kBitCross = 0x00004000u;
+constexpr uint32_t kBitL3 = 0x00000002u;
+constexpr uint32_t kBitR3 = 0x00000004u;
+constexpr uint32_t kBitOptions = 0x00000008u;
 constexpr uint32_t kBitUp = 0x00000010u;
 constexpr uint32_t kBitRight = 0x00000020u;
 constexpr uint32_t kBitDown = 0x00000040u;
 constexpr uint32_t kBitLeft = 0x00000080u;
+constexpr uint32_t kBitL1 = 0x00000400u;
+constexpr uint32_t kBitR1 = 0x00000800u;
+constexpr uint32_t kBitCircle = 0x00002000u;
+constexpr uint32_t kBitCross = 0x00004000u;
+constexpr uint32_t kBitTouch = 0x00100000u;
 constexpr uint8_t kStickLo = 80;
 constexpr uint8_t kStickHi = 176;
+constexpr double kTouchHoldSeconds = 0.60;
 } // namespace
 
 bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 {
 	caliza::VmStatus vm;
+	caliza::PauseQuickSettings quick;
 	{
 		std::lock_guard<std::mutex> lock(s_state_mtx);
 		vm = s_vm;
+		quick = s_quick_settings;
 	}
+	s_menu.SetQuickSettings(quick);
 
 	std::vector<caliza::CommandEvent> events;
 	{
@@ -286,6 +413,51 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 		}
 	}
 
+	const PauseShortcut mode = static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_acquire));
+	static bool s_prev_combo = false;
+	static double s_touch_held = 0.0;
+	static bool s_touch_fired = false;
+
+	bool combo_now = false;
+	bool combo_edge = false;
+	switch (mode)
+	{
+		case PauseShortcut::TouchHold:
+		{
+			const bool touch_only = (pad.buttons & kBitTouch) != 0 && (pad.buttons & ~kBitTouch) == 0;
+			if (touch_only)
+			{
+				s_touch_held += dt;
+				if (!s_touch_fired && s_touch_held >= kTouchHoldSeconds)
+				{
+					s_touch_fired = true;
+					combo_edge = true;
+				}
+			}
+			else
+			{
+				s_touch_held = 0.0;
+				s_touch_fired = false;
+			}
+			combo_now = s_touch_fired;
+			break;
+		}
+		case PauseShortcut::L1R1Options:
+			combo_now = (pad.buttons & (kBitL1 | kBitR1 | kBitOptions)) == (kBitL1 | kBitR1 | kBitOptions);
+			combo_edge = combo_now && !s_prev_combo;
+			break;
+		case PauseShortcut::L1R1Touch:
+			combo_now = (pad.buttons & (kBitL1 | kBitR1 | kBitTouch)) == (kBitL1 | kBitR1 | kBitTouch);
+			combo_edge = combo_now && !s_prev_combo;
+			break;
+		case PauseShortcut::L3R3:
+		default:
+			combo_now = (pad.buttons & (kBitL3 | kBitR3)) == (kBitL3 | kBitR3);
+			combo_edge = combo_now && !s_prev_combo;
+			break;
+	}
+	s_prev_combo = combo_now;
+
 	caliza::Input in;
 	in.up = (pad.buttons & kBitUp) != 0 || pad.ly < kStickLo;
 	in.down = (pad.buttons & kBitDown) != 0 || pad.ly > kStickHi;
@@ -293,17 +465,14 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 	in.right = (pad.buttons & kBitRight) != 0 || pad.lx > kStickHi;
 	in.cross = (pad.buttons & kBitCross) != 0;
 	in.circle = (pad.buttons & kBitCircle) != 0;
-	in.options = (pad.buttons & kBitCreate) != 0;
+	in.l1 = (pad.buttons & kBitL1) != 0;
+	in.r1 = (pad.buttons & kBitR1) != 0;
+	in.options = combo_now;
 
-	static bool s_prev_create = false;
-	const bool create = (pad.buttons & kBitCreate) != 0;
-	const bool create_edge = create && !s_prev_create;
-	s_prev_create = create;
-
-	if (!s_menu.IsOpen() && create_edge &&
+	if (!s_menu.IsOpen() && combo_edge &&
 		(vm.state == caliza::VmState::Running || vm.state == caliza::VmState::Paused))
 	{
-		std::printf("[pause] Create button: opening the pause menu\n");
+		std::printf("[pause] %s: opening the pause menu\n", ShortcutDisplayLabel(mode));
 		std::fflush(stdout);
 		s_menu.Open(vm.title);
 	}
@@ -342,6 +511,7 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 void OrbisPauseMenuReset()
 {
 	s_menu.Close(false);
+	s_hint_shown.store(false, std::memory_order_release);
 	std::lock_guard<std::mutex> lock(s_state_mtx);
 	s_view = caliza::PauseMenuView();
 	s_view_visible.store(false, std::memory_order_release);
@@ -615,8 +785,8 @@ struct PanelLayout
 	float pad = 72.0f;  // content x, scaled
 	float row_x = 60.0f;
 	float row_w = 588.0f;
-	float row_h = 88.0f;
-	float rows_y = 330.0f;
+	float row_h = 90.0f;
+	float rows_y = 286.0f;
 	float content_w = 560.0f; // text measure width
 	float S(float v) const { return v * scale; }
 };
@@ -686,7 +856,13 @@ void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 		else if (row.destructive)
 			label_color = kDanger;
 		const float text_x = row_x + L.S(32.0f);
-		DrawText(bmp, s_text_font, row.label.c_str(), text_x, ry + L.S(42.0f), L.S(30.0f), label_color);
+		DrawText(bmp, s_text_font, row.label.c_str(), text_x, ry + L.S(42.0f), L.S(29.0f), label_color);
+		if (!row.value.empty())
+		{
+			const float vw = MeasureText(s_text_font, row.value.c_str(), L.S(26.0f));
+			DrawText(bmp, s_text_font, row.value.c_str(), row_x + row_w - L.S(28.0f) - vw, ry + L.S(42.0f), L.S(26.0f),
+				row.focused ? kIce : kText);
+		}
 		if (!row.detail.empty())
 			DrawText(bmp, s_text_font, row.detail.c_str(), text_x, ry + L.S(72.0f), L.S(19.0f),
 				row.disabled ? kTextFaint : kTextDim);
@@ -697,12 +873,20 @@ void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 	if (!view.toast.empty())
 		DrawText(bmp, s_text_font, FitText(s_text_font, view.toast, L.S(22.0f), L.S(L.content_w)).c_str(), pad,
 			L.S(948.0f), L.S(22.0f), kAmber);
-	float px_cursor = pad;
 	const float prompts_base = L.S(1018.0f);
-	px_cursor += DrawText(bmp, s_icon_font, kIconCross, px_cursor, prompts_base, L.S(24.0f), kTextDim);
-	px_cursor += DrawText(bmp, s_text_font, " Select", px_cursor + L.S(6.0f), prompts_base, L.S(21.0f), kTextDim) + L.S(34.0f);
-	px_cursor += DrawText(bmp, s_icon_font, kIconCircle, px_cursor, prompts_base, L.S(24.0f), kTextDim);
-	DrawText(bmp, s_text_font, " Back", px_cursor + L.S(6.0f), prompts_base, L.S(21.0f), kTextDim);
+	if (!view.hint.empty())
+	{
+		DrawText(bmp, s_text_font, FitText(s_text_font, view.hint, L.S(20.0f), L.S(L.content_w)).c_str(), pad,
+			prompts_base, L.S(20.0f), kTextDim);
+	}
+	else
+	{
+		float px_cursor = pad;
+		px_cursor += DrawText(bmp, s_icon_font, kIconCross, px_cursor, prompts_base, L.S(24.0f), kTextDim);
+		px_cursor += DrawText(bmp, s_text_font, " Select", px_cursor + L.S(6.0f), prompts_base, L.S(21.0f), kTextDim) + L.S(34.0f);
+		px_cursor += DrawText(bmp, s_icon_font, kIconCircle, px_cursor, prompts_base, L.S(24.0f), kTextDim);
+		DrawText(bmp, s_text_font, " Back", px_cursor + L.S(6.0f), prompts_base, L.S(21.0f), kTextDim);
+	}
 
 	// The destructive confirmation: an opaque plate over the panel, cancel focused first.
 	if (view.dialog_open)

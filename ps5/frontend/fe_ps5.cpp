@@ -13,6 +13,7 @@
 #include "fe_covers.h"
 #include "fe_games.h"
 #include "fe_i18n.h"
+#include "fe_settings.h"
 #include "fe_text.h"
 #include "fe_https.h"
 #include "fe_texpacks.h"
@@ -1519,12 +1520,43 @@ void orbis_frontend_services_stop()
 			std::printf("[frontend] an online patch request is still stopping; leaving it to end on its own\n");
 		}
 	}
+	g_coverhttp.Abort();
+	g_coverhttp.Term();
+}
+
+int orbis_frontend_download_cover(const std::string& url, std::vector<uint8_t>& out)
+{
+	return g_coverhttp.Get(url, out);
+}
+
+void orbis_frontend_abort_cover_downloads()
+{
+	g_coverhttp.Abort();
+}
+
+const char* orbis_frontend_cover_url_template()
+{
+	return kCoverUrl;
 }
 
 int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budget_s, void (*notify)(const char*))
 {
 	if (!paths.allow_download)
 		return 0;
+	std::string gs_text;
+	std::string custom_covers_dir;
+	if (!paths.gs_ini.empty() && fe::settings::ReadFile(paths.gs_ini, gs_text))
+	{
+		for (const fe::settings::IniLine& line : fe::settings::ParseIni(gs_text))
+		{
+			if (!line.kv)
+				continue;
+			if (line.key == "Caliza/DownloadCovers" && (line.value == "false" || line.value == "0"))
+				return 0;
+			if (line.key == "Caliza/CoversDir")
+				custom_covers_dir = line.value;
+		}
+	}
 	const double t0 = Now();
 	SetSerialCacheFile(paths.serial_cache); // vk-285-108
 	SetGameDbFile(paths.gamedb_file);       // vk-285-113
@@ -1536,7 +1568,7 @@ int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budge
 	// Test build 1: the USB games seen after the jailbreak last time (the drives may not be visible here).
 	const int listed = AddUsbListGames(paths.usb_list, games);
 	CoverConfig cc;
-	cc.manual_dir = paths.covers_dir;
+	cc.manual_dir = custom_covers_dir.empty() ? paths.covers_dir : custom_covers_dir;
 	cc.cache_dir = paths.cache_dir;
 	cc.url_template = kCoverUrl;
 	const std::vector<int> missing = CoverService::MissingCovers(games, cc);

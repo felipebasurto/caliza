@@ -588,12 +588,9 @@ void TestMemoryCardsReturnToGameDetail()
 	Tap(ctx, &Input::down);
 	CHECK(ctx.model.FocusIdForTest() == "detail:memory");
 	Tap(ctx, &Input::down);
-	CHECK(ctx.model.FocusIdForTest() == "detail:smart-tune");
-	Tap(ctx, &Input::down);
 	CHECK(ctx.model.FocusIdForTest() == "detail:patches");
 	Tap(ctx, &Input::down);
 	CHECK(ctx.model.FocusIdForTest() == "detail:textures");
-	Tap(ctx, &Input::up);
 	Tap(ctx, &Input::up);
 	Tap(ctx, &Input::up);
 	CHECK(ctx.model.FocusIdForTest() == "detail:memory");
@@ -619,7 +616,7 @@ void TestTexturePacksUseStableIdsAndConfirmRemoval()
 	OpenLibrary(ctx);
 	Tap(ctx, &Input::right);
 	Tap(ctx, &Input::square);
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 4; i++)
 		Tap(ctx, &Input::down);
 	Tap(ctx, &Input::cross);
 	CHECK(ctx.model.screen() == Screen::TexturePacks);
@@ -729,6 +726,111 @@ void TestSettingsChoiceAndNestedBack()
 	CHECK(ctx.model.screen() == Screen::Home);
 }
 
+void TestCoverActionsPostDownloadCovers()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(2, true);
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	Tap(ctx, &Input::right);
+	Tap(ctx, &Input::square);
+	CHECK(ctx.model.screen() == Screen::GameDetail);
+	for (int i = 0; i < 5; i++)
+		Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "detail:covers");
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::DownloadCovers));
+	if (!ctx.backend.posted.empty())
+		CHECK(ctx.backend.posted.back().id == "g0");
+
+	ctx.backend.posted.clear();
+	SettingItem dl_action;
+	dl_action.id = "library.download-covers";
+	dl_action.label = "Download missing covers";
+	dl_action.kind = SettingKind::Action;
+	ctx.backend.snap.settings.push_back({"shelf-global", "Library", {dl_action}});
+	ctx.backend.snap.revision++;
+	Step(ctx);
+	Tap(ctx, &Input::circle);
+	Tap(ctx, &Input::circle);
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::Home);
+	for (int i = 0; i < 2; i++)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Settings);
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::right);
+	CHECK(ctx.model.FocusIdForTest() == "setting:library.download-covers");
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::DownloadCovers));
+	if (!ctx.backend.posted.empty())
+		CHECK(ctx.backend.posted.back().id.empty());
+}
+
+void TestPatchesScreenAndSimpleAdvancedSettings()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(2, true);
+	ctx.backend.snap.games[0].serial = "SLUS-20776";
+	ctx.backend.snap.game_patches = {
+		{"60 FPS", "Doubles frame rate", "SLUS-20776.pnach", false, false},
+		{"Infinite health", "Cheat code", "SLUS-20776.pnach", true, true},
+	};
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	Tap(ctx, &Input::right);
+	Tap(ctx, &Input::square);
+	for (int i = 0; i < 3; i++)
+		Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "detail:patches");
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Patches);
+	ctx.backend.PumpAll();
+	Step(ctx);
+	CHECK(ctx.model.FocusIdForTest() == "patch:fetch");
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::FetchOnlinePatches));
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::SetSetting));
+	CHECK(ctx.backend.posted.back().value == "patch+ 60 FPS");
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.backend.posted.back().value == "cheat- Infinite health");
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::GameDetail);
+
+	// Full schema projection triggers Simple/Advanced split.
+	ctx.backend.snap.settings = {
+		{"display", "Display", {
+			{"upscale_multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
+			{"VsyncEnable", "VSync", "true", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
+		}},
+		{"hardware-fixes", "Hardware fixes", {
+			{"UserHacks", "Manual hardware fixes", "false", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
+		}},
+	};
+	ctx.backend.Bump();
+	Step(ctx);
+	Tap(ctx, &Input::circle);
+	Tap(ctx, &Input::circle);
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::Home);
+	for (int i = 0; i < 2; i++)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Settings);
+	const UiView simple_view = ctx.model.BuildView();
+	CHECK(simple_view.rail.size() == 2); // simple-display + __advanced
+	CHECK(simple_view.rail.back().id == "__advanced");
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	const UiView adv_view = ctx.model.BuildView();
+	CHECK(adv_view.rail.size() == 3); // __simple + display + hardware-fixes
+	CHECK(adv_view.rail.front().id == "__simple");
+}
+
 } // namespace
 
 int main()
@@ -745,6 +847,8 @@ int main()
 	TestPauseReturnConfirmationDefaultsToCancel();
 	TestAccessibilityCommandsUseContractPayload();
 	TestSettingsChoiceAndNestedBack();
+	TestCoverActionsPostDownloadCovers();
+	TestPatchesScreenAndSimpleAdvancedSettings();
 	if (g_failures)
 	{
 		std::fprintf(stderr, "%d UI model test failure(s)\n", g_failures);

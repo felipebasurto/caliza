@@ -354,9 +354,9 @@ bool Vk2DRenderer::CreatePipeline()
 	if (result != VK_SUCCESS)
 		return Fail("vkCreatePipelineLayout", result);
 
-	VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256};
+	VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048};
 	VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-	pool.maxSets = 256;
+	pool.maxSets = 2048;
 	pool.poolSizeCount = 1;
 	pool.pPoolSizes = &pool_size;
 	result = m_vk->vkCreateDescriptorPool(m_device, &pool, nullptr, &m_descriptor_pool);

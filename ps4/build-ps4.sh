@@ -117,6 +117,7 @@ if [ "$mode" = package ] || [ "$mode" = upload ]; then
     mkdir -p "$stage/sce_sys"
     cp "$eboot" "$stage/"
     cp "$PCSX2/ps4/sce_sys/icon0.png" "$stage/sce_sys/" # Caliza icon, 512x512 RGB, as the PS4 wants
+    cp "$PCSX2/ps4/sce_sys/pic1.png" "$stage/sce_sys/"  # Caliza launch splash, 1920x1080 RGB
     cp -r "$PCSX2/bin/resources" "$stage/resources"    # /app0/resources (main-boot.cpp, ORBIS_PS4)
     # GPL conveyance and bundled-asset notices travel in the package itself.
     cp "$PCSX2/COPYING.GPLv3" "$stage/COPYING.GPLv3"

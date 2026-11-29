@@ -787,6 +787,7 @@ private:
 		case CommandType::ResetControlBindings: return ExecuteResetControlBindings();
 		case CommandType::SetAccessibility: return ExecuteSetAccessibility(command);
 		case CommandType::FetchOnlinePatches: return ExecuteFetchOnlinePatches(command);
+		case CommandType::DownloadCovers: return {CommandStatus::Succeeded, "cover download queued", false};
 		case CommandType::RetryTexturePackCatalog: return ExecuteRetryTexturePackCatalog(command);
 		case CommandType::DownloadTexturePack: return ExecuteDownloadTexturePack(command);
 		case CommandType::ImportTexturePack:

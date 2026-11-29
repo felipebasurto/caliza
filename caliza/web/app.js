@@ -64,6 +64,7 @@ const GROUPS = [
     item(calizaKey("BezelDir"), "Overlay image folder", "text", "", { placeholder: "/mnt/usb0/PS2/overlays", hint: "Optional first location for per-game overlay PNG files." }),
     item(calizaKey("NfsShares"), "Network game shares", "text", "", { restart: true, placeholder: "nfs://192.168.1.10/volume1/PS2", hint: "Read-only NFS shares, separated by semicolons. Mounting happens when Caliza starts; the boot log records the result." }),
     item(calizaKey("BiosFolder"), "BIOS folder", "text", "", { restart: true, placeholder: "/mnt/usb0/PS2/bios", hint: "Preferred location for a BIOS backup from your own console. Applies after restart." }),
+    item(calizaKey("CoversDir"), "Covers folder", "text", "", { placeholder: "/mnt/usb0/PS2/covers", hint: "Optional first location for custom cover images (<serial>.jpg/.png or <game name>.jpg/.png)." }),
     item("Filenames/BIOS", "BIOS image", "text", "", { restart: true, placeholder: "Automatic", hint: "Exact BIOS file name from the configured BIOS folder. Leave empty for automatic selection. Applies when the game starts." }),
   ]},
   { title: "Library", tab: "settings", only: "game", items: [
@@ -71,6 +72,7 @@ const GROUPS = [
   ]},
   { title: "Library", tab: "settings", only: "global", items: [
     item(calizaKey("ShowHiddenGames"), "Show hidden games", "toggle", "false", { short: "Hidden games %", hint: "Shows hidden entries dimmed so they can be restored." }),
+    item(calizaKey("DownloadCovers"), "Download game covers", "toggle", "true", { short: "Cover downloads %", hint: "Automatically downloads missing PS2 box art into /data/caliza/cache/covers when online." }),
   ]},
   { title: "Discs", tab: "settings", items: [
     item(calizaKey("CheatDiscStart"), "Start from the cheat disc", "toggle", "false", { restart: true, short: "Cheat disc %", hint: "Starts supported games through the cheat disc selected in the all-games settings, then continues with the game's own discs." }),
@@ -79,6 +81,9 @@ const GROUPS = [
     item("upscale_multiplier", "Internal resolution", "seg", "1", { short: "%", cols: 4, options: [["1","1x"],["2","2x"],["3","3x"],["4","4x"],["5","5x"],["6","6x"],["8","8x"]], hint: "Higher resolutions sharpen the image and cost more GPU time. 6x is roughly 4K." }),
     item("AspectRatio", "Aspect ratio", "seg", "Auto 4:3/3:2", { short: "Aspect %", options: [["Auto 4:3/3:2","Auto"],["4:3","4:3"],["16:9","16:9"],["Stretch","Stretch"]] }),
     item("EmuCore/EnableWideScreenPatches", "Widescreen patches", "toggle", "false", { short: "Widescreen %", hint: "Uses a 16:9 patch when one exists for the game." }),
+    item("deinterlace_mode", "Deinterlacing", "seg", "0", { short: "Deinterlace %", cols: 5, options: [["0","Auto"],["8","Adaptive"],["4","Bob"],["6","Blend"],["1","Off"]], hint: "Removes combing lines and flicker from interlaced PS2 games." }),
+    item("fxaa", "Anti-aliasing (FXAA)", "toggle", "false", { short: "FXAA %", hint: "Smooths jagged edges with a fast post-processing pass." }),
+    item("VsyncEnable", "VSync", "toggle", "true", { short: "VSync %", hint: "Synchronizes frames with your TV refresh rate to eliminate tearing." }),
     item("TVShader", "Display filter", "seg", "0", { short: "%", cols: 4, options: [["6","FSR"],["7","FSR soft"],["0","Classic"],["5","CRT"]] }),
     item(calizaKey("FrameGeneration"), "Frame generation", "toggle", "false", { restart: true, short: "Frame gen %", hint: "Experimental frame interpolation for displays that accept the higher rate. Applies when the game starts." }),
   ]},
@@ -165,6 +170,7 @@ const GROUPS = [
     item(calizaKey("DeadzoneRight"), "Right stick dead zone", "pick", "0", { options: DEADZONES, hint: "Increase this if the camera moves by itself." }),
   ]},
   { title: "Controller", tab: "controls", items: [
+    item(calizaKey("PauseCombo"), "In-game menu shortcut", "pick", "L3R3", { short: "Menu %", options: [["L3R3","L3 + R3"],["TouchHold","Touchpad (hold)"],["L1R1Options","L1 + R1 + Options"],["L1R1Touch","L1 + R1 + Touchpad"]], hint: "Controller shortcut that opens the in-game pause menu while playing." }),
     item(calizaKey("Rumble"), "Rumble", "toggle", "true", { short: "Rumble %" }),
     item(calizaKey("RumbleStrength"), "Rumble strength", "pick", "1", { options: [["0.25","25%"],["0.5","50%"],["0.75","75%"],["1","100%"],["1.25","125%"],["1.5","150%"],["2","200%"]] }),
     item(calizaKey("Multitap"), "Multitap", "seg", "0", { restart: true, cols: 3, options: [["0","Off"],["1","Port 1"],["2","Port 2"]], hint: "Enables additional local players in games that support a multitap. Applies when the game starts." }),

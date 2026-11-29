@@ -1,23 +1,8 @@
-// PS4 port (AI-assisted): smart tune — an experimental per-game graphics auto-tuner.
-//
-// The shelf's smart-tune row launches the game with flags/smarttune present; the boot consumes
-// the flag and starts this thread. The tuner walks an ordered quality ladder (upscale multiplier
-// first, then the cheaper extras at the winning resolution), applying each step live through the
-// game ini + gs.ini reload pipeline (OrbisLiveTune/orbis_reload_gs_ini_cpu) and measuring the
-// game's speed for a few seconds while the user plays. The best configuration that still holds
-// full speed stays written in the game's own settings file, so it persists. needs proper testing
-// on hardware: measurement truth depends entirely on the user playing real in-game scenes, not
-// sitting in menus, and no part of this has been console-validated.
-//
-// Honest scope notes:
-// - This PCSX2 base has no MSAA setting; "quality" means upscale multiplier, anisotropic
-//   filtering and CAS sharpening. Blending accuracy is deliberately not tuned: it changes
-//   rendering correctness, not just cost, and mid-game switches can break effects.
-// - The greedy ladder assumes cost rises monotonically with upscale multiplier, which is
-//   reliable on this GPU. The first failing multiplier prunes the rest of the sweep.
-// - Speed samples read PerformanceMetrics from this thread while the GS thread writes them;
-//   aligned float reads can't tear on this architecture and a rare racy sample only costs
-//   noise in an 8-second window, which the pass rule tolerates.
+// Caliza in-game graphics auto-tuner (launched from the in-game pause menu).
+// Never modifies aesthetic display filters (CRT/TVShader). Tunes real quality and speed settings:
+// resolution (1x..4x), GPU readbacks (if 1x is readback-limited), anisotropic filtering (8x),
+// FXAA anti-aliasing, clean deinterlacing (Auto) and VSync.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <atomic>
 #include <chrono>
@@ -26,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "pcsx2/Config.h"
@@ -39,25 +25,19 @@ char g_orbis_tune_line2[64] = {};
 
 extern const char* OrbisGameIniPath();
 extern void OrbisOSDLabel(const char* text);
+extern std::atomic<int> g_orbis_gsini_reload;
 
 namespace
 {
+std::atomic<bool> g_tune_running{false};
+std::atomic<bool> g_tune_cancel{false};
 
-constexpr float kPassAvgSpeed = 98.5f;   // average speed over the window, percent of full speed
-constexpr float kDipSpeed = 95.0f;       // a sample below this counts as a dip
-constexpr int kMaxDips = 3;              // tolerated dips per 32-sample window (hitches, IO)
-constexpr int kMeasureSeconds = 8;
+constexpr float kPassAvgSpeed = 98.0f;
+constexpr float kDipSpeed = 94.0f;
+constexpr int kMaxDips = 3;
+constexpr int kMeasureSeconds = 5;
 constexpr int kMeasureHz = 4;
 
-struct TuneStep
-{
-	float upscale = 1.0f;
-	int aniso = 0;   // MaxAnisotropy, 0 = off/default
-	int cas = 0;     // CASMode, 0 = disabled
-	const char* label = "";
-};
-
-// Read the whole file; empty when it does not exist.
 std::string ReadFile(const char* path)
 {
 	FILE* f = std::fopen(path, "r");
@@ -71,7 +51,6 @@ std::string ReadFile(const char* path)
 	return out;
 }
 
-// Write raw content through the same temp+rename pattern; used to restore the original file.
 bool WriteRaw(const char* path, const std::string& out)
 {
 	const std::string tmp = std::string(path) + ".smarttune.tmp";
@@ -88,56 +67,49 @@ bool WriteRaw(const char* path, const std::string& out)
 	return std::rename(tmp.c_str(), path) == 0;
 }
 
-// Rewrite the ini preserving every line that is not one of ours, then append ours. The format
-// is the port's flat key = value lines (orbis_apply_ini_file). Written through a temp sibling so
-// the live pipeline never reads a half-written file as final (it also double-reads before
-// applying, but a torn read could still win the compare). needs proper testing.
-bool WriteIniKeys(const char* path, const std::string& original,
-	const char* key1, const std::string& val1, const char* key2, const std::string& val2, const char* key3,
-	const std::string& val3)
+bool WriteIniKeyMap(const char* path, const std::string& original,
+	const std::vector<std::pair<std::string, std::string>>& updates)
 {
+	std::vector<bool> written(updates.size(), false);
 	std::string out;
-	out.reserve(original.size() + 128);
-	bool wrote1 = false, wrote2 = false, wrote3 = false;
+	out.reserve(original.size() + 256);
 	size_t pos = 0;
 	while (pos < original.size())
 	{
 		size_t eol = original.find('\n', pos);
 		if (eol == std::string::npos)
 			eol = original.size();
-		std::string line = original.substr(pos, eol - pos);
-		// Identify our keys with or without the section prefix, tolerating spaces.
-		const auto is_key = [&line](const char* k) {
-			if (!k)
-				return false;
-			const std::string full = std::string("EmuCore/GS/") + k;
-			std::string l = line;
-			size_t eq = l.find('=');
-			if (eq == std::string::npos)
-				return false;
-			l = l.substr(0, eq);
-			while (!l.empty() && (l.back() == ' ' || l.back() == '\t'))
-				l.pop_back();
+		const std::string line = original.substr(pos, eol - pos);
+		int matched = -1;
+		const size_t eq = line.find('=');
+		if (eq != std::string::npos)
+		{
+			std::string key = line.substr(0, eq);
+			while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
+				key.pop_back();
 			size_t b = 0;
-			while (b < l.size() && (l[b] == ' ' || l[b] == '\t'))
+			while (b < key.size() && (key[b] == ' ' || key[b] == '\t'))
 				b++;
-			l = l.substr(b);
-			return l == k || l == full;
-		};
-		if (is_key(key1))
-		{
-			out += std::string("EmuCore/GS/") + key1 + " = " + val1 + "\n";
-			wrote1 = true;
+			key = key.substr(b);
+			if (key.compare(0, 11, "EmuCore/GS/") == 0)
+				key.erase(0, 11);
+			for (size_t i = 0; i < updates.size(); ++i)
+			{
+				if (key == updates[i].first)
+				{
+					matched = static_cast<int>(i);
+					break;
+				}
+			}
 		}
-		else if (key2 && is_key(key2))
+		if (matched >= 0)
 		{
-			out += std::string("EmuCore/GS/") + key2 + " = " + val2 + "\n";
-			wrote2 = true;
-		}
-		else if (key3 && is_key(key3))
-		{
-			out += std::string("EmuCore/GS/") + key3 + " = " + val3 + "\n";
-			wrote3 = true;
+			if (!written[static_cast<size_t>(matched)])
+			{
+				out += "EmuCore/GS/" + updates[static_cast<size_t>(matched)].first + " = " +
+					updates[static_cast<size_t>(matched)].second + "\n";
+				written[static_cast<size_t>(matched)] = true;
+			}
 		}
 		else
 		{
@@ -146,30 +118,14 @@ bool WriteIniKeys(const char* path, const std::string& original,
 		}
 		pos = eol + 1;
 	}
-	if (!wrote1)
-		out += std::string("EmuCore/GS/") + key1 + " = " + val1 + "\n";
-	if (key2 && !wrote2)
-		out += std::string("EmuCore/GS/") + key2 + " = " + val2 + "\n";
-	if (key3 && !wrote3)
-		out += std::string("EmuCore/GS/") + key3 + " = " + val3 + "\n";
-
-	const std::string tmp = std::string(path) + ".smarttune.tmp";
-	FILE* f = std::fopen(tmp.c_str(), "w");
-	if (!f)
-		return false;
-	const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size() && std::fflush(f) == 0;
-	std::fclose(f);
-	if (!ok)
-	{
-		std::remove(tmp.c_str());
-		return false;
-	}
-	return std::rename(tmp.c_str(), path) == 0;
+	for (size_t i = 0; i < updates.size(); ++i)
+		if (!written[i])
+			out += "EmuCore/GS/" + updates[i].first + " = " + updates[i].second + "\n";
+	return WriteRaw(path, out);
 }
 
 void TuneStatus(const char* line1, const char* line2)
 {
-	// line2 before line1 before the active flag: a torn frame shows at worst a stale pair.
 	snprintf(g_orbis_tune_line2, sizeof(g_orbis_tune_line2), "%s", line2 ? line2 : "");
 	snprintf(g_orbis_tune_line1, sizeof(g_orbis_tune_line1), "%s", line1 ? line1 : "");
 	g_orbis_tune_active.store(line1 ? 1 : 0, std::memory_order_release);
@@ -178,6 +134,17 @@ void TuneStatus(const char* line1, const char* line2)
 void TuneStatusOff()
 {
 	g_orbis_tune_active.store(0, std::memory_order_release);
+}
+
+bool SleepCancelableMs(int total_ms)
+{
+	for (int elapsed = 0; elapsed < total_ms; elapsed += 100)
+	{
+		if (g_tune_cancel.load(std::memory_order_acquire))
+			return false;
+		usleep(100000);
+	}
+	return !g_tune_cancel.load(std::memory_order_acquire);
 }
 
 struct MeasureResult
@@ -195,10 +162,11 @@ MeasureResult Measure(int seconds)
 	int got = 0;
 	for (int i = 0; i < samples; i++)
 	{
-		usleep(1000000 / kMeasureHz);
+		if (!SleepCancelableMs(1000 / kMeasureHz))
+			break;
 		const float speed = PerformanceMetrics::GetSpeed();
 		if (speed <= 0.0f)
-			continue; // no frames yet (loading); skip rather than count as a dip
+			continue;
 		sum += speed;
 		if (speed < kDipSpeed)
 			r.dips++;
@@ -208,26 +176,48 @@ MeasureResult Measure(int seconds)
 	return r;
 }
 
-// Wait until the live pipeline has applied the wanted upscale multiplier, then settle a little
-// longer for the texture-cache purge hitch to pass. False when the apply never lands.
-bool WaitApplied(float upscale, int aniso, int cas)
+struct Candidate
 {
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	float upscale = 1.0f;
+	int readbacks = 0;   // HWDownloadMode: 0 Accurate, 3 Don't wait
+	int aniso = 0;       // MaxAnisotropy
+	bool fxaa = false;
+	int deinterlace = 0; // GSInterlaceMode::Automatic
+	bool vsync = true;
+};
+
+bool WaitApplied(const Candidate& c)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
 	while (std::chrono::steady_clock::now() < deadline)
 	{
-		if (GSConfig.UpscaleMultiplier == upscale && static_cast<int>(GSConfig.MaxAnisotropy) == aniso &&
-			static_cast<int>(GSConfig.CASMode) == cas)
+		if (g_tune_cancel.load(std::memory_order_acquire))
+			return false;
+		if (GSConfig.UpscaleMultiplier == c.upscale &&
+			static_cast<int>(GSConfig.HWDownloadMode) == c.readbacks &&
+			static_cast<int>(GSConfig.MaxAnisotropy) == c.aniso &&
+			GSConfig.FXAA == c.fxaa &&
+			static_cast<int>(GSConfig.InterlaceMode) == c.deinterlace &&
+			GSConfig.VsyncEnable == c.vsync)
 		{
-			usleep(1500000);
-			return true;
+			return SleepCancelableMs(1200);
 		}
-		usleep(250000);
+		usleep(150000);
 	}
 	return false;
 }
 
-void TuneThread()
+void TuneThread(int lead_in_seconds)
 {
+	struct Guard
+	{
+		~Guard()
+		{
+			g_tune_running.store(false, std::memory_order_release);
+			g_tune_cancel.store(false, std::memory_order_release);
+		}
+	} guard;
+
 	const char* ini = OrbisGameIniPath();
 	if (!ini || !*ini)
 	{
@@ -237,176 +227,225 @@ void TuneThread()
 	}
 	const std::string original = ReadFile(ini);
 
+	auto restore_original = [&](const char* l1, const char* l2) {
+		WriteRaw(ini, original);
+		g_orbis_gsini_reload.store(1, std::memory_order_release);
+		TuneStatus(l1, l2);
+		SleepCancelableMs(4000);
+		TuneStatusOff();
+	};
+
 	char line1[64], line2[64];
-	// Lead-in: the shelf told the user to reach real gameplay. Count down in the overlay so the
-	// moment testing starts is never a surprise.
-	for (int left = 30; left > 0; left--)
+	for (int left = lead_in_seconds; left > 0; left--)
 	{
-		snprintf(line1, sizeof(line1), "SMART TUNE IN %ds", left);
-		TuneStatus(line1, "GET IN GAME, NOT MENUS");
-		usleep(1000000);
+		snprintf(line1, sizeof(line1), "AUTO-TUNE IN %ds", left);
+		TuneStatus(line1, "KEEP PLAYING NORMALLY");
+		if (!SleepCancelableMs(1000))
+		{
+			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+			return;
+		}
 	}
 
-	// The ladder: upscale sweep first (greedy, pruned at the first failure), then the cheaper
-	// extras measured separately at the winning resolution. needs proper testing.
-	std::vector<TuneStep> steps = {
-		{1.0f, 0, 0, "1x"},
-		{2.0f, 0, 0, "2x"},
-		{3.0f, 0, 0, "3x"},
-		{4.0f, 0, 0, "4x"},
-	};
-
-	struct StepResult
-	{
-		TuneStep step;
-		MeasureResult m;
-		bool tested = false;
-		bool applied = false;
-	};
-	std::vector<StepResult> results;
-
-	int step_num = 0;
-	const int total_estimate = 6;
-	float best_upscale = 0.0f;
-	bool baseline_passed = false;
-
-	auto apply_step = [&](const TuneStep& s) -> bool {
-		char v1[16], v2[16], v3[16];
-		snprintf(v1, sizeof(v1), "%g", static_cast<double>(s.upscale));
-		snprintf(v2, sizeof(v2), "%d", s.aniso);
-		snprintf(v3, sizeof(v3), "%d", s.cas);
-		const std::string current = ReadFile(ini);
-		if (!WriteIniKeys(ini, current.empty() ? original : current, "upscale_multiplier", v1, "MaxAnisotropy", v2,
-				"CASMode", v3))
-		{
-			printf("[smarttune] cannot write %s; tuning aborted\n", ini);
-			TuneStatus("TUNE FAILED", "CANNOT WRITE SETTINGS");
-			usleep(4000000);
+	auto apply = [&](const Candidate& c) -> bool {
+		char up[16];
+		snprintf(up, sizeof(up), "%g", static_cast<double>(c.upscale));
+		const std::vector<std::pair<std::string, std::string>> updates = {
+			{"upscale_multiplier", up},
+			{"HWDownloadMode", std::to_string(c.readbacks)},
+			{"MaxAnisotropy", std::to_string(c.aniso)},
+			{"fxaa", c.fxaa ? "true" : "false"},
+			{"deinterlace_mode", std::to_string(c.deinterlace)},
+			{"VsyncEnable", c.vsync ? "true" : "false"},
+		};
+		const std::string cur = ReadFile(ini);
+		if (!WriteIniKeyMap(ini, cur.empty() ? original : cur, updates))
 			return false;
-		}
-		return WaitApplied(s.upscale, s.aniso, s.cas);
+		g_orbis_gsini_reload.store(1, std::memory_order_release);
+		return WaitApplied(c);
 	};
 
-	for (const TuneStep& s : steps)
+	Candidate best;
+	best.upscale = 1.0f;
+	best.readbacks = 0;
+	best.aniso = 0;
+	best.fxaa = false;
+	best.deinterlace = 0; // Automatic clean deinterlace
+	best.vsync = true;
+
+	// Step 1: 1x baseline with clean deinterlace + VSync (never touches TVShader/CRT).
+	TuneStatus("TUNE: 1x BASELINE", "MEASURING - PLAY!");
+	if (!apply(best))
 	{
-		step_num++;
-		snprintf(line1, sizeof(line1), "TUNE %d/~%d: %s", step_num, total_estimate, s.label);
-		TuneStatus(line1, "APPLYING...");
-		StepResult r;
-		r.step = s;
-		if (!apply_step(s))
+		restore_original(g_tune_cancel.load() ? "AUTO-TUNE CANCELLED" : "TUNE FAILED", "SETTINGS RESTORED");
+		return;
+	}
+	MeasureResult base_m = Measure(kMeasureSeconds);
+	printf("[smarttune] 1x accurate: avg %.1f%%, dips %d -> %s\n", base_m.avg, base_m.dips, base_m.Passes() ? "pass" : "fail");
+	fflush(stdout);
+	if (g_tune_cancel.load(std::memory_order_acquire))
+	{
+		restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+		return;
+	}
+
+	bool baseline_passed = base_m.Passes();
+	if (!baseline_passed)
+	{
+		// Test whether GPU readbacks (Don't wait) recover full speed at 1x.
+		Candidate fast_rb = best;
+		fast_rb.readbacks = 3;
+		TuneStatus("TUNE: FAST READBACKS", "MEASURING 1x - PLAY!");
+		if (apply(fast_rb))
 		{
-			if (step_num == 1)
+			MeasureResult rb_m = Measure(kMeasureSeconds);
+			printf("[smarttune] 1x fast readbacks: avg %.1f%%, dips %d -> %s\n", rb_m.avg, rb_m.dips, rb_m.Passes() ? "pass" : "fail");
+			fflush(stdout);
+			if (rb_m.Passes() || rb_m.avg > base_m.avg + 8.0f)
 			{
-				TuneStatusOff();
-				return;
+				best = fast_rb;
+				baseline_passed = rb_m.Passes();
 			}
-			printf("[smarttune] %s never applied; treating as failed\n", s.label);
-			r.tested = true; // counts as failed below
-			r.m.avg = 0.0f;
-			r.m.dips = 99;
-			results.push_back(r);
-			break;
 		}
-		snprintf(line2, sizeof(line2), "MEASURING %s - PLAY!", s.label);
-		TuneStatus(line1, line2);
-		r.m = Measure(kMeasureSeconds);
-		r.tested = true;
-		r.applied = true;
-		results.push_back(r);
-		printf("[smarttune] %s: avg speed %.1f%%, dips %d -> %s\n", s.label, r.m.avg, r.m.dips,
-			r.m.Passes() ? "pass" : "fail");
-		fflush(stdout);
-		if (step_num == 1)
-			baseline_passed = r.m.Passes();
-		if (!r.m.Passes())
-			break; // cost rises monotonically with multiplier; no point testing higher
-		if (r.m.Passes())
-			best_upscale = s.upscale;
+		if (g_tune_cancel.load(std::memory_order_acquire))
+		{
+			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+			return;
+		}
 	}
 
 	if (!baseline_passed)
 	{
-		// Even 1x cannot hold full speed: the game is limited by something upscaling cannot help
-		// (usually the EE or VU threads). Restore the original settings and say so honestly.
-		WriteRaw(ini, original);
-		TuneStatus("TUNE: NO GAIN", "1x ISN'T FULL SPEED");
-		printf("[smarttune] baseline 1x fails (avg %.1f%%): game is not GPU-limited; original settings restored\n",
-			results.empty() ? 0.0f : results[0].m.avg);
-		usleep(5000000);
-		TuneStatusOff();
-		return;
-	}
-
-	// Extras at the winning resolution, one at a time; each must re-pass to be kept. Aniso first
-	// (cheapest), then CAS sharpening.
-	int best_aniso = 0, best_cas = 0;
-	const struct
-	{
-		int aniso, cas;
-		const char* label;
-	} extras[] = {
-		{8, 0, "ANISO 8x"},
-		{8, 1, "ANISO+CAS"},
-	};
-	for (const auto& ex : extras)
-	{
-		step_num++;
-		TuneStep s;
-		s.upscale = best_upscale;
-		s.aniso = ex.aniso;
-		s.cas = ex.cas;
-		s.label = ex.label;
-		snprintf(line1, sizeof(line1), "TUNE %d/~%d: %s@%gx", step_num, total_estimate, ex.label, static_cast<double>(best_upscale));
-		TuneStatus(line1, "MEASURING - PLAY!");
-		if (!apply_step(s))
-			break;
-		MeasureResult m = Measure(kMeasureSeconds);
-		printf("[smarttune] %s@%gx: avg %.1f%%, dips %d -> %s\n", ex.label, static_cast<double>(best_upscale), m.avg, m.dips,
-			m.Passes() ? "pass" : "fail");
-		fflush(stdout);
-		if (m.Passes())
+		if (best.readbacks == 3)
 		{
-			best_aniso = ex.aniso;
-			best_cas = ex.cas;
+			apply(best);
+			TuneStatus("TUNE: 1x + FAST RB", "CPU LIMITED - SAVED");
+			SleepCancelableMs(5000);
+			TuneStatusOff();
+			return;
 		}
-		else
-			break; // extras also rise in cost; stop at the first failure
-	}
-
-	// Persist the winner: it is the last thing written, so it is what stays applied too.
-	char v1[16], v2[16], v3[16];
-	snprintf(v1, sizeof(v1), "%g", static_cast<double>(best_upscale));
-	snprintf(v2, sizeof(v2), "%d", best_aniso);
-	snprintf(v3, sizeof(v3), "%d", best_cas);
-	const std::string current = ReadFile(ini);
-	if (!WriteIniKeys(ini, current.empty() ? original : current, "upscale_multiplier", v1, "MaxAnisotropy", v2, "CASMode",
-			v3))
-	{
-		TuneStatus("TUNE FAILED", "CANNOT SAVE WINNER");
-		printf("[smarttune] cannot persist the winning config to %s\n", ini);
-		usleep(4000000);
-		TuneStatusOff();
+		restore_original("TUNE: CPU LIMITED", "1x ISN'T FULL SPEED");
 		return;
 	}
-	WaitApplied(best_upscale, best_aniso, best_cas);
 
-	snprintf(line1, sizeof(line1), "TUNE DONE: %gx%s%s", static_cast<double>(best_upscale),
-		best_aniso ? "+ANISO" : "", best_cas ? "+CAS" : "");
-	TuneStatus(line1, "SAVED FOR THIS GAME");
-	printf("[smarttune] winner: upscale %gx, aniso %d, cas %d (saved to the game's settings)\n",
-		static_cast<double>(best_upscale), best_aniso, best_cas);
+	// Step 2: Resolution ladder (2x -> 3x -> 4x), pruning at the first failure.
+	for (float mult : {2.0f, 3.0f, 4.0f})
+	{
+		Candidate trial = best;
+		trial.upscale = mult;
+		snprintf(line1, sizeof(line1), "TUNE: %gx RESOLUTION", static_cast<double>(mult));
+		TuneStatus(line1, "MEASURING - PLAY!");
+		if (!apply(trial))
+		{
+			if (g_tune_cancel.load(std::memory_order_acquire))
+			{
+				restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+				return;
+			}
+			break;
+		}
+		MeasureResult m = Measure(kMeasureSeconds);
+		printf("[smarttune] %gx: avg %.1f%%, dips %d -> %s\n", static_cast<double>(mult), m.avg, m.dips, m.Passes() ? "pass" : "fail");
+		fflush(stdout);
+		if (g_tune_cancel.load(std::memory_order_acquire))
+		{
+			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+			return;
+		}
+		if (m.Passes())
+			best = trial;
+		else
+			break;
+	}
+
+	// Step 3: Anisotropic 8x at winning resolution.
+	{
+		Candidate trial = best;
+		trial.aniso = 8;
+		snprintf(line1, sizeof(line1), "TUNE: %gx + ANISO 8x", static_cast<double>(best.upscale));
+		TuneStatus(line1, "MEASURING - PLAY!");
+		if (apply(trial))
+		{
+			MeasureResult m = Measure(kMeasureSeconds);
+			printf("[smarttune] %gx+AF8: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
+				m.Passes() ? "pass" : "fail");
+			fflush(stdout);
+			if (m.Passes())
+				best = trial;
+		}
+		if (g_tune_cancel.load(std::memory_order_acquire))
+		{
+			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+			return;
+		}
+	}
+
+	// Step 4: FXAA anti-aliasing at winning resolution.
+	{
+		Candidate trial = best;
+		trial.fxaa = true;
+		snprintf(line1, sizeof(line1), "TUNE: %gx + FXAA", static_cast<double>(best.upscale));
+		TuneStatus(line1, "MEASURING - PLAY!");
+		if (apply(trial))
+		{
+			MeasureResult m = Measure(kMeasureSeconds);
+			printf("[smarttune] %gx+FXAA: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
+				m.Passes() ? "pass" : "fail");
+			fflush(stdout);
+			if (m.Passes())
+				best = trial;
+		}
+		if (g_tune_cancel.load(std::memory_order_acquire))
+		{
+			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+			return;
+		}
+	}
+
+	// Persist and apply final winner (never alters TVShader/CRT).
+	if (!apply(best))
+	{
+		restore_original("TUNE FAILED", "CANNOT SAVE SETTINGS");
+		return;
+	}
+	snprintf(line1, sizeof(line1), "SAVED: %gx%s%s", static_cast<double>(best.upscale),
+		best.aniso ? " + AF8" : "", best.fxaa ? " + FXAA" : "");
+	snprintf(line2, sizeof(line2), "VSYNC + AUTO DEINTERLACE%s", best.readbacks == 3 ? " + FAST RB" : "");
+	TuneStatus(line1, line2);
+	printf("[smarttune] winner: upscale=%gx readbacks=%d aniso=%d fxaa=%d deinterlace=%d vsync=%d\n",
+		static_cast<double>(best.upscale), best.readbacks, best.aniso, best.fxaa ? 1 : 0, best.deinterlace, best.vsync ? 1 : 0);
 	fflush(stdout);
-	usleep(6000000);
+	SleepCancelableMs(6000);
 	TuneStatusOff();
 }
-
 } // namespace
 
-// Called once from the boot when flags/smarttune was present. The thread is detached: the
-// process is the VM's lifetime and every object it touches is either global or owned by the
-// game-ini file itself. needs proper testing.
+bool OrbisSmartTuneIsRunning()
+{
+	return g_tune_running.load(std::memory_order_acquire);
+}
+
+void OrbisSmartTuneCancel()
+{
+	if (g_tune_running.load(std::memory_order_acquire))
+		g_tune_cancel.store(true, std::memory_order_release);
+}
+
+void OrbisSmartTuneStartFromMenu()
+{
+	bool expected = false;
+	if (!g_tune_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		return;
+	g_tune_cancel.store(false, std::memory_order_release);
+	std::thread([] { TuneThread(3); }).detach();
+}
+
+// Legacy boot-flag entry point kept for compatibility.
 void OrbisSmartTuneStart()
 {
-	std::thread([] { TuneThread(); }).detach();
+	bool expected = false;
+	if (!g_tune_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		return;
+	g_tune_cancel.store(false, std::memory_order_release);
+	std::thread([] { TuneThread(3); }).detach();
 }

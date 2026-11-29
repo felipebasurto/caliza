@@ -1134,46 +1134,8 @@ static void *orbis_pad_thread(void *)
         if (block & 0x200u)
           d.r2 = 0;
       }
-      // eerec-282: L3+R3 held ~0.4 s and let go without the D-pad (or a save or load) cycles the present filter
-      // (eerec-278 fired while held). (vk-285-73's notification test on D-pad Right/Left is gone in vk-285-74.)
-      {
-        static unsigned combo = 0;
-        static bool used = false;
-        static uint32_t prev_dpad = 0;
-        const uint32_t dpad = d.buttons & 0xF0u; // Up 0x10, Right 0x20, Down 0x40, Left 0x80
-        if ((d.buttons & 0x6u) == 0x6u)
-        {
-          combo++;
-          if (((dpad & ~prev_dpad) & 0xF0u) || state_fired)
-            used = true;
-        }
-        else
-        {
-          if (combo >= 100u && !used)
-            g_orbis_filter_cycle.fetch_add(1, std::memory_order_relaxed);
-          combo = 0;
-          used = false;
-        }
-        prev_dpad = dpad;
-      }
-      // vk-285-49: L1+R1 held and a touchpad click = back to the menu (the user's choice). The click
-      // that triggers it is held back from the game (it is Select there) until it is released.
-      {
-        static bool s_prev_click = false, s_click_consumed = false;
-        const bool click = (d.buttons & 0x00100000u) != 0; // the touchpad button
-        if (click && !s_prev_click && (d.buttons & 0x00000C00u) == 0x00000C00u) // L1 0x400, R1 0x800
-        {
-          orbis_queue_state_request(3);
-          s_click_consumed = true;
-          printf("[pad] L1+R1+touchpad click: back to the menu\n");
-          fflush(stdout);
-        }
-        if (!click)
-          s_click_consumed = false;
-        s_prev_click = click;
-        if (s_click_consumed)
-          d.buttons &= ~0x00100000u;
-      }
+      // Accidental L3+R3 filter/CRT cycling and unconfirmed L1+R1+touchpad exit are disabled:
+      // the configurable in-game pause menu (Caliza/PauseCombo, default L3+R3) replaces them.
       // vk-285-113: L2 + D-pad down held for 2 s: the settings page in the PS5's own browser (or, with the QR code up,
       // takes the QR code down). The game keeps running (and sees the buttons: a 2 s hold is nobody's move).
       {
@@ -1692,6 +1654,11 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
   si.GetBoolValue("Caliza", "FpsGraph", &graph);
   si.GetBoolValue("Caliza", "Rumble", &rumble);
   si.GetBoolValue("Caliza", "RAChallengeIcons", &challenge); // 2026-10-08 (AI-assisted): the RetroAchievements challenge icons
+  {
+    std::string pause_combo = "L3R3";
+    si.GetStringValue("Caliza", "PauseCombo", &pause_combo);
+    OrbisPauseMenuSetShortcut(pause_combo);
+  }
   {
     bool bezel = false; // 2026-10-08 (AI-assisted): the overlay picture
     std::string bezel_dir;
@@ -3830,6 +3797,7 @@ int main()
     s_base_si.SetBoolValue("EmuCore/Speedhacks", "vuThread", kOrbisMtvuDefault);
   s_base_si.SetIntValue("EmuCore/GS", "Renderer", (s32)((g_use_gl_renderer && !g_sw_renderer) ? orbis_gpu_renderer() : GSRendererType::SW));
   s_base_si.SetIntValue("EmuCore/GS", "extrathreads", g_sw_renderer ? 4 : 2); // eerec-285: PCSX2's key; "SWExtraThreads" never applied
+  s_base_si.SetBoolValue("EmuCore/GS", "VsyncEnable", true);
   s_base_si.SetStringValue("EmuCore", "Filename", s_game_path.c_str()); // vk-285-30: the selector's pick
   // vk-285-72: a USB keyboard on the PS2's USB port 1 and a USB mouse on port 2, fed from the PS5's own
   // (orbis-shims/ProsperoKbdMouse.cpp), for the games that take them (Half-Life, Unreal Tournament, the

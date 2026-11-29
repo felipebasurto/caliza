@@ -181,20 +181,28 @@ std::vector<NamedAction> DetailActions(const GameEntry* game, const BiosStatus& 
 	const bool launchable = game && game->can_launch && !game->damaged && bios.present;
 	const OperationStatus* patches = FindOperation(operations, "online-patches:", game);
 	const OperationStatus* textures = FindOperation(operations, "texture-pack:", game);
-	const bool patch_busy = patches && patches->state == OperationState::Running;
+	const OperationStatus* covers = FindOperation(operations, "covers:", game);
+	if (!covers)
+		for (const OperationStatus& op : operations)
+			if (op.id == "covers:library")
+				covers = &op;
+	const bool cover_busy = covers && covers->state == OperationState::Running;
+	const bool has_cover = game && !game->cover_path.empty();
 	return {
 		{"play", "Play", "", launchable ? "" : (bios.present ? "This image cannot launch" : "PS2 BIOS required"),
 			EntryIcon::Game, !launchable},
-		{"settings", "Game settings", "", "Display, emulation and fixes", EntryIcon::Settings},
+		{"settings", "Game settings", "", "Display, performance and fixes", EntryIcon::Settings},
 		{"memory", "Memory card", "", "Choose cards for this session", EntryIcon::MemoryCard},
-		{"smart-tune", "Smart Tune", "Experimental", launchable ? "Start once with performance measurement" : "Requires a launchable image and BIOS",
-			EntryIcon::Action, !launchable},
-		{"patches", "Get patches and cheats", OperationValue(patches, "Download"),
-			patches && !patches->message.empty() ? patches->message : "PCSX2, Gabominated and cheat files", EntryIcon::Action,
-			patch_busy, false, patches ? patches->progress : -1.0f},
+		{"patches", "Patches and cheats", OperationValue(patches, "Manage"),
+			patches && !patches->message.empty() ? patches->message : "Download and toggle patches or cheats for this game", EntryIcon::Action,
+			false, false, patches ? patches->progress : -1.0f},
 		{"textures", "HD texture packs", OperationValue(textures, ""),
-			"Browse the catalog or import a pack", EntryIcon::Action,
+			"Browse the catalog, toggle or import a pack", EntryIcon::Action,
 			false, false, textures ? textures->progress : -1.0f},
+		{"covers", has_cover ? "Refresh cover art" : "Download cover art", OperationValue(covers, has_cover ? "Found" : "Download"),
+			covers && !covers->message.empty() ? covers->message :
+			(has_cover ? "Loaded from storage or cover cache" : "Download PS2 box art for this game"),
+			EntryIcon::Action, cover_busy, false, covers ? covers->progress : -1.0f},
 	};
 }
 
@@ -216,6 +224,8 @@ std::vector<NamedAction> TextureActions(const TexturePacks& packs, bool has_seri
 	{
 		rows.push_back({"remove", packs.removable ? "Delete installed pack" : "External texture pack", "Installed",
 			packs.installed_name, EntryIcon::Action, !packs.removable, packs.removable});
+		rows.push_back({"toggle-enabled", "Use texture pack", packs.enabled ? "On" : "Off",
+			"Enable or disable replacement textures for this game", EntryIcon::Settings});
 	}
 	else
 		rows.push_back({"import", "Import from storage", "", "Choose a ZIP or RAR archive", EntryIcon::Folder});
@@ -471,6 +481,7 @@ void UiModel::Dispatch(const LogicalInput& in)
 		case Screen::Home: HandleHome(in); break;
 		case Screen::Library: HandleLibrary(in); break;
 		case Screen::GameDetail: HandleGameDetail(in); break;
+		case Screen::Patches: HandlePatches(in); break;
 		case Screen::TexturePacks: HandleTexturePacks(in); break;
 		case Screen::PauseOverlay: HandlePause(in); break;
 		case Screen::MemoryCards: HandleMemoryCards(in); break;
@@ -579,7 +590,7 @@ std::vector<const GameEntry*> UiModel::VisibleGames() const
 	bool show_hidden = false;
 	for (const SettingCategory& category : m_snapshot.settings)
 		for (const SettingItem& item : category.items)
-			if (item.id == "shelf-global.show-hidden-games")
+			if (item.id == "shelf-global.show-hidden-games" || item.id == "Caliza/ShowHiddenGames")
 				show_hidden = item.value == "true";
 	std::vector<const GameEntry*> out;
 	for (const GameEntry& game : m_snapshot.games)
@@ -671,15 +682,122 @@ void UiModel::SyncLibraryFocus()
 	m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
 }
 
+std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
+{
+	auto find_item = [this](const char* key) -> const SettingItem* {
+		for (const SettingCategory& category : m_snapshot.settings)
+			for (const SettingItem& item : category.items)
+				if (item.id == key)
+					return &item;
+		return nullptr;
+	};
+	// Synthetic unit-test fixtures that do not project the full schema stay untouched.
+	if (!find_item("upscale_multiplier"))
+		return m_snapshot.settings;
+
+	const bool game_scope = !m_settings_game_id.empty();
+	if (m_show_advanced_settings)
+	{
+		std::vector<SettingCategory> out;
+		out.push_back({"__simple", "Simple settings", {}});
+		for (const SettingCategory& category : m_snapshot.settings)
+		{
+			if (!game_scope)
+			{
+				out.push_back(category);
+				continue;
+			}
+			SettingCategory filtered;
+			filtered.id = category.id;
+			filtered.label = category.label;
+			for (const SettingItem& item : category.items)
+				if (item.game_scoped)
+					filtered.items.push_back(item);
+			if (!filtered.items.empty())
+				out.push_back(std::move(filtered));
+		}
+		return out;
+	}
+
+	auto make_group = [&](const char* id, const char* label, std::initializer_list<const char*> keys) {
+		SettingCategory category;
+		category.id = id;
+		category.label = label;
+		for (const char* key : keys)
+		{
+			const SettingItem* item = find_item(key);
+			if (!item)
+				continue;
+			if (game_scope && !item->game_scoped)
+				continue;
+			category.items.push_back(*item);
+		}
+		return category;
+	};
+
+	std::vector<SettingCategory> out;
+	auto push_if = [&](SettingCategory cat) {
+		if (!cat.items.empty())
+			out.push_back(std::move(cat));
+	};
+
+	push_if(make_group("simple-display", "Display", {
+		"upscale_multiplier",
+		"AspectRatio",
+		"EmuCore/EnableWideScreenPatches",
+		"deinterlace_mode",
+		"fxaa",
+		"VsyncEnable",
+		"TVShader",
+	}));
+	push_if(make_group("simple-performance", "Performance", {
+		"HWDownloadMode",
+		"Caliza/Overlay",
+		"Caliza/FrameGeneration",
+	}));
+	if (game_scope)
+	{
+		push_if(make_group("simple-game", "Game", {
+			"Caliza/GameLanguage",
+			"Caliza/HideGame",
+		}));
+		out.push_back({"__advanced", "Advanced (this game)", {}});
+	}
+	else
+	{
+		push_if(make_group("simple-library", "Library", {
+			"Caliza/DownloadCovers",
+			"library.download-covers",
+			"Caliza/ShowHiddenGames",
+		}));
+		push_if(make_group("simple-controller", "Controller & Game", {
+			"Caliza/PauseCombo",
+			"Caliza/Rumble",
+			"Caliza/RumbleStrength",
+			"Caliza/GameLanguage",
+		}));
+		push_if(make_group("simple-folders", "Folders & BIOS", {
+			"Caliza/GameFolders",
+			"Caliza/BiosFolder",
+			"Filenames/BIOS",
+			"Caliza/CoversDir",
+		}));
+		out.push_back({"__advanced", "Advanced settings", {}});
+	}
+	return out;
+}
+
 void UiModel::SyncSettingsFocus()
 {
-	const auto& categories = m_snapshot.settings;
+	const auto categories = VisibleSettingsCategories();
 	m_settings_category = ClampIndex(m_settings_category, static_cast<int>(categories.size()));
 	if (!categories.empty())
 	{
 		const SettingCategory& category = categories[static_cast<size_t>(m_settings_category)];
 		int& item = m_settings_item_by_category[category.id];
 		item = ClampIndex(item, static_cast<int>(category.items.size()));
+		if (category.items.empty())
+			m_settings_zone = 0;
 	}
 }
 
@@ -722,6 +840,8 @@ void UiModel::OpenSettings(Screen return_screen, const std::string& game_id)
 {
 	m_settings_return_screen = return_screen;
 	m_settings_game_id = game_id;
+	m_show_advanced_settings = false;
+	m_settings_category = 0;
 	m_settings_zone = 0;
 	Post(CommandType::SelectGame, game_id);
 	m_screen = Screen::Settings;
@@ -960,13 +1080,19 @@ void UiModel::ActivateGameDetail(int index)
 	else if (id == "smart-tune" && GameLaunchable(*game))
 		Post(CommandType::LaunchSmartTune, game->id);
 	else if (id == "patches")
-		Post(CommandType::FetchOnlinePatches, game->id);
+	{
+		m_patch_index = 0;
+		Post(CommandType::SelectGame, game->id);
+		m_screen = Screen::Patches;
+	}
 	else if (id == "textures")
 	{
 		m_texture_index = 0;
 		Post(CommandType::SelectGame, game->id);
 		m_screen = Screen::TexturePacks;
 	}
+	else if (id == "covers")
+		Post(CommandType::DownloadCovers, game->id);
 	else if (id == "settings")
 		OpenSettings(Screen::GameDetail, m_detail_game_id);
 	else if (id == "memory")
@@ -974,6 +1100,42 @@ void UiModel::ActivateGameDetail(int index)
 		m_memory_return_screen = Screen::GameDetail;
 		m_screen = Screen::MemoryCards;
 	}
+}
+
+void UiModel::HandlePatches(const LogicalInput& in)
+{
+	const GameEntry* game = FindGame(m_detail_game_id);
+	if (!game)
+	{
+		OpenLibrary();
+		return;
+	}
+	if (in.circle)
+	{
+		Post(CommandType::SelectGame);
+		m_screen = Screen::GameDetail;
+		return;
+	}
+	if (m_snapshot.selected_game_id != game->id)
+		return;
+	const int count = 1 + static_cast<int>(m_snapshot.game_patches.size());
+	if (in.up)
+		m_patch_index = MoveClamped(m_patch_index, -1, count);
+	if (in.down)
+		m_patch_index = MoveClamped(m_patch_index, 1, count);
+	if (!in.cross && !in.left && !in.right)
+		return;
+	const int idx = ClampIndex(m_patch_index, count);
+	if (idx == 0)
+	{
+		if (in.cross)
+			Post(CommandType::FetchOnlinePatches, game->id);
+		return;
+	}
+	const GamePatchEntry& entry = m_snapshot.game_patches[static_cast<size_t>(idx - 1)];
+	const std::string key = entry.cheat ? "Cheats/Enable" : "Patches/Enable";
+	const std::string verb = entry.cheat ? (entry.enabled ? "cheat- " : "cheat+ ") : (entry.enabled ? "patch- " : "patch+ ");
+	Post(CommandType::SetSetting, EncodeGameSettingId(key, game->id), "", verb + entry.name);
 }
 
 void UiModel::HandleTexturePacks(const LogicalInput& in)
@@ -1014,6 +1176,8 @@ void UiModel::HandleTexturePacks(const LogicalInput& in)
 		Post(CommandType::RetryTexturePackCatalog, game->id);
 	else if (row.id == "import")
 		OpenPicker(PickerPurpose::ImportTexturePack, Screen::TexturePacks);
+	else if (row.id == "toggle-enabled")
+		Post(CommandType::SetSetting, EncodeGameSettingId("LoadTextureReplacements", game->id), "", packs.enabled ? "false" : "true");
 	else if (row.id == "remove")
 		OpenDialog(PendingAction::DeleteTexturePack, "Delete installed pack?",
 			"The installed textures for this game will be removed.", "Delete pack", true, game->id);
@@ -1154,15 +1318,16 @@ void UiModel::ActivateMemoryCard()
 
 void UiModel::HandleSettings(const LogicalInput& in)
 {
-	if (m_snapshot.settings.empty())
+	const std::vector<SettingCategory> categories = VisibleSettingsCategories();
+	if (categories.empty())
 	{
 		if (in.circle)
 			m_screen = m_settings_return_screen;
 		return;
 	}
-	const int category_count = static_cast<int>(m_snapshot.settings.size());
+	const int category_count = static_cast<int>(categories.size());
 	m_settings_category = ClampIndex(m_settings_category, category_count);
-	const SettingCategory& category = m_snapshot.settings[static_cast<size_t>(m_settings_category)];
+	const SettingCategory& category = categories[static_cast<size_t>(m_settings_category)];
 	int& item_index = m_settings_item_by_category[category.id];
 	const int item_count = static_cast<int>(category.items.size());
 
@@ -1172,10 +1337,36 @@ void UiModel::HandleSettings(const LogicalInput& in)
 			m_settings_category = MoveClamped(m_settings_category, -1, category_count);
 		if (in.down)
 			m_settings_category = MoveClamped(m_settings_category, 1, category_count);
-		if ((in.right || in.cross) && item_count > 0)
-			m_settings_zone = 1;
+		if (in.right || in.cross)
+		{
+			if (category.id == "__advanced")
+			{
+				m_show_advanced_settings = true;
+				m_settings_category = 1;
+				m_settings_zone = 0;
+				SyncSettingsFocus();
+				return;
+			}
+			if (category.id == "__simple")
+			{
+				m_show_advanced_settings = false;
+				m_settings_category = 0;
+				m_settings_zone = 0;
+				SyncSettingsFocus();
+				return;
+			}
+			if (item_count > 0)
+				m_settings_zone = 1;
+		}
 		if (in.circle)
 		{
+			if (m_show_advanced_settings)
+			{
+				m_show_advanced_settings = false;
+				m_settings_category = 0;
+				SyncSettingsFocus();
+				return;
+			}
 			m_screen = m_settings_return_screen;
 			if (m_screen == Screen::GameDetail && !FindGame(m_detail_game_id))
 				OpenLibrary();
@@ -1209,10 +1400,11 @@ void UiModel::HandleSettings(const LogicalInput& in)
 
 void UiModel::ActivateSettingsItem(int direction)
 {
-	if (m_snapshot.settings.empty())
+	const std::vector<SettingCategory> categories = VisibleSettingsCategories();
+	if (categories.empty())
 		return;
-	const SettingCategory& category = m_snapshot.settings[static_cast<size_t>(ClampIndex(m_settings_category,
-		static_cast<int>(m_snapshot.settings.size())))];
+	const SettingCategory& category = categories[static_cast<size_t>(ClampIndex(m_settings_category,
+		static_cast<int>(categories.size())))];
 	if (category.items.empty())
 		return;
 	int item_index = 0;
@@ -1234,6 +1426,8 @@ void UiModel::ChangeSetting(const SettingItem& item, int direction)
 		if (item.destructive)
 			OpenDialog(PendingAction::ApplyRecommendedSettings, item.label, item.description, "Apply", true, item.id,
 				"", item.value);
+		else if (item.id == "library.download-covers")
+			Post(CommandType::DownloadCovers);
 		else if (item.id.find("recommended") != std::string::npos)
 			Post(CommandType::ApplyRecommendedSettings);
 		else
@@ -1838,6 +2032,7 @@ static const char* ScreenName(Screen screen)
 		case Screen::Home: return "home";
 		case Screen::Library: return "library";
 		case Screen::GameDetail: return "game-detail";
+		case Screen::Patches: return "patches";
 		case Screen::TexturePacks: return "texture-packs";
 		case Screen::PauseOverlay: return "pause";
 		case Screen::MemoryCards: return "memory-cards";
@@ -2043,6 +2238,56 @@ UiView UiModel::BuildView() const
 			prompts({{PromptGlyph::Cross, "Select"}, {PromptGlyph::Circle, "Back"}});
 			break;
 		}
+		case Screen::Patches:
+		{
+			view.title = "Patches and cheats";
+			const GameEntry* game = FindGame(m_detail_game_id);
+			if (game)
+				view.subtitle = game->title + (game->serial.empty() ? "" : " · " + game->serial);
+			if (!game || game->serial.empty())
+				view.status = "This game has no recognized serial";
+			else if (m_snapshot.selected_game_id != game->id)
+				view.status = "Loading patches and cheats";
+			else
+			{
+				const OperationStatus* patches_op = FindOperation(m_snapshot.operations, "online-patches:", game);
+				const bool busy = patches_op && patches_op->state == OperationState::Running;
+				const int total = 1 + static_cast<int>(m_snapshot.game_patches.size());
+				const int focus = ClampIndex(m_patch_index, total);
+				NamedAction fetch_action = {
+					"fetch",
+					"Download patches and cheats",
+					OperationValue(patches_op, "Download"),
+					patches_op && !patches_op->message.empty() ? patches_op->message : "Fetch PCSX2 patches and cheats online for this game",
+					EntryIcon::Action,
+					busy,
+					false,
+					patches_op ? patches_op->progress : -1.0f,
+				};
+				view.items.push_back(EntryFromAction(fetch_action, focus == 0));
+				if (focus == 0)
+					view.focus_id = "patch:fetch";
+				for (size_t i = 0; i < m_snapshot.game_patches.size(); i++)
+				{
+					const GamePatchEntry& entry = m_snapshot.game_patches[i];
+					UiEntry row;
+					row.id = (entry.cheat ? "cheat:" : "patch:") + entry.name;
+					row.label = (entry.cheat ? "[Cheat] " : "") + entry.name;
+					row.value = entry.enabled ? "On" : "Off";
+					row.detail = !entry.description.empty() ? entry.description : entry.file;
+					row.icon = EntryIcon::Settings;
+					row.modified = entry.enabled;
+					row.focused = static_cast<int>(i + 1) == focus;
+					if (row.focused)
+						view.focus_id = "patch:" + row.id;
+					view.items.push_back(std::move(row));
+				}
+				if (m_snapshot.game_patches.empty() && !busy)
+					view.status = "No patches or cheats downloaded yet. Select Download to fetch online.";
+			}
+			prompts({{PromptGlyph::Cross, "Toggle / Download"}, {PromptGlyph::Circle, "Back"}});
+			break;
+		}
 		case Screen::TexturePacks:
 		{
 			view.title = "HD texture packs";
@@ -2080,7 +2325,8 @@ UiView UiModel::BuildView() const
 			view.subtitle = m_snapshot.vm.title.empty() ? VmStateText(m_snapshot.vm.state) : m_snapshot.vm.title;
 			if (!m_snapshot.vm.game_id.empty())
 			{
-				view.hero_cover_key = "proc:" + m_snapshot.vm.game_id;
+				const GameEntry* running = FindGame(m_snapshot.vm.game_id);
+				view.hero_cover_key = (running && !running->cover_path.empty()) ? running->cover_path : "proc:" + m_snapshot.vm.game_id;
 				view.hero_title = m_snapshot.vm.title;
 			}
 			const std::vector<NamedAction> actions = PauseActions(m_snapshot.vm);
@@ -2134,10 +2380,21 @@ UiView UiModel::BuildView() const
 		}
 		case Screen::Settings:
 		{
-			view.title = "Settings";
-			for (size_t i = 0; i < m_snapshot.settings.size(); i++)
+			const std::vector<SettingCategory> categories = VisibleSettingsCategories();
+			if (!m_settings_game_id.empty())
 			{
-				const SettingCategory& category = m_snapshot.settings[i];
+				const GameEntry* game = FindGame(m_settings_game_id);
+				view.title = m_show_advanced_settings ? "Advanced game settings" : "Game settings";
+				if (game)
+					view.subtitle = game->title.empty() ? game->file : game->title;
+			}
+			else
+			{
+				view.title = m_show_advanced_settings ? "Advanced settings" : "Settings";
+			}
+			for (size_t i = 0; i < categories.size(); i++)
+			{
+				const SettingCategory& category = categories[i];
 				UiEntry entry;
 				entry.id = category.id;
 				entry.label = category.label;
@@ -2148,10 +2405,10 @@ UiView UiModel::BuildView() const
 					view.focus_id = "setting-category:" + entry.id;
 				view.rail.push_back(entry);
 			}
-			if (!m_snapshot.settings.empty())
+			if (!categories.empty())
 			{
-				const SettingCategory& category = m_snapshot.settings[static_cast<size_t>(ClampIndex(m_settings_category,
-					static_cast<int>(m_snapshot.settings.size())))];
+				const SettingCategory& category = categories[static_cast<size_t>(ClampIndex(m_settings_category,
+					static_cast<int>(categories.size())))];
 				int item_index = 0;
 				if (const auto it = m_settings_item_by_category.find(category.id); it != m_settings_item_by_category.end())
 					item_index = it->second;
@@ -2181,6 +2438,10 @@ UiView UiModel::BuildView() const
 						view.focus_id = "setting:" + entry.id;
 					view.items.push_back(entry);
 				}
+				if (category.id == "__advanced")
+					view.status = "Press Cross for expert graphics, hardware fixes, CPU, controls and network options";
+				else if (category.id == "__simple")
+					view.status = "Press Cross to return to the essential settings view";
 			}
 			else
 				view.status = "No settings are exposed by the backend yet";

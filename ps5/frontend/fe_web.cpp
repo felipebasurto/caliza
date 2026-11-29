@@ -739,7 +739,15 @@ CoverFinder& WebServer::Covers()
 {
 	if (!m_covers || Now() - m_covers_time > 10.0) // a picture copied in shows up within seconds
 	{
-		m_covers = std::make_unique<CoverFinder>(m_cfg.covers_dir, m_cfg.cache_dir);
+		std::string manual_dir = m_cfg.covers_dir;
+		std::string text;
+		if (!m_cfg.gs_ini.empty() && settings::ReadFile(m_cfg.gs_ini, text))
+		{
+			for (const settings::IniLine& line : settings::ParseIni(text))
+				if (line.kv && line.key == "Caliza/CoversDir" && !line.value.empty())
+					manual_dir = line.value;
+		}
+		m_covers = std::make_unique<CoverFinder>(manual_dir, m_cfg.cache_dir);
 		m_covers_time = Now();
 	}
 	return *m_covers;

@@ -34,6 +34,7 @@ struct ConsoleSettingsHooks
 	// request; completion is reported through ServiceOperations rather than pretending the command itself
 	// downloaded or installed anything.
 	using FetchOnlinePatches = std::function<bool(const GameEntry& game, std::string* error)>;
+	using DownloadCovers = std::function<bool(const std::vector<GameEntry>& games, std::string* error)>;
 	using DownloadTexturePack = std::function<bool(const GameEntry& game, int pack_index, const std::string& pack_id, std::string* error)>;
 	using CancelTexturePack = std::function<bool(const GameEntry& game, std::string* error)>;
 	using DeleteTexturePack = std::function<bool(const GameEntry& game, std::string* error)>;
@@ -52,9 +53,11 @@ struct ConsoleSettingsHooks
 	DynamicChoices dynamic_choices;
 	WebPanelUrl web_panel_url;
 	FetchOnlinePatches fetch_online_patches;
+	DownloadCovers download_covers;
 	DownloadTexturePack download_texture_pack;
 	std::function<bool(const GameEntry&, const std::string&, std::string*)> import_texture_pack;
 	std::function<TexturePacks(const GameEntry&)> texture_packs;
+	std::function<std::vector<GamePatchEntry>(const GameEntry&)> list_game_patches;
 	CancelTexturePack cancel_texture_pack;
 	DeleteTexturePack delete_texture_pack;
 	RetryTexturePackCatalog retry_texture_pack_catalog;

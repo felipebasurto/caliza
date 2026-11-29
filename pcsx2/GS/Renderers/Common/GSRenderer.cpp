@@ -72,12 +72,16 @@ float g_orbis_present_param[4] = {0.5f, 0.0f, 0.0f, 0.0f}; // u_orbis_param (GSD
 int g_orbis_swtex = 2; // eerec-280 default (eerec-279: 1): SW output texture kind (GSRendererSW::GetOutput)
 int g_orbis_testpat = 0; // eerec-279: SW output replaced by a test pattern
 int g_orbis_upload_mode = 0; // eerec-279: GSTextureOGL::Update path (0 PCSX2, 1 direct DSA, 2 direct bind)
-char g_orbis_osd_text[24]; // eerec-282: one-shot OSD label (savestates)
+char g_orbis_osd_text[48]; // eerec-282: one-shot OSD label (savestates, menu hint)
 std::atomic<int> g_orbis_osd_text_frames{0};
-void OrbisOSDLabel(const char* text)
+void OrbisOSDLabelDuration(const char* text, int frames)
 {
 	snprintf(g_orbis_osd_text, sizeof(g_orbis_osd_text), "%s", text);
-	g_orbis_osd_text_frames.store(120, std::memory_order_release);
+	g_orbis_osd_text_frames.store(frames, std::memory_order_release);
+}
+void OrbisOSDLabel(const char* text)
+{
+	OrbisOSDLabelDuration(text, 120);
 }
 int g_orbis_diag = 0; // eerec-280: periodic GL readback diagnostics (live.ini diag=1)
 int g_orbis_perf = 0; // eerec-280: perf OSD + [perf] klog line every second (live.ini perf=1)

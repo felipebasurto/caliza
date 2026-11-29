@@ -111,11 +111,13 @@ int main()
 		CHECK(menu.IsOpen());
 		PauseMenuView view = menu.BuildView();
 		CHECK(view.open);
-		CHECK(view.rows.size() == 4);
+		CHECK(view.rows.size() == 6);
 		CHECK(view.rows[0].id == "resume" && view.rows[0].focused);
 		CHECK(view.rows[1].id == "save" && !view.rows[1].disabled);
 		CHECK(view.rows[2].id == "load" && !view.rows[2].disabled);
-		CHECK(view.rows[3].id == "return" && view.rows[3].destructive);
+		CHECK(view.rows[3].id == "quick_settings");
+		CHECK(view.rows[4].id == "smart_tune");
+		CHECK(view.rows[5].id == "return" && view.rows[5].destructive);
 		CHECK(view.subtitle == "Pausing");
 		vm = PausedVm();
 		Tick(menu, vm, Input());
@@ -133,11 +135,9 @@ int main()
 		CHECK(menu.FocusIndexForTest() == 0);
 		Press(menu, vm, &Input::down);
 		CHECK(menu.FocusIndexForTest() == 1);
-		Press(menu, vm, &Input::down);
-		Press(menu, vm, &Input::down);
-		CHECK(menu.FocusIndexForTest() == 3);
-		Press(menu, vm, &Input::down);
-		CHECK(menu.FocusIndexForTest() == 3);
+		for (int i = 0; i < 6; i++)
+			Press(menu, vm, &Input::down);
+		CHECK(menu.FocusIndexForTest() == 5);
 	}
 
 	// Save posts slot 1 and keeps the overlay open; its completion event becomes a toast.
@@ -209,13 +209,52 @@ int main()
 		CHECK(sink.LastIs(CommandType::ResumeVm));
 	}
 
-	// Return to library: the dialog opens on cancel, cross there only cancels.
+	// Quick settings sub-page cycles live settings and returns cleanly to main pause menu.
 	{
 		FakeSink sink;
 		PauseMenu menu(&sink);
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
 		for (int i = 0; i < 3; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.InQuickSettingsForTest());
+		CHECK(menu.BuildView().rows.size() == 6);
+		Press(menu, vm, &Input::right);
+		CHECK(sink.LastIs(CommandType::SetSetting));
+		CHECK(sink.posted.back().id == "upscale_multiplier");
+		CHECK(sink.posted.back().value == "2");
+		Press(menu, vm, &Input::circle);
+		CHECK(!menu.InQuickSettingsForTest());
+		CHECK(menu.IsOpen());
+	}
+
+	// Auto-tune posts LaunchSmartTune and resumes gameplay immediately.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 4; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(!menu.IsOpen());
+		bool saw_tune = false, saw_resume = false;
+		for (const Command& c : sink.posted)
+		{
+			if (c.type == CommandType::LaunchSmartTune) saw_tune = true;
+			if (c.type == CommandType::ResumeVm) saw_resume = true;
+		}
+		CHECK(saw_tune && saw_resume);
+	}
+
+	// Return to library: the dialog opens on cancel, cross there only cancels.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 5; i++)
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::cross);
 		PauseMenuView view = menu.BuildView();

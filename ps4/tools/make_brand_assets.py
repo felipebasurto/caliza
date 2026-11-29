@@ -16,7 +16,7 @@ import math
 import pathlib
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -200,11 +200,66 @@ def icon(size, background):
     return canvas.resize((size, size), Image.Resampling.LANCZOS)
 
 
+def splash_screen(width=1920, height=1080):
+    """Generate the 1920x1080 RGB PS4 launch splash (sce_sys/pic1.png) matching Estratos PaintBoot."""
+    base = radial((width, height), "#0C1146", "#03040E", (width * 0.5, height * 0.44), width * 0.62).convert("RGBA")
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([width * 0.28, height * 0.14, width * 0.72, height * 0.76], fill=(51, 64, 208, 72))
+    gd.ellipse([width * 0.40, height * 0.24, width * 0.68, height * 0.64], fill=(90, 52, 184, 48))
+    glow = glow.filter(ImageFilter.GaussianBlur(110))
+    base.alpha_composite(glow)
+
+    # Subtle translucent horizon hairlines echoing Estratos layers.
+    lines = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(lines)
+    for y_frac, alpha in [(0.74, 20), (0.78, 12), (0.83, 8)]:
+        y = int(height * y_frac)
+        ld.line([(int(width * 0.14), y), (int(width * 0.86), y)], fill=(165, 231, 255, alpha), width=1)
+    base.alpha_composite(lines)
+
+    # Mark + spaced CALIZA wordmark lockup centred on screen.
+    mark = icon(180, False)
+    font_path = ROOT / "bin/resources/fonts/Roboto-Regular.ttf"
+    title_font = ImageFont.truetype(str(font_path), 76)
+    sub_font = ImageFont.truetype(str(font_path), 28)
+    letters = list("CALIZA")
+    letter_spacing = 24
+    letter_widths = [title_font.getbbox(ch)[2] - title_font.getbbox(ch)[0] for ch in letters]
+    word_w = sum(letter_widths) + letter_spacing * (len(letters) - 1)
+    gap = 34
+    lockup_w = mark.width + gap + word_w
+    start_x = (width - lockup_w) // 2
+    center_y = int(height * 0.46)
+    base.alpha_composite(mark, (start_x, center_y - mark.height // 2))
+
+    draw = ImageDraw.Draw(base)
+    pen_x = start_x + mark.width + gap
+    text_y = center_y - 44
+    for ch, lw in zip(letters, letter_widths):
+        draw.text((pen_x, text_y), ch, font=title_font, fill=(242, 245, 255, 255))
+        pen_x += lw + letter_spacing
+
+    # Calm subtitle and ice-blue progress hairline below the lockup.
+    subtitle = "Starting Caliza..."
+    sb = sub_font.getbbox(subtitle)
+    sw = sb[2] - sb[0]
+    sub_y = center_y + 126
+    draw.text(((width - sw) // 2, sub_y), subtitle, font=sub_font, fill=(163, 172, 218, 225))
+    bar_w = 240
+    bar_x = (width - bar_w) // 2
+    bar_y = sub_y + 52
+    draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + 4], radius=2, fill=(46, 56, 118, 255))
+    draw.rounded_rectangle([bar_x, bar_y, bar_x + 88, bar_y + 4], radius=2, fill=(165, 231, 255, 255))
+    return base.convert("RGB")
+
+
 def main():
     write_svgs()
     icon(512, True).convert("RGB").save(ROOT / "ps4/sce_sys/icon0.png", optimize=True)
+    splash_screen(1920, 1080).save(ROOT / "ps4/sce_sys/pic1.png", optimize=True)
     icon(1024, False).save(ROOT / "ps4/docs/caliza-icon-master.png", optimize=True)
-    print("wrote icon0.png, caliza-icon-master.png, caliza-mark.svg, caliza-mark-mono.svg")
+    print("wrote icon0.png, pic1.png, caliza-icon-master.png, caliza-mark.svg, caliza-mark-mono.svg")
 
 
 if __name__ == "__main__":

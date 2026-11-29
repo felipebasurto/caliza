@@ -82,6 +82,9 @@ bool orbis_frontend_watermark(const char* line1, const char* line2, const char* 
 // missing, or with downloads off). The covers of the games on USB drives come from
 // cache/usb-games.txt, the list the shell wrote last time: the drives appear only after the jailbreak.
 int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budget_s, void (*notify)(const char*));
+int orbis_frontend_download_cover(const std::string& url, std::vector<uint8_t>& out);
+void orbis_frontend_abort_cover_downloads();
+const char* orbis_frontend_cover_url_template();
 
 // vk-285-50: the settings page's web server (fe_web.cpp), for phones and PCs on the LAN. Start it
 // once, after the jailbreak; it runs until the app ends, through the shell and the game. The shell

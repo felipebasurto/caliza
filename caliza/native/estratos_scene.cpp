@@ -16,8 +16,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 namespace caliza
 {
@@ -122,11 +126,119 @@ std::string Capitalized(std::string text)
 }
 } // namespace
 
+struct EstratosScene::CoverWorker
+{
+	struct Result
+	{
+		std::string path;
+		bool ok = false;
+		Texture2D texture;
+	};
+
+	CoverLoader loader;
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::deque<std::string> queue;
+	std::deque<Result> done;
+	bool stop = false;
+	std::thread thread;
+
+	explicit CoverWorker(CoverLoader fn) : loader(std::move(fn))
+	{
+		thread = std::thread([this] { Run(); });
+	}
+
+	~CoverWorker()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			stop = true;
+		}
+		cv.notify_all();
+		if (thread.joinable())
+			thread.join();
+	}
+
+	void Enqueue(const std::string& path)
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			queue.push_back(path);
+		}
+		cv.notify_one();
+	}
+
+	void Drain(std::deque<Result>& out)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		while (!done.empty())
+		{
+			out.push_back(std::move(done.front()));
+			done.pop_front();
+		}
+	}
+
+	void Run()
+	{
+		for (;;)
+		{
+			std::string path;
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+				cv.wait(lock, [this] { return stop || !queue.empty(); });
+				if (stop)
+					return;
+				path = std::move(queue.front());
+				queue.pop_front();
+			}
+			Result result;
+			result.path = path;
+			result.ok = loader && loader(path, result.texture) && result.texture.width > 0 && result.texture.height > 0 &&
+				!result.texture.pixels.empty();
+			std::lock_guard<std::mutex> lock(mutex);
+			done.push_back(std::move(result));
+		}
+	}
+};
+
 EstratosScene::EstratosScene() : m_fonts(new fe::Fonts()), m_glow(MakeGlow()), m_fog(MakeFog()) {}
 
 EstratosScene::~EstratosScene()
 {
+	m_cover_worker.reset();
 	delete m_fonts;
+}
+
+void EstratosScene::SetCoverLoader(CoverLoader loader, bool async)
+{
+	m_cover_worker.reset();
+	m_pending_covers.clear();
+	m_failed_covers.clear();
+	m_cover_loader = std::move(loader);
+	m_cover_async = async;
+	if (m_cover_loader && m_cover_async)
+		m_cover_worker = std::make_unique<CoverWorker>(m_cover_loader);
+}
+
+void EstratosScene::DrainLoadedCovers()
+{
+	if (!m_cover_worker)
+		return;
+	std::deque<CoverWorker::Result> ready;
+	m_cover_worker->Drain(ready);
+	for (CoverWorker::Result& item : ready)
+	{
+		m_pending_covers.erase(item.path);
+		if (item.ok)
+			m_loaded_covers.emplace(item.path, std::move(item.texture));
+		else
+			m_failed_covers.insert(item.path);
+	}
+}
+
+void EstratosScene::ClearFailedCovers()
+{
+	m_failed_covers.clear();
 }
 
 bool EstratosScene::InitFonts(const uint8_t* text_font, size_t text_size, const uint8_t* icon_font, size_t icon_size)
@@ -151,6 +263,32 @@ const fe::Fonts& EstratosScene::Fonts() const
 
 const Texture2D* EstratosScene::CoverFor(const std::string& key, const std::string& title)
 {
+	if (m_cover_loader && !key.empty() && key.rfind("proc:", 0) != 0)
+	{
+		DrainLoadedCovers();
+		auto loaded = m_loaded_covers.find(key);
+		if (loaded != m_loaded_covers.end())
+			return &loaded->second;
+		if (m_failed_covers.find(key) == m_failed_covers.end())
+		{
+			if (m_cover_worker)
+			{
+				if (m_pending_covers.insert(key).second)
+					m_cover_worker->Enqueue(key);
+			}
+			else
+			{
+				Texture2D decoded;
+				if (m_cover_loader(key, decoded) && decoded.width > 0 && decoded.height > 0 && !decoded.pixels.empty())
+				{
+					const auto [inserted, _] = m_loaded_covers.emplace(key, std::move(decoded));
+					(void)_;
+					return &inserted->second;
+				}
+				m_failed_covers.insert(key);
+			}
+		}
+	}
 	const std::string cache_key = key + "|" + title;
 	auto it = m_covers.find(cache_key);
 	if (it != m_covers.end())
@@ -248,6 +386,7 @@ int Depth(Screen screen)
 		case Screen::Home:
 		case Screen::FirstRun: return 1;
 		case Screen::GameDetail:
+		case Screen::Patches:
 		case Screen::TexturePacks:
 		case Screen::FolderPicker: return 3;
 		case Screen::PauseOverlay: return 4;
@@ -361,6 +500,7 @@ public:
 				case Screen::Home: PaintHome(); break;
 				case Screen::Library: PaintLibrary(); break;
 				case Screen::GameDetail: PaintGameDetail(); break;
+				case Screen::Patches:
 				case Screen::TexturePacks: PaintTexturePacks(); break;
 				case Screen::MemoryCards: PaintMemoryCards(); break;
 				case Screen::Settings: PaintSettings(); break;
@@ -1887,6 +2027,7 @@ DrawList EstratosScene::Build(const UiView& view, uint32_t width, uint32_t heigh
 	out.Reserve(65536);
 	if (!m_ready)
 		return out;
+	DrainLoadedCovers();
 	Painter painter(*this, out, view, width, height, seconds);
 	painter.Paint();
 	return out;

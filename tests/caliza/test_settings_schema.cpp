@@ -33,12 +33,17 @@ const char* const kCompatibilityKeys[] = {
 	"Caliza/BezelDir",
 	"Caliza/NfsShares",
 	"Caliza/BiosFolder",
+	"Caliza/CoversDir",
 	"Caliza/HideGame",
 	"Caliza/ShowHiddenGames",
+	"Caliza/DownloadCovers",
 	"Caliza/CheatDiscStart",
 	"upscale_multiplier",
 	"AspectRatio",
 	"EmuCore/EnableWideScreenPatches",
+	"deinterlace_mode",
+	"fxaa",
+	"VsyncEnable",
 	"TVShader",
 	"Caliza/FrameGeneration",
 	"Caliza/Renderer",
@@ -124,6 +129,7 @@ const char* const kCompatibilityKeys[] = {
 	"Caliza/LeftStickDpad",
 	"Caliza/DeadzoneLeft",
 	"Caliza/DeadzoneRight",
+	"Caliza/PauseCombo",
 	"Caliza/Rumble",
 	"Caliza/RumbleStrength",
 	"Caliza/Multitap",
@@ -262,10 +268,10 @@ void TestInventory()
 	using namespace caliza::settings;
 	CHECK(kSchemaVersion == 1);
 	CHECK(Groups().size() == 21);
-	CHECK(Settings().size() == 116);
-	CHECK(Actions().size() == 49);
-	CheckHash(SettingsInventoryHash(), 0x6212791117f35040ull, "settings");
-	CheckHash(ActionsInventoryHash(), 0x61f27149f87f73c3ull, "actions");
+	CHECK(Settings().size() == 122);
+	CHECK(Actions().size() == 50);
+	CheckHash(SettingsInventoryHash(), 0x90cc1fd17554ad0bull, "settings");
+	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
 	std::set<std::string> ids, keys, pinned;
@@ -434,7 +440,9 @@ void TestLegacyKeyMigration()
 	CHECK(migrations.size() == 69);
 	size_t migratable_canonical_keys = 0;
 	for (const SettingDef& def : Settings())
-		if (def.compatibility_key.compare(0, 7, "Caliza/") == 0 && def.compatibility_key.compare(0, 9, "Caliza/Ui") != 0)
+		if (def.compatibility_key.compare(0, 7, "Caliza/") == 0 && def.compatibility_key.compare(0, 9, "Caliza/Ui") != 0 &&
+			def.compatibility_key != "Caliza/CoversDir" && def.compatibility_key != "Caliza/DownloadCovers" &&
+			def.compatibility_key != "Caliza/PauseCombo")
 			++migratable_canonical_keys;
 	CHECK(migratable_canonical_keys == migrations.size());
 	std::set<std::string> legacy_keys, canonical_keys;

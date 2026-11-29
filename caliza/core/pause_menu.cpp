@@ -15,6 +15,8 @@ constexpr double kRepeatInterval = 0.085;
 // captured forever: the overlay closes and the game keeps control.
 constexpr double kPauseTimeoutSeconds = 2.5;
 constexpr double kToastSeconds = 4.0;
+constexpr int kMainRowCount = 6;
+constexpr int kQuickRowCount = 6;
 
 bool DirectionButton(const Input& in, int index)
 {
@@ -27,9 +29,54 @@ bool DirectionButton(const Input& in, int index)
 	}
 	return false;
 }
+
+struct ChoiceOpt
+{
+	const char* value;
+	const char* label;
+};
+
+constexpr ChoiceOpt kUpscaleOpts[] = {{"1", "1x"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}};
+constexpr ChoiceOpt kAspectOpts[] = {{"Auto 4:3/3:2", "Auto"}, {"4:3", "4:3"}, {"16:9", "16:9"}, {"Stretch", "Stretch"}};
+constexpr ChoiceOpt kDeinterlaceOpts[] = {{"0", "Auto"}, {"8", "Adaptive"}, {"4", "Bob"}, {"6", "Blend"}, {"1", "Off"}};
+constexpr ChoiceOpt kReadbackOpts[] = {{"0", "Accurate"}, {"1", "Whole area"}, {"3", "Don't wait"}, {"4", "Skip"}};
+
+template <size_t N>
+std::string LabelFor(const ChoiceOpt (&opts)[N], const std::string& value)
+{
+	for (size_t i = 0; i < N; i++)
+		if (value == opts[i].value)
+			return opts[i].label;
+	return value.empty() ? opts[0].label : value;
+}
+
+template <size_t N>
+std::string CycleOption(const ChoiceOpt (&opts)[N], const std::string& current, int direction)
+{
+	int idx = 0;
+	for (size_t i = 0; i < N; i++)
+		if (current == opts[i].value)
+		{
+			idx = static_cast<int>(i);
+			break;
+		}
+	idx = (idx + direction + static_cast<int>(N)) % static_cast<int>(N);
+	return opts[static_cast<size_t>(idx)].value;
+}
 } // namespace
 
 PauseMenu::PauseMenu(PauseMenuBackend* backend) : m_backend(backend) {}
+
+void PauseMenu::SetQuickSettings(const PauseQuickSettings& settings)
+{
+	const bool changed = m_quick.upscale != settings.upscale || m_quick.aspect != settings.aspect ||
+		m_quick.deinterlace != settings.deinterlace || m_quick.fxaa != settings.fxaa || m_quick.vsync != settings.vsync ||
+		m_quick.readbacks != settings.readbacks || m_quick.smart_tune_running != settings.smart_tune_running ||
+		m_quick.shortcut_label != settings.shortcut_label;
+	m_quick = settings;
+	if (changed && m_open)
+		m_revision++;
+}
 
 int PauseMenu::MoveClamped(int index, int delta, int count)
 {
@@ -44,6 +91,8 @@ void PauseMenu::Open(const std::string& title)
 		return;
 	m_open = true;
 	m_index = 0;
+	m_quick_settings_open = false;
+	m_quick_index = 0;
 	m_dialog_open = false;
 	m_dialog_focus = 0;
 	m_return_posted = false;
@@ -66,16 +115,19 @@ void PauseMenu::Close(bool resume)
 	if (resume && m_vm.state == VmState::Paused)
 		PostCommand(CommandType::ResumeVm);
 	m_open = false;
+	m_quick_settings_open = false;
 	m_dialog_open = false;
 	m_revision++;
 }
 
-void PauseMenu::PostCommand(CommandType type)
+void PauseMenu::PostCommand(CommandType type, const std::string& id, const std::string& value)
 {
 	if (!m_backend)
 		return;
 	Command command;
 	command.type = type;
+	command.id = id;
+	command.value = value;
 	if (type == CommandType::SaveState || type == CommandType::LoadState)
 		command.number = kSlot;
 	m_backend->Post(command);
@@ -134,8 +186,8 @@ PauseMenu::LogicalInput PauseMenu::EvaluateInput(const Input& input, double dt)
 
 void PauseMenu::ActivateRow()
 {
-	static const char* const ids[] = {"resume", "save", "load", "return"};
-	const std::string id = ids[std::max(0, std::min(3, m_index))];
+	static const char* const ids[kMainRowCount] = {"resume", "save", "load", "quick_settings", "smart_tune", "return"};
+	const std::string id = ids[std::max(0, std::min(kMainRowCount - 1, m_index))];
 	if (id == "resume")
 	{
 		Close(true);
@@ -153,9 +205,54 @@ void PauseMenu::ActivateRow()
 			PostCommand(CommandType::LoadState);
 		return;
 	}
+	if (id == "quick_settings")
+	{
+		m_quick_settings_open = true;
+		m_quick_index = 0;
+		m_revision++;
+		return;
+	}
+	if (id == "smart_tune")
+	{
+		PostCommand(CommandType::LaunchSmartTune);
+		Close(true);
+		return;
+	}
 	// return: destructive, the dialog opens on cancel.
 	m_dialog_open = true;
 	m_dialog_focus = 0;
+	m_revision++;
+}
+
+void PauseMenu::ChangeQuickSetting(int direction)
+{
+	switch (std::max(0, std::min(kQuickRowCount - 1, m_quick_index)))
+	{
+		case 0:
+			m_quick.upscale = CycleOption(kUpscaleOpts, m_quick.upscale, direction);
+			PostCommand(CommandType::SetSetting, "upscale_multiplier", m_quick.upscale);
+			break;
+		case 1:
+			m_quick.aspect = CycleOption(kAspectOpts, m_quick.aspect, direction);
+			PostCommand(CommandType::SetSetting, "AspectRatio", m_quick.aspect);
+			break;
+		case 2:
+			m_quick.deinterlace = CycleOption(kDeinterlaceOpts, m_quick.deinterlace, direction);
+			PostCommand(CommandType::SetSetting, "deinterlace_mode", m_quick.deinterlace);
+			break;
+		case 3:
+			m_quick.fxaa = !m_quick.fxaa;
+			PostCommand(CommandType::SetSetting, "fxaa", m_quick.fxaa ? "true" : "false");
+			break;
+		case 4:
+			m_quick.vsync = !m_quick.vsync;
+			PostCommand(CommandType::SetSetting, "VsyncEnable", m_quick.vsync ? "true" : "false");
+			break;
+		case 5:
+			m_quick.readbacks = CycleOption(kReadbackOpts, m_quick.readbacks, direction);
+			PostCommand(CommandType::SetSetting, "HWDownloadMode", m_quick.readbacks);
+			break;
+	}
 	m_revision++;
 }
 
@@ -202,6 +299,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		switch (event.type)
 		{
 			case CommandType::SaveState:
+			case CommandType::SetSetting:
 				SetToast(message);
 				break;
 			case CommandType::LoadState:
@@ -221,6 +319,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 					Close(false);
 				break;
 			case CommandType::ResumeVm:
+			case CommandType::LaunchSmartTune:
 				break;
 			default:
 				SetToast(message);
@@ -240,6 +339,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			vm.state == VmState::Stopping))
 	{
 		m_open = false;
+		m_quick_settings_open = false;
 		m_dialog_open = false;
 		m_revision++;
 		m_previous_input = input;
@@ -273,7 +373,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 	if (m_wait_release)
 	{
 		const bool any = input.cross || input.circle || input.options || input.up || input.down || input.left ||
-			input.right || input.square || input.triangle;
+			input.right || input.square || input.triangle || input.l1 || input.r1;
 		m_previous_input = input;
 		if (any)
 		{
@@ -301,11 +401,43 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			m_revision++;
 		}
 	}
+	else if (m_quick_settings_open)
+	{
+		if (in.up)
+		{
+			const int moved = MoveClamped(m_quick_index, -1, kQuickRowCount);
+			if (moved != m_quick_index)
+			{
+				m_quick_index = moved;
+				m_revision++;
+			}
+		}
+		if (in.down)
+		{
+			const int moved = MoveClamped(m_quick_index, 1, kQuickRowCount);
+			if (moved != m_quick_index)
+			{
+				m_quick_index = moved;
+				m_revision++;
+			}
+		}
+		if (in.left)
+			ChangeQuickSetting(-1);
+		else if (in.right || in.cross)
+			ChangeQuickSetting(1);
+		else if (in.circle)
+		{
+			m_quick_settings_open = false;
+			m_revision++;
+		}
+		else if (in.options)
+			Close(true);
+	}
 	else
 	{
 		if (in.up)
 		{
-			const int moved = MoveClamped(m_index, -1, 4);
+			const int moved = MoveClamped(m_index, -1, kMainRowCount);
 			if (moved != m_index)
 			{
 				m_index = moved;
@@ -314,7 +446,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		}
 		if (in.down)
 		{
-			const int moved = MoveClamped(m_index, 1, 4);
+			const int moved = MoveClamped(m_index, 1, kMainRowCount);
 			if (moved != m_index)
 			{
 				m_index = moved;
@@ -334,38 +466,77 @@ PauseMenuView PauseMenu::BuildView() const
 {
 	PauseMenuView view;
 	view.open = m_open;
+	view.in_quick_settings = m_quick_settings_open;
 	view.revision = m_revision;
 	if (!m_open)
 		return view;
 
 	view.title = m_title;
-	view.subtitle = m_vm.state == VmState::Paused ? "Paused" : "Pausing";
-
-	struct RowSpec
+	if (m_quick_settings_open)
 	{
-		const char* id;
-		const char* label;
-		bool disabled;
-		const char* detail_disabled;
-		const char* detail;
-		bool destructive;
-	};
-	const RowSpec specs[] = {
-		{"resume", "Resume", false, "", "Back to the game", false},
-		{"save", "Save state", !m_vm.can_save, "Unavailable right now", "Slot 1", false},
-		{"load", "Load state", !m_vm.can_load, "No state is available", "Slot 1", false},
-		{"return", "Return to library", false, "", "Unsaved progress is lost", true},
-	};
-	for (int i = 0; i < 4; i++)
+		view.subtitle = "Quick settings (saved for this game)";
+		view.hint = "Left/Right or X: change  ·  O: back";
+		struct QuickRow
+		{
+			const char* id;
+			const char* label;
+			std::string value;
+			const char* detail;
+		};
+		const QuickRow rows[kQuickRowCount] = {
+			{"upscale_multiplier", "Resolution", LabelFor(kUpscaleOpts, m_quick.upscale), "Internal rendering sharpness"},
+			{"AspectRatio", "Aspect ratio", LabelFor(kAspectOpts, m_quick.aspect), "Screen proportions"},
+			{"deinterlace_mode", "Deinterlacing", LabelFor(kDeinterlaceOpts, m_quick.deinterlace), "Removes interlaced lines and shimmer"},
+			{"fxaa", "Anti-aliasing (FXAA)", m_quick.fxaa ? "On" : "Off", "Smooths jagged edges"},
+			{"VsyncEnable", "VSync", m_quick.vsync ? "On" : "Off", "Prevents screen tearing"},
+			{"HWDownloadMode", "GPU readbacks", LabelFor(kReadbackOpts, m_quick.readbacks), "Try Don't wait if game is slow"},
+		};
+		for (int i = 0; i < kQuickRowCount; i++)
+		{
+			PauseMenuRow row;
+			row.id = rows[i].id;
+			row.label = rows[i].label;
+			row.value = rows[i].value;
+			row.detail = rows[i].detail;
+			row.focused = i == m_quick_index && !m_dialog_open;
+			view.rows.push_back(std::move(row));
+		}
+	}
+	else
 	{
-		PauseMenuRow row;
-		row.id = specs[i].id;
-		row.label = specs[i].label;
-		row.detail = specs[i].disabled ? specs[i].detail_disabled : specs[i].detail;
-		row.focused = i == m_index && !m_dialog_open;
-		row.disabled = specs[i].disabled;
-		row.destructive = specs[i].destructive;
-		view.rows.push_back(std::move(row));
+		view.subtitle = m_vm.state == VmState::Paused ? "Paused" : "Pausing";
+		view.hint = "X: select  ·  O / " + m_quick.shortcut_label + ": resume";
+		struct RowSpec
+		{
+			const char* id;
+			const char* label;
+			const char* value;
+			bool disabled;
+			const char* detail_disabled;
+			const char* detail;
+			bool destructive;
+		};
+		const RowSpec specs[kMainRowCount] = {
+			{"resume", "Resume", "", false, "", "Back to the game", false},
+			{"save", "Save state", "", !m_vm.can_save, "Unavailable right now", "Slot 1", false},
+			{"load", "Load state", "", !m_vm.can_load, "No state is available", "Slot 1", false},
+			{"quick_settings", "Quick settings", "", false, "", "Resolution, deinterlace, FXAA, VSync", false},
+			{"smart_tune", m_quick.smart_tune_running ? "Cancel auto-tune" : "Auto-tune graphics", "", false, "",
+				m_quick.smart_tune_running ? "Stop running auto-tune and restore" : "Test resolution, FXAA & speed while playing", false},
+			{"return", "Return to library", "", false, "", "Unsaved progress is lost", true},
+		};
+		for (int i = 0; i < kMainRowCount; i++)
+		{
+			PauseMenuRow row;
+			row.id = specs[i].id;
+			row.label = specs[i].label;
+			row.value = specs[i].value;
+			row.detail = specs[i].disabled ? specs[i].detail_disabled : specs[i].detail;
+			row.focused = i == m_index && !m_dialog_open;
+			row.disabled = specs[i].disabled;
+			row.destructive = specs[i].destructive;
+			view.rows.push_back(std::move(row));
+		}
 	}
 
 	view.dialog_open = m_dialog_open;

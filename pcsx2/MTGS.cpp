@@ -375,8 +375,11 @@ void MTGS::MainLoop()
 		{
 			if (!s_sem_event.CheckForWork())
 			{
+				mtvu_lock.unlock();
 				GSPresentCurrentFrame();
 				GSThrottlePresentation();
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+				mtvu_lock.lock();
 			}
 		}
 		else

@@ -23,10 +23,23 @@ public:
 	virtual CommandId Post(const Command& command) = 0;
 };
 
+struct PauseQuickSettings
+{
+	std::string upscale = "1";
+	std::string aspect = "Auto 4:3/3:2";
+	std::string deinterlace = "0";
+	bool fxaa = false;
+	bool vsync = true;
+	std::string readbacks = "0";
+	bool smart_tune_running = false;
+	std::string shortcut_label = "L3 + R3";
+};
+
 struct PauseMenuRow
 {
-	std::string id; // resume, save, load, return
+	std::string id; // resume, save, load, quick_settings, smart_tune, return, or setting keys
 	std::string label;
+	std::string value;
 	std::string detail;
 	bool focused = false;
 	bool disabled = false;
@@ -36,8 +49,10 @@ struct PauseMenuRow
 struct PauseMenuView
 {
 	bool open = false;
+	bool in_quick_settings = false;
 	std::string title;    // the running game's title
 	std::string subtitle; // "Paused", or why an action is unavailable
+	std::string hint;     // footer prompt hint
 	std::vector<PauseMenuRow> rows;
 	bool dialog_open = false;
 	std::string dialog_title;
@@ -58,6 +73,7 @@ public:
 	explicit PauseMenu(PauseMenuBackend* backend = nullptr);
 
 	void SetBackend(PauseMenuBackend* backend) { m_backend = backend; }
+	void SetQuickSettings(const PauseQuickSettings& settings);
 
 	// Opens the overlay and posts PauseVm when the vm is running. Safe to call when already open.
 	void Open(const std::string& title);
@@ -69,7 +85,8 @@ public:
 	PauseMenuView BuildView() const;
 
 	bool IsOpen() const { return m_open; }
-	int FocusIndexForTest() const { return m_index; }
+	bool InQuickSettingsForTest() const { return m_quick_settings_open; }
+	int FocusIndexForTest() const { return m_quick_settings_open ? m_quick_index : m_index; }
 
 	// The state slot every save/load command targets, as the schema and the legacy combos use.
 	static constexpr int kSlot = 1;
@@ -90,8 +107,9 @@ private:
 
 	LogicalInput EvaluateInput(const Input& input, double dt);
 	void ActivateRow();
+	void ChangeQuickSetting(int direction);
 	void ExecuteDialog();
-	void PostCommand(CommandType type);
+	void PostCommand(CommandType type, const std::string& id = {}, const std::string& value = {});
 	void SetToast(std::string text);
 	static int MoveClamped(int index, int delta, int count);
 
@@ -99,6 +117,9 @@ private:
 	bool m_open = false;
 	bool m_wait_release = false; // no edges until every button is up: the opening press is not an action
 	int m_index = 0;
+	bool m_quick_settings_open = false;
+	int m_quick_index = 0;
+	PauseQuickSettings m_quick;
 	bool m_dialog_open = false;
 	int m_dialog_focus = 0; // 0 cancel, 1 confirm
 	std::string m_title;

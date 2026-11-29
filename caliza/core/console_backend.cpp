@@ -234,6 +234,7 @@ public:
 		out.selected_game_id = overlay.selected_game_id;
 		out.operations = overlay.operations;
 		out.texture_packs = overlay.texture_packs;
+		out.game_patches = overlay.game_patches;
 		if (!overlay.projection_problem.empty())
 			out.diagnostics.console_status = overlay.projection_problem;
 		else if (m_options.hooks.web_panel_url)
@@ -282,6 +283,7 @@ private:
 		std::string projection_problem;
 		std::vector<OperationStatus> operations;
 		TexturePacks texture_packs;
+		std::vector<GamePatchEntry> game_patches;
 		uint64_t revision = 1;
 		bool valid = false;
 		std::chrono::steady_clock::time_point refreshed_at{};
@@ -498,6 +500,8 @@ private:
 				return SetAccessibility(command);
 			case CommandType::FetchOnlinePatches:
 				return FetchOnlinePatches(command);
+			case CommandType::DownloadCovers:
+				return DownloadCovers(command);
 			case CommandType::RetryTexturePackCatalog:
 				return RetryTextureCatalog(command);
 			case CommandType::DownloadTexturePack:
@@ -837,12 +841,12 @@ private:
 			if (lower.rfind(patch ? "patch+ " : "cheat+ ", 0) == 0)
 			{
 				mutation.kind = patch ? settings::Mutation::Kind::PatchOn : settings::Mutation::Kind::CheatOn;
-				mutation.key = command.value.substr((patch ? 7 : 7));
+				mutation.key = command.value.substr(7);
 			}
 			else if (lower.rfind(patch ? "patch- " : "cheat- ", 0) == 0)
 			{
 				mutation.kind = patch ? settings::Mutation::Kind::PatchOff : settings::Mutation::Kind::CheatOff;
-				mutation.key = command.value.substr((patch ? 7 : 7));
+				mutation.key = command.value.substr(7);
 			}
 			else
 				return Failure("group-list values use patch+ name/patch- name or cheat+ name/cheat- name");
@@ -866,9 +870,40 @@ private:
 				return Failure("the game settings layer was not found in the catalog");
 			path = GameSettingsPath(*game);
 		}
+		if (mutation.kind == settings::Mutation::Kind::CheatOn)
+		{
+			settings::Mutation master;
+			master.kind = settings::Mutation::Kind::Set;
+			master.key = "EmuCore/EnableCheats";
+			master.value = "true";
+			mutations.push_back(std::move(master));
+		}
+		else if (mutation.kind == settings::Mutation::Kind::CheatOff)
+		{
+			settings::DocumentState cur_doc;
+			std::string ignored;
+			ReadSettingsDocument(path, &cur_doc, &ignored);
+			bool any_remaining = false;
+			for (const std::string& name : cur_doc.cheats)
+				if (name != mutation.key)
+					any_remaining = true;
+			if (!any_remaining)
+			{
+				settings::Mutation master;
+				master.kind = settings::Mutation::Kind::Unset;
+				master.key = "EmuCore/EnableCheats";
+				mutations.push_back(std::move(master));
+			}
+		}
 		std::string summary, error;
 		if (!EditSettings(path, mutations, &summary, &error))
 			return Failure(error);
+		if (ref.def->compatibility_key == "Caliza/CoversDir")
+		{
+			Command rescan;
+			rescan.type = CommandType::RescanAll;
+			m_storage->Post(rescan);
+		}
 		return Success("setting updated" + (summary.empty() ? std::string() : ": " + summary));
 	}
 
@@ -892,6 +927,12 @@ private:
 		std::string summary, error;
 		if (!EditSettings(path, {mutation}, &summary, &error))
 			return Failure(error);
+		if (ref.def->compatibility_key == "Caliza/CoversDir")
+		{
+			Command rescan;
+			rescan.type = CommandType::RescanAll;
+			m_storage->Post(rescan);
+		}
 		return Success("setting reset" + (summary.empty() ? std::string() : ": " + summary));
 	}
 
@@ -1107,6 +1148,35 @@ private:
 			return Failure(error.empty() ? "the patch service is already busy or unavailable" : error);
 		RefreshProjection(true);
 		return Success("patch and cheat lookup queued");
+	}
+
+	Execution DownloadCovers(const Command& command)
+	{
+		if (!m_options.hooks.download_covers)
+			return Unsupported("cover art downloads");
+		std::vector<GameEntry> targets;
+		std::string error;
+		if (!command.id.empty() || !command.path.empty())
+		{
+			Snapshot snapshot;
+			const GameEntry* game = RequireServiceGame(command, &snapshot, &error);
+			if (!game)
+				return Failure(error);
+			targets.push_back(*game);
+		}
+		else
+		{
+			const Snapshot snapshot = m_storage->GetSnapshot();
+			for (const GameEntry& game : snapshot.games)
+				if (!game.serial.empty())
+					targets.push_back(game);
+			if (targets.empty())
+				return Failure("no games with a recognized serial in the library yet");
+		}
+		if (!m_options.hooks.download_covers(targets, &error))
+			return Failure(error.empty() ? "the cover download service is already busy or unavailable" : error);
+		RefreshProjection(true);
+		return Success(targets.size() == 1 ? "cover download queued" : "cover downloads queued");
 	}
 
 	Execution RetryTextureCatalog(const Command&)
@@ -1388,7 +1458,21 @@ private:
 				out.settings = std::move(scoped_settings);
 				out.selected_game_id = selected_game_key;
 				if (m_options.hooks.texture_packs)
+				{
 					out.texture_packs = m_options.hooks.texture_packs(*selected_game);
+					const std::string* game_tr = settings::FindValue(game_doc, "LoadTextureReplacements");
+					const std::string* global_tr = settings::FindValue(global_doc, "LoadTextureReplacements");
+					out.texture_packs.enabled = game_tr ? TruthyText(*game_tr) : (global_tr ? TruthyText(*global_tr) : false);
+				}
+				if (m_options.hooks.list_game_patches)
+				{
+					out.game_patches = m_options.hooks.list_game_patches(*selected_game);
+					for (GamePatchEntry& entry : out.game_patches)
+					{
+						const auto& active = entry.cheat ? game_doc.cheats : game_doc.patches;
+						entry.enabled = std::find(active.begin(), active.end(), entry.name) != active.end();
+					}
+				}
 			}
 		}
 
@@ -1425,6 +1509,41 @@ private:
 		BuildContinueState(&out);
 		if (m_options.hooks.service_operations)
 			out.operations = m_options.hooks.service_operations();
+		if (m_options.hooks.download_covers)
+		{
+			const OperationStatus* cover_op = nullptr;
+			for (const OperationStatus& op : out.operations)
+				if (op.id == "covers:library" || op.id.rfind("covers:", 0) == 0)
+				{
+					cover_op = &op;
+					if (op.id == "covers:library")
+						break;
+				}
+			for (SettingCategory& category : out.settings)
+			{
+				if (category.id != "shelf-global")
+					continue;
+				SettingItem action;
+				action.id = "library.download-covers";
+				action.label = "Download missing covers";
+				if (cover_op && cover_op->state == OperationState::Running)
+					action.value = cover_op->progress >= 0.0f
+						? std::to_string(static_cast<int>(cover_op->progress * 100.0f + 0.5f)) + "%"
+						: "Working";
+				else if (cover_op && cover_op->state == OperationState::Succeeded)
+					action.value = "Done";
+				else if (cover_op && cover_op->state == OperationState::Failed)
+					action.value = "Failed";
+				else
+					action.value = "Download";
+				action.description = cover_op && !cover_op->message.empty()
+					? cover_op->message
+					: "Download missing PS2 box art into /data/caliza/cache/covers and refresh covers.";
+				action.kind = SettingKind::Action;
+				category.items.push_back(std::move(action));
+				break;
+			}
+		}
 		out.projection_problem = m_folder_projection_error;
 		out.vm.state = VmState::Idle;
 		out.vm.message.clear();

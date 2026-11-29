@@ -314,12 +314,19 @@ void TestProductionServiceCommandHooks()
 	TempDir root;
 	ConsoleBackendOptions options = TestOptions(root);
 	bool patch_started = false;
+	std::vector<std::string> cover_requested_serials;
 	int texture_pack = -1;
 	std::string texture_pack_id, imported_archive;
 	bool texture_cancelled = false;
 	options.hooks.fetch_online_patches = [&patch_started](const GameEntry& game, std::string*) {
 		patch_started = game.serial == "SLUS-20010" || !game.serial.empty();
 		return patch_started;
+	};
+	options.hooks.download_covers = [&](const std::vector<GameEntry>& games, std::string*) {
+		cover_requested_serials.clear();
+		for (const GameEntry& game : games)
+			cover_requested_serials.push_back(game.serial);
+		return !cover_requested_serials.empty();
 	};
 	options.hooks.download_texture_pack = [&](const GameEntry& game, int pack_index, const std::string& pack_id, std::string*) {
 		texture_pack = game.serial.empty() ? -2 : pack_index;
@@ -363,6 +370,21 @@ void TestProductionServiceCommandHooks()
 	const CommandEvent patches = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::FetchOnlinePatches, game_id)));
 	CHECK_EQ(static_cast<int>(patches.status), static_cast<int>(CommandStatus::Succeeded));
 	CHECK_TRUE(patch_started);
+	const CommandEvent covers_single = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::DownloadCovers, game_id)));
+	CHECK_EQ(static_cast<int>(covers_single.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_EQ(cover_requested_serials.size(), 1u);
+	if (!cover_requested_serials.empty())
+		CHECK_EQ(cover_requested_serials.front(), std::string("SLUS-20010"));
+	const CommandEvent covers_all = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::DownloadCovers)));
+	CHECK_EQ(static_cast<int>(covers_all.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_EQ(cover_requested_serials.size(), 1u);
+	bool found_download_action = false;
+	for (const SettingCategory& category : snapshot.settings)
+		if (category.id == "shelf-global")
+			for (const SettingItem& item : category.items)
+				if (item.id == "library.download-covers" && item.kind == SettingKind::Action)
+					found_download_action = true;
+	CHECK_TRUE(found_download_action);
 	const CommandEvent texture = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::DownloadTexturePack, game_id, {}, "high", 2)));
 	CHECK_EQ(static_cast<int>(texture.status), static_cast<int>(CommandStatus::Succeeded));
 	CHECK_EQ(texture_pack, 2);
