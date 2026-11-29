@@ -31,6 +31,7 @@ struct PauseQuickSettings
 	bool fxaa = false;
 	bool vsync = true;
 	std::string readbacks = "0";
+	std::string cpu_mode = "normal"; // normal, fast, turbo, max
 	bool smart_tune_running = false;
 	std::string shortcut_label = "L3 + R3";
 };

@@ -22,7 +22,7 @@ esac
 # Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts:
 #   NARROW=0|1 and LTO=0|1 select Makefile.ps4's compile flags; ORBIS_ORDER=<file|none> selects the order file.
 narrow="${NARROW:-1}"
-lto="${LTO:-0}"
+lto="${LTO:-1}"
 order="${ORBIS_ORDER:-$HERE/orbis-ps4-hot.order}"
 # CMake wants a full path; a relative override is the caller's, as a shell path would be.
 if [ "$order" != none ] && [ "${order#/}" = "$order" ]; then

@@ -1516,7 +1516,11 @@ static bool orbis_vu1_speed_from(const SettingsInterface& si)
   {
     extern std::atomic<int> g_orbis_mtvu_spin;
     extern std::atomic<int> g_orbis_mtvu_batch;
+#ifdef ORBIS_PS4
+    bool spin = true, batch = true;
+#else
     bool spin = true, batch = false;
+#endif
     si.GetBoolValue("EmuCore/Speedhacks", "OrbisMTVUSpin", &spin);
     si.GetBoolValue("EmuCore/Speedhacks", "OrbisMTVUBatch", &batch);
     const int old_spin = g_orbis_mtvu_spin.exchange(spin ? 1 : 0, std::memory_order_relaxed);

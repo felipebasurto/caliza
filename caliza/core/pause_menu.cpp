@@ -16,7 +16,7 @@ constexpr double kRepeatInterval = 0.085;
 constexpr double kPauseTimeoutSeconds = 2.5;
 constexpr double kToastSeconds = 4.0;
 constexpr int kMainRowCount = 6;
-constexpr int kQuickRowCount = 6;
+constexpr int kQuickRowCount = 7;
 
 bool DirectionButton(const Input& in, int index)
 {
@@ -40,6 +40,12 @@ constexpr ChoiceOpt kUpscaleOpts[] = {{"1", "1x"}, {"2", "2x"}, {"3", "3x"}, {"4
 constexpr ChoiceOpt kAspectOpts[] = {{"Auto 4:3/3:2", "Auto"}, {"4:3", "4:3"}, {"16:9", "16:9"}, {"Stretch", "Stretch"}};
 constexpr ChoiceOpt kDeinterlaceOpts[] = {{"0", "Auto"}, {"8", "Adaptive"}, {"4", "Bob"}, {"6", "Blend"}, {"1", "Off"}};
 constexpr ChoiceOpt kReadbackOpts[] = {{"0", "Accurate"}, {"1", "Whole area"}, {"3", "Don't wait"}, {"4", "Skip"}};
+constexpr ChoiceOpt kCpuModeOpts[] = {
+	{"normal", "Normal"},
+	{"fast", "Fast (75%)"},
+	{"turbo", "Turbo (75%+Skip)"},
+	{"max", "Max (60%+Skip)"},
+};
 
 template <size_t N>
 std::string LabelFor(const ChoiceOpt (&opts)[N], const std::string& value)
@@ -71,7 +77,8 @@ void PauseMenu::SetQuickSettings(const PauseQuickSettings& settings)
 {
 	const bool changed = m_quick.upscale != settings.upscale || m_quick.aspect != settings.aspect ||
 		m_quick.deinterlace != settings.deinterlace || m_quick.fxaa != settings.fxaa || m_quick.vsync != settings.vsync ||
-		m_quick.readbacks != settings.readbacks || m_quick.smart_tune_running != settings.smart_tune_running ||
+		m_quick.readbacks != settings.readbacks || m_quick.cpu_mode != settings.cpu_mode ||
+		m_quick.smart_tune_running != settings.smart_tune_running ||
 		m_quick.shortcut_label != settings.shortcut_label;
 	m_quick = settings;
 	if (changed && m_open)
@@ -251,6 +258,10 @@ void PauseMenu::ChangeQuickSetting(int direction)
 		case 5:
 			m_quick.readbacks = CycleOption(kReadbackOpts, m_quick.readbacks, direction);
 			PostCommand(CommandType::SetSetting, "HWDownloadMode", m_quick.readbacks);
+			break;
+		case 6:
+			m_quick.cpu_mode = CycleOption(kCpuModeOpts, m_quick.cpu_mode, direction);
+			PostCommand(CommandType::SetSetting, "@cpu_mode", m_quick.cpu_mode);
 			break;
 	}
 	m_revision++;
@@ -490,6 +501,7 @@ PauseMenuView PauseMenu::BuildView() const
 			{"fxaa", "Anti-aliasing (FXAA)", m_quick.fxaa ? "On" : "Off", "Smooths jagged edges"},
 			{"VsyncEnable", "VSync", m_quick.vsync ? "On" : "Off", "Prevents screen tearing"},
 			{"HWDownloadMode", "GPU readbacks", LabelFor(kReadbackOpts, m_quick.readbacks), "Try Don't wait if game is slow"},
+			{"@cpu_mode", "CPU speed mode", LabelFor(kCpuModeOpts, m_quick.cpu_mode), "Underclock EE/skip cycles for heavy PS2 games"},
 		};
 		for (int i = 0; i < kQuickRowCount; i++)
 		{

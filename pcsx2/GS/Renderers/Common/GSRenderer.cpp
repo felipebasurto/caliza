@@ -506,9 +506,6 @@ static void OrbisApplyPinningPs4(int mode, unsigned long long orig)
 	OrbisPs4LogSlots(slot_mask, rc, helper_mask);
 	OrbisPinHelpers(helper_mask);
 	fflush(stdout);
-	char label[24];
-	snprintf(label, sizeof(label), "PIN %d", mode);
-	OrbisOSDLabel(label);
 }
 #endif
 
@@ -697,11 +694,19 @@ static void OrbisReadbackAutoSecond(float speed, unsigned fps)
 		s_streak++;
 	else
 		s_streak = 0;
+#ifdef ORBIS_PS4
+	if (n >= 15 && ms >= 12.0 && speed < 92.0f)
+		s_streak_many++;
+	else
+		s_streak_many = 0;
+	const int kind = (s_streak >= 3) ? 1 : (s_streak_many >= 4) ? 2 : 0;
+#else
 	if (n >= 20 && ms >= 300.0 && speed < 92.0f && 2ull * n >= 3ull * fps)
 		s_streak_many++;
 	else
 		s_streak_many = 0;
 	const int kind = (s_streak >= 3) ? 1 : (s_streak_many >= 5) ? 2 : 0;
+#endif
 	if (kind == 0)
 		return;
 	s_done = true;
@@ -1867,6 +1872,16 @@ static void OrbisOsdSampleTick(bool generated)
 		OrbisPerfMinute(s_osd_prep.fps, PerformanceMetrics::GetSpeed(), ee, gs, vu);
 		OrbisAutoProfSecond(PerformanceMetrics::GetSpeed(), ee, gs, vu);
 		OrbisReadbackAutoSecond(PerformanceMetrics::GetSpeed(), s_osd_prep.fps);
+#ifdef ORBIS_PS4
+		// Pin EE+VU1 on dedicated cores sharing one Jaguar L2 cluster and GS on the other cluster once threads are up.
+		static bool s_ps4_auto_pinned = false;
+		if (!s_ps4_auto_pinned)
+		{
+			s_ps4_auto_pinned = true;
+			if (!OrbisFlag("nopin") && s_orbis_pin_mode == 0 && g_orbis_pin_request.load(std::memory_order_relaxed) < 0)
+				g_orbis_pin_request.store(1, std::memory_order_release);
+		}
+#endif
 		if (print)
 		{
 			printf("[perf] fps=%u out=%u vfreq=%.2f speed=%.0f ee=%.0f gs=%.0f vu=%.0f ft=%.1f/%.1f/%.1f sw=",

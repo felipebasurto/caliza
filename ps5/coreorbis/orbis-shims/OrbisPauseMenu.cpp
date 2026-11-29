@@ -157,6 +157,16 @@ caliza::PauseQuickSettings ReadCurrentQuickSettings()
 	q.fxaa = EmuConfig.GS.FXAA;
 	q.vsync = EmuConfig.GS.VsyncEnable;
 	q.readbacks = std::to_string(static_cast<int>(EmuConfig.GS.HWDownloadMode));
+	const int rate = static_cast<int>(EmuConfig.Speedhacks.EECycleRate);
+	const int skip = static_cast<int>(EmuConfig.Speedhacks.EECycleSkip);
+	if (rate <= -2 && skip >= 1)
+		q.cpu_mode = "max";
+	else if (rate <= -1 && skip >= 1)
+		q.cpu_mode = "turbo";
+	else if (rate <= -1)
+		q.cpu_mode = "fast";
+	else
+		q.cpu_mode = "normal";
 	q.smart_tune_running = OrbisSmartTuneIsRunning();
 	q.shortcut_label = ShortcutDisplayLabel(static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_relaxed)));
 	return q;
@@ -241,8 +251,22 @@ void ExecuteCommand(const QueuedCommand& qc)
 			const char* ini = OrbisGameIniPath();
 			const std::string target = (ini && *ini) ? std::string(ini) : std::string("/data/caliza/gs.ini");
 			std::string what, error;
-			const fe::settings::Change change{fe::settings::Change::Set, qc.command.id, qc.command.value};
-			if (!fe::settings::EditSettingsFile(target, "# Caliza game settings", {change}, what, error))
+			std::vector<fe::settings::Change> changes;
+			if (qc.command.id == "@cpu_mode")
+			{
+				const char* rate = "0";
+				const char* skip = "0";
+				if (qc.command.value == "fast") { rate = "-1"; skip = "0"; }
+				else if (qc.command.value == "turbo") { rate = "-1"; skip = "1"; }
+				else if (qc.command.value == "max") { rate = "-2"; skip = "1"; }
+				changes.push_back({fe::settings::Change::Set, "EmuCore/Speedhacks/EECycleRate", rate});
+				changes.push_back({fe::settings::Change::Set, "EmuCore/Speedhacks/EECycleSkip", skip});
+			}
+			else
+			{
+				changes.push_back({fe::settings::Change::Set, qc.command.id, qc.command.value});
+			}
+			if (!fe::settings::EditSettingsFile(target, "# Caliza game settings", changes, what, error))
 			{
 				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, error.empty() ? "Save failed" : error);
 				return;
@@ -785,8 +809,8 @@ struct PanelLayout
 	float pad = 72.0f;  // content x, scaled
 	float row_x = 60.0f;
 	float row_w = 588.0f;
-	float row_h = 90.0f;
-	float rows_y = 286.0f;
+	float row_h = 84.0f;
+	float rows_y = 270.0f;
 	float content_w = 560.0f; // text measure width
 	float S(float v) const { return v * scale; }
 };

@@ -219,11 +219,16 @@ int main()
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::cross);
 		CHECK(menu.InQuickSettingsForTest());
-		CHECK(menu.BuildView().rows.size() == 6);
+		CHECK(menu.BuildView().rows.size() == 7);
 		Press(menu, vm, &Input::right);
 		CHECK(sink.LastIs(CommandType::SetSetting));
 		CHECK(sink.posted.back().id == "upscale_multiplier");
 		CHECK(sink.posted.back().value == "2");
+		for (int i = 0; i < 6; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.back().id == "@cpu_mode");
+		CHECK(sink.posted.back().value == "fast");
 		Press(menu, vm, &Input::circle);
 		CHECK(!menu.InQuickSettingsForTest());
 		CHECK(menu.IsOpen());

@@ -70,6 +70,11 @@ bool WriteRaw(const char* path, const std::string& out)
 bool WriteIniKeyMap(const char* path, const std::string& original,
 	const std::vector<std::pair<std::string, std::string>>& updates)
 {
+	auto canonical_line_key = [](const std::string& raw) {
+		if (raw.find('/') != std::string::npos)
+			return raw;
+		return std::string("EmuCore/GS/") + raw;
+	};
 	std::vector<bool> written(updates.size(), false);
 	std::string out;
 	out.reserve(original.size() + 256);
@@ -91,11 +96,12 @@ bool WriteIniKeyMap(const char* path, const std::string& original,
 			while (b < key.size() && (key[b] == ' ' || key[b] == '\t'))
 				b++;
 			key = key.substr(b);
-			if (key.compare(0, 11, "EmuCore/GS/") == 0)
-				key.erase(0, 11);
+			std::string stripped = key;
+			if (stripped.compare(0, 11, "EmuCore/GS/") == 0)
+				stripped.erase(0, 11);
 			for (size_t i = 0; i < updates.size(); ++i)
 			{
-				if (key == updates[i].first)
+				if (key == updates[i].first || stripped == updates[i].first || key == canonical_line_key(updates[i].first))
 				{
 					matched = static_cast<int>(i);
 					break;
@@ -106,7 +112,7 @@ bool WriteIniKeyMap(const char* path, const std::string& original,
 		{
 			if (!written[static_cast<size_t>(matched)])
 			{
-				out += "EmuCore/GS/" + updates[static_cast<size_t>(matched)].first + " = " +
+				out += canonical_line_key(updates[static_cast<size_t>(matched)].first) + " = " +
 					updates[static_cast<size_t>(matched)].second + "\n";
 				written[static_cast<size_t>(matched)] = true;
 			}
@@ -120,7 +126,7 @@ bool WriteIniKeyMap(const char* path, const std::string& original,
 	}
 	for (size_t i = 0; i < updates.size(); ++i)
 		if (!written[i])
-			out += "EmuCore/GS/" + updates[i].first + " = " + updates[i].second + "\n";
+			out += canonical_line_key(updates[i].first) + " = " + updates[i].second + "\n";
 	return WriteRaw(path, out);
 }
 
@@ -180,6 +186,8 @@ struct Candidate
 {
 	float upscale = 1.0f;
 	int readbacks = 0;   // HWDownloadMode: 0 Accurate, 3 Don't wait
+	int ee_rate = 0;     // EmuCore/Speedhacks/EECycleRate: 0=100%, -1=75%
+	int ee_skip = 0;     // EmuCore/Speedhacks/EECycleSkip: 0=Off, 1=Mild
 	int aniso = 0;       // MaxAnisotropy
 	bool fxaa = false;
 	int deinterlace = 0; // GSInterlaceMode::Automatic
@@ -195,6 +203,8 @@ bool WaitApplied(const Candidate& c)
 			return false;
 		if (GSConfig.UpscaleMultiplier == c.upscale &&
 			static_cast<int>(GSConfig.HWDownloadMode) == c.readbacks &&
+			static_cast<int>(EmuConfig.Speedhacks.EECycleRate) == c.ee_rate &&
+			static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == c.ee_skip &&
 			static_cast<int>(GSConfig.MaxAnisotropy) == c.aniso &&
 			GSConfig.FXAA == c.fxaa &&
 			static_cast<int>(GSConfig.InterlaceMode) == c.deinterlace &&
@@ -253,6 +263,8 @@ void TuneThread(int lead_in_seconds)
 		const std::vector<std::pair<std::string, std::string>> updates = {
 			{"upscale_multiplier", up},
 			{"HWDownloadMode", std::to_string(c.readbacks)},
+			{"EmuCore/Speedhacks/EECycleRate", std::to_string(c.ee_rate)},
+			{"EmuCore/Speedhacks/EECycleSkip", std::to_string(c.ee_skip)},
 			{"MaxAnisotropy", std::to_string(c.aniso)},
 			{"fxaa", c.fxaa ? "true" : "false"},
 			{"deinterlace_mode", std::to_string(c.deinterlace)},
@@ -290,6 +302,7 @@ void TuneThread(int lead_in_seconds)
 	}
 
 	bool baseline_passed = base_m.Passes();
+	float best_avg = base_m.avg;
 	if (!baseline_passed)
 	{
 		// Test whether GPU readbacks (Don't wait) recover full speed at 1x.
@@ -301,9 +314,10 @@ void TuneThread(int lead_in_seconds)
 			MeasureResult rb_m = Measure(kMeasureSeconds);
 			printf("[smarttune] 1x fast readbacks: avg %.1f%%, dips %d -> %s\n", rb_m.avg, rb_m.dips, rb_m.Passes() ? "pass" : "fail");
 			fflush(stdout);
-			if (rb_m.Passes() || rb_m.avg > base_m.avg + 8.0f)
+			if (rb_m.Passes() || rb_m.avg > best_avg + 6.0f)
 			{
 				best = fast_rb;
+				best_avg = rb_m.avg;
 				baseline_passed = rb_m.Passes();
 			}
 		}
@@ -314,12 +328,50 @@ void TuneThread(int lead_in_seconds)
 		}
 	}
 
+	// If still CPU-bound at 1x (e.g. Burnout 3 on base PS4 Jaguar), test EE 75% then EE 75% + Mild Cycle Skip.
 	if (!baseline_passed)
 	{
-		if (best.readbacks == 3)
+		const struct { int rate, skip; const char* label; } cpu_trials[] = {
+			{-1, 0, "CPU FAST (75%)"},
+			{-1, 1, "CPU TURBO (75%+SKIP)"},
+		};
+		for (const auto& ct : cpu_trials)
+		{
+			Candidate trial = best;
+			trial.ee_rate = ct.rate;
+			trial.ee_skip = ct.skip;
+			snprintf(line1, sizeof(line1), "TUNE: %s", ct.label);
+			TuneStatus(line1, "MEASURING 1x - PLAY!");
+			if (apply(trial))
+			{
+				MeasureResult cm = Measure(kMeasureSeconds);
+				printf("[smarttune] %s: avg %.1f%%, dips %d -> %s\n", ct.label, cm.avg, cm.dips, cm.Passes() ? "pass" : "fail");
+				fflush(stdout);
+				if (cm.Passes() || cm.avg > best_avg + 6.0f)
+				{
+					best = trial;
+					best_avg = cm.avg;
+					baseline_passed = cm.Passes();
+				}
+			}
+			if (g_tune_cancel.load(std::memory_order_acquire))
+			{
+				restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+				return;
+			}
+			if (baseline_passed)
+				break;
+		}
+	}
+
+	if (!baseline_passed)
+	{
+		if (best.readbacks == 3 || best.ee_rate < 0)
 		{
 			apply(best);
-			TuneStatus("TUNE: 1x + FAST RB", "CPU LIMITED - SAVED");
+			snprintf(line1, sizeof(line1), "SAVED: 1x%s%s", best.ee_skip ? " + TURBO" : (best.ee_rate < 0 ? " + FAST CPU" : ""),
+				best.readbacks == 3 ? " + FAST RB" : "");
+			TuneStatus(line1, "BEST SPEED FOUND");
 			SleepCancelableMs(5000);
 			TuneStatusOff();
 			return;
