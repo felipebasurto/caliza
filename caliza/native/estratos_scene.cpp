@@ -1225,6 +1225,7 @@ private:
 			case PromptGlyph::Square: color = kSquarePink; return fe::icon::Square;
 			case PromptGlyph::Triangle: color = kTriangleGreen; return fe::icon::Triangle;
 			case PromptGlyph::Options: color = kTextDim; return fe::icon::Options;
+			case PromptGlyph::L1R1: color = kIce; return "\xE2\x86\xB0\xE2\x86\xB1";
 			case PromptGlyph::Dpad: color = kTextDim; return fe::icon::DpadUpDown;
 			case PromptGlyph::DpadLeftRight: color = kTextDim; return fe::icon::DpadLeftRight;
 			case PromptGlyph::Cross:
@@ -1446,87 +1447,229 @@ private:
 
 	void PaintLibrary()
 	{
-		const float rail_w = S(300.0f);
-		List(m_view.rail, m_l.safe_x - S(10.0f), ContentTop(), rail_w, T(60.0f), S(4.0f), ContentBottom(), kDetailNever);
-		const float gx = m_l.safe_x + rail_w + S(64.0f);
-		VHairline(gx - S(32.0f), ContentTop(), ContentBottom(), WithAlpha(kGlassEdge, 0.35f));
-		const float gw = m_l.right - gx;
-		if (!m_view.tiles.empty())
+		const float left = m_l.safe_x;
+		const float width = m_l.right - left;
+		const float bar_y = ContentTop() - S(16.0f);
+		const float pill_h = S(42.0f);
+
+		auto draw_pill = [&](float x, float y, const std::string& label, bool active) {
+			const float px = m_l.small * 0.92f;
+			const float pw = Width(label, px) + S(32.0f);
+			if (active)
+			{
+				m_out.AddRoundedRect(x - S(1.2f), y - S(1.2f), pw + S(2.4f), pill_h + S(2.4f), pill_h * 0.5f, WithAlpha(kIce, 0.72f));
+				m_out.AddRoundedRect(x, y, pw, pill_h, pill_h * 0.5f, HexColor(0x0D194D, 0.92f));
+			}
+			else
+			{
+				m_out.AddRoundedRect(x, y, pw, pill_h, pill_h * 0.5f, HexColor(0x060924, 0.68f));
+			}
+			Text(label, x + pw * 0.5f, y + pill_h * 0.5f + px * 0.35f, px, active ? kText : kTextDim, active ? 0.25f : 0.0f, 1);
+			return pw;
+		};
+
+		// Top control strip: View modes on the left (L1/R1), Sort & Filter on the right (Options / L2-R2).
+		float cx = left;
+		const char* view_labels[3] = {"Grid", "Fan", "List"};
+		for (int i = 0; i < 3; i++)
 		{
-			constexpr int cols = UiModel::kLibraryColumns;
-			const float gap = S(44.0f);
-			const float tile_w = std::min((gw - gap * (cols - 1)) / cols, S(208.0f));
-			const float art_h = tile_w * 4.0f / 3.0f;
-			const float label_h = m_l.small * 2.2f;
-			const float tile_h = art_h + label_h;
-			const float avail = ContentBottom() - ContentTop();
-			const int rows_visible = std::max(1, static_cast<int>((avail + S(18.0f)) / (tile_h + S(18.0f))));
-			int focused = 0;
-			for (size_t i = 0; i < m_view.tiles.size(); i++)
-				if (m_view.tiles[i].focused)
-					focused = static_cast<int>(i);
-			const int total_rows = static_cast<int>((m_view.tiles.size() + cols - 1) / cols);
-			const int first_row = std::max(0, std::min(focused / cols - rows_visible + 1, std::max(0, total_rows - rows_visible)));
-			const float grid_w = cols * tile_w + (cols - 1) * gap;
-			const float x0 = gx + std::max(0.0f, (gw - grid_w) * 0.5f);
-			float fx = 0, fy = 0, fw = 0, fh = 0;
-			for (int pass = 0; pass < 2; pass++)
-				for (int row = 0; row < rows_visible; row++)
-					for (int col = 0; col < cols; col++)
-					{
-						const int index = (first_row + row) * cols + col;
-						if (index >= static_cast<int>(m_view.tiles.size()))
-							continue;
-						const UiTile& tile = m_view.tiles[static_cast<size_t>(index)];
-						if ((pass == 1) != tile.focused)
-							continue; // the focused tile is drawn last, above its neighbours
-						// The focused cover rises and grows a little; the one left behind settles back.
-						const float lift = Tween("lift:" + tile.id, tile.focused ? S(12.0f) : 0.0f, 0.20f);
-						const float x = x0 + col * (tile_w + gap) - lift * 0.5f;
-						const float y = ContentTop() + row * (tile_h + S(18.0f)) - lift;
-						const float tw = tile_w + lift, th = art_h + lift * 4.0f / 3.0f;
-						const Texture2D* cover = m_scene.CoverFor(tile.cover_key, tile.title);
-						const size_t layer = m_out.VertexCount();
-						if (tile.focused)
-						{
-							// The frame glides from the previous cover to this one.
-							fx = Tween("tile:x", x, 0.18f);
-							fy = Tween("tile:y", y, 0.18f);
-							fw = tw;
-							fh = th;
-						}
-						const Color tint = (tile.disabled || tile.hidden) ? Color{0.40f, 0.44f, 0.58f, 1.0f} :
-							tile.focused ? Color{} : Color{0.72f, 0.76f, 0.90f, 1.0f};
-						ImageCover(cover, x, y, tw, th, tint);
-						if (tile.damaged)
-						{
-							VGrad(x, y, x + tw, y + m_l.small * 2.0f, HexColor(0x01020A, 0.85f), HexColor(0x01020A, 0.0f));
-							Text("Needs attention", x + S(14.0f), y + m_l.small * 1.25f, m_l.small * 0.92f, kAmber, 0.25f, 0, tw - S(28.0f));
-						}
-						if (tile.focused)
-							TileFocus(fx, fy, fw, fh);
-						const float tb = y + th + m_l.small * 1.45f;
-						if (tile.focused)
-							Text(tile.title, x + tw * 0.5f, tb, m_l.small * 1.05f, kText, 0.25f, 1, tw + gap * 0.8f);
-						else
-							Text(tile.title, x + tw * 0.5f, tb, m_l.small, tile.disabled ? kTextFaint : kTextDim, 0.0f, 1, tw);
-						Cascade(layer, row * cols + col);
-					}
+			const bool active = static_cast<int>(m_view.library_view) == i;
+			cx += draw_pill(cx, bar_y, view_labels[i], active) + S(12.0f);
 		}
-		else
+		const char* sort_label = "Sort: A-Z";
+		switch (m_view.library_sort)
 		{
-			float y = ContentTop() + S(40.0f);
-			const float w = std::min(S(860.0f), gw);
+			case LibrarySortMode::TitleAZ: sort_label = "Sort: A-Z"; break;
+			case LibrarySortMode::Recent: sort_label = "Sort: Recent"; break;
+			case LibrarySortMode::SizeDesc: sort_label = "Sort: Size"; break;
+			case LibrarySortMode::Region: sort_label = "Sort: Region"; break;
+		}
+		const float sort_px = m_l.small * 0.92f;
+		const float sort_w = Width(sort_label, sort_px) + S(32.0f);
+		draw_pill(m_l.right - sort_w, bar_y, sort_label, false);
+
+		const float body_top = bar_y + pill_h + S(26.0f);
+		const float body_bottom = ContentBottom();
+
+		if (m_view.tiles.empty())
+		{
+			float y = body_top + S(40.0f);
+			const float w = std::min(S(860.0f), width);
 			const std::string message = m_view.status.empty() ? "No games match this view" : m_view.status;
 			m_status_shown = true;
 			for (const std::string& line : Wrap(message, m_l.body * 1.2f, w, 2))
 			{
-				Text(line, gx, y + m_l.body * 1.2f, m_l.body * 1.2f, kText, -0.1f, 0, w);
+				Text(line, left, y + m_l.body * 1.2f, m_l.body * 1.2f, kText, -0.1f, 0, w);
 				y += m_l.body * 1.6f;
 			}
 			y += S(36.0f);
-			List(m_view.items, gx - S(10.0f), y, std::min(S(640.0f), gw), T(84.0f), S(6.0f), ContentBottom(), kDetailAlways);
+			List(m_view.items, left - S(10.0f), y, std::min(S(640.0f), width), T(84.0f), S(6.0f), body_bottom, kDetailAlways);
+			return;
 		}
+
+		int focused = 0;
+		for (size_t i = 0; i < m_view.tiles.size(); i++)
+			if (m_view.tiles[i].focused)
+				focused = static_cast<int>(i);
+
+		if (m_view.library_view == LibraryViewMode::Fan)
+		{
+			// Perspective Cover Fan (Abanico): centered hero cover with stepped flanking covers and glass reflection.
+			const float avail_h = body_bottom - body_top;
+			const float center_h = std::min(S(460.0f), avail_h * 0.64f);
+			const float center_w = center_h * 0.72f;
+			const float center_x = left + width * 0.5f;
+			const float center_y = body_top + center_h * 0.5f + S(12.0f);
+			const float smooth_idx = Tween("fan:index", static_cast<float>(focused), 0.18f);
+
+			const int n = static_cast<int>(m_view.tiles.size());
+			constexpr int kSpan = 4;
+			// Draw back-to-front: farthest offsets first, focused center last.
+			for (int dist = kSpan; dist >= 0; dist--)
+			{
+				for (int sign = -1; sign <= 1; sign += 2)
+				{
+					if (dist == 0 && sign == 1)
+						continue;
+					const int idx = focused + (dist == 0 ? 0 : sign * dist);
+					if (idx < 0 || idx >= n)
+						continue;
+					const UiTile& tile = m_view.tiles[static_cast<size_t>(idx)];
+					const float rel = static_cast<float>(idx) - smooth_idx;
+					const float abs_rel = std::fabs(rel);
+					const float sc = std::max(0.46f, 1.0f - abs_rel * 0.15f);
+					const float tw = center_w * sc;
+					const float th = center_h * sc;
+					const float offset_x = rel * (center_w * 0.68f) + (rel > 0.0f ? S(28.0f) : (rel < 0.0f ? -S(28.0f) : 0.0f)) * std::min(1.0f, abs_rel);
+					const float x = center_x + offset_x - tw * 0.5f;
+					const float y = center_y - th * 0.5f + abs_rel * S(18.0f);
+					const float shade = std::max(0.32f, 1.0f - abs_rel * 0.22f);
+					const Color tint = (tile.disabled || tile.hidden)
+						? Color{0.38f * shade, 0.42f * shade, 0.56f * shade, 1.0f}
+						: Color{shade, shade * 1.02f, std::min(1.0f, shade * 1.08f), 1.0f};
+					const Texture2D* cover = m_scene.CoverFor(tile.cover_key, tile.title);
+					ImageCover(cover, x, y, tw, th, tint, dist == 0);
+					if (dist == 0)
+						TileFocus(x, y, tw, th);
+				}
+			}
+
+			// Focused game metadata card below the fan.
+			const UiTile& active = m_view.tiles[static_cast<size_t>(focused)];
+			const float info_y = center_y + center_h * 0.5f + S(64.0f);
+			Text(active.title, center_x, info_y, m_l.body * 1.25f, kText, 0.30f, 1, width * 0.78f);
+			const std::string sub = !active.meta.empty() ? active.meta : active.subtitle;
+			if (!sub.empty())
+				Text(sub, center_x, info_y + m_l.small * 1.65f, m_l.small, kIce, 0.05f, 1, width * 0.75f);
+			if (!active.badges.empty())
+			{
+				std::string joined;
+				for (const std::string& b : active.badges)
+					joined += (joined.empty() ? "" : "  ·  ") + b;
+				Text(joined, center_x, info_y + m_l.small * 3.1f, m_l.small * 0.90f, kTextDim, 0.0f, 1, width * 0.75f);
+			}
+			return;
+		}
+
+		if (m_view.library_view == LibraryViewMode::List)
+		{
+			// Split List + Hero Cover Preview.
+			const float list_w = width * 0.50f;
+			std::vector<UiEntry> rows;
+			rows.reserve(m_view.tiles.size());
+			for (const UiTile& tile : m_view.tiles)
+			{
+				UiEntry e;
+				e.id = tile.id;
+				e.label = tile.title;
+				e.value = tile.subtitle;
+				e.detail = tile.meta;
+				e.focused = tile.focused;
+				e.disabled = tile.disabled;
+				rows.push_back(std::move(e));
+			}
+			List(rows, left - S(10.0f), body_top, list_w, T(76.0f), S(4.0f), body_bottom, kDetailFocused);
+			VHairline(left + list_w + S(26.0f), body_top, body_bottom, WithAlpha(kGlassEdge, 0.28f));
+
+			const UiTile& active = m_view.tiles[static_cast<size_t>(focused)];
+			const float rx = left + list_w + S(64.0f);
+			const float rw = m_l.right - rx;
+			const float cover_h = std::min(S(460.0f), (body_bottom - body_top) * 0.66f);
+			const float cover_w = cover_h * 0.72f;
+			const float cover_x = rx + (rw - cover_w) * 0.5f;
+			const float cover_y = body_top + S(6.0f);
+			const Texture2D* cover = m_scene.CoverFor(active.cover_key, active.title);
+			ImageCover(cover, cover_x, cover_y, cover_w, cover_h, Color{}, true);
+			TileFocus(cover_x, cover_y, cover_w, cover_h);
+			const float ty = cover_y + cover_h + S(58.0f);
+			Text(active.title, rx + rw * 0.5f, ty, m_l.body * 1.15f, kText, 0.25f, 1, rw);
+			const std::string sub = !active.meta.empty() ? active.meta : active.subtitle;
+			if (!sub.empty())
+				Text(sub, rx + rw * 0.5f, ty + m_l.small * 1.6f, m_l.small, kIce, 0.05f, 1, rw);
+			if (!active.badges.empty())
+			{
+				std::string joined;
+				for (const std::string& b : active.badges)
+					joined += (joined.empty() ? "" : "  ·  ") + b;
+				Text(joined, rx + rw * 0.5f, ty + m_l.small * 3.0f, m_l.small * 0.90f, kTextDim, 0.0f, 1, rw);
+			}
+			return;
+		}
+
+		// Default: Full-width Cover Grid (5 columns, no storage rail stealing space).
+		constexpr int cols = UiModel::kLibraryColumns;
+		const float gap = S(42.0f);
+		const float tile_w = std::min((width - gap * (cols - 1)) / cols, S(240.0f));
+		const float art_h = tile_w * 4.0f / 3.0f;
+		const float label_h = m_l.small * 2.4f;
+		const float tile_h = art_h + label_h;
+		const float avail = body_bottom - body_top;
+		const int rows_visible = std::max(1, static_cast<int>((avail + S(18.0f)) / (tile_h + S(18.0f))));
+		const int total_rows = static_cast<int>((m_view.tiles.size() + cols - 1) / cols);
+		const int first_row = std::max(0, std::min(focused / cols - rows_visible + 1, std::max(0, total_rows - rows_visible)));
+		const float grid_w = cols * tile_w + (cols - 1) * gap;
+		const float x0 = left + std::max(0.0f, (width - grid_w) * 0.5f);
+		float fx = 0, fy = 0, fw = 0, fh = 0;
+		for (int pass = 0; pass < 2; pass++)
+			for (int row = 0; row < rows_visible; row++)
+				for (int col = 0; col < cols; col++)
+				{
+					const int index = (first_row + row) * cols + col;
+					if (index >= static_cast<int>(m_view.tiles.size()))
+						continue;
+					const UiTile& tile = m_view.tiles[static_cast<size_t>(index)];
+					if ((pass == 1) != tile.focused)
+						continue;
+					const float lift = Tween("lift:" + tile.id, tile.focused ? S(14.0f) : 0.0f, 0.20f);
+					const float x = x0 + col * (tile_w + gap) - lift * 0.5f;
+					const float y = body_top + row * (tile_h + S(18.0f)) - lift;
+					const float tw = tile_w + lift, th = art_h + lift * 4.0f / 3.0f;
+					const Texture2D* cover = m_scene.CoverFor(tile.cover_key, tile.title);
+					const size_t layer = m_out.VertexCount();
+					if (tile.focused)
+					{
+						fx = Tween("tile:x", x, 0.18f);
+						fy = Tween("tile:y", y, 0.18f);
+						fw = tw;
+						fh = th;
+					}
+					const Color tint = (tile.disabled || tile.hidden) ? Color{0.40f, 0.44f, 0.58f, 1.0f} :
+						tile.focused ? Color{} : Color{0.76f, 0.80f, 0.92f, 1.0f};
+					ImageCover(cover, x, y, tw, th, tint);
+					if (tile.damaged)
+					{
+						VGrad(x, y, x + tw, y + m_l.small * 2.0f, HexColor(0x01020A, 0.85f), HexColor(0x01020A, 0.0f));
+						Text("Needs attention", x + S(14.0f), y + m_l.small * 1.25f, m_l.small * 0.92f, kAmber, 0.25f, 0, tw - S(28.0f));
+					}
+					if (tile.focused)
+						TileFocus(fx, fy, fw, fh);
+					const float tb = y + th + m_l.small * 1.45f;
+					if (tile.focused)
+						Text(tile.title, x + tw * 0.5f, tb, m_l.small * 1.05f, kText, 0.25f, 1, tw + gap * 0.8f);
+					else
+						Text(tile.title, x + tw * 0.5f, tb, m_l.small, tile.disabled ? kTextFaint : kTextDim, 0.0f, 1, tw);
+					Cascade(layer, row * cols + col);
+				}
 	}
 
 	void PaintGameDetail()

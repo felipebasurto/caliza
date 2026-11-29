@@ -47,6 +47,7 @@ enum class PromptGlyph
 	Square,
 	Triangle,
 	Options,
+	L1R1,
 	Dpad,
 	DpadLeftRight,
 };
@@ -94,11 +95,27 @@ struct UiEntry
 	bool game_scoped = false;
 };
 
+enum class LibraryViewMode
+{
+	Grid,
+	Fan,
+	List,
+};
+
+enum class LibrarySortMode
+{
+	TitleAZ,
+	Recent,
+	SizeDesc,
+	Region,
+};
+
 struct UiTile
 {
 	std::string id;
 	std::string title;
 	std::string subtitle;
+	std::string meta;
 	std::string cover_key;
 	std::vector<std::string> badges;
 	bool focused = false;
@@ -175,6 +192,9 @@ struct UiView
 	std::vector<UiEntry> rail;
 	std::vector<UiEntry> items;
 	std::vector<UiTile> tiles;
+	LibraryViewMode library_view = LibraryViewMode::Grid;
+	LibrarySortMode library_sort = LibrarySortMode::TitleAZ;
+	std::string library_filter_label;
 	UiPickerView picker;
 	UiDialogView dialog;
 	UiKeyboardView keyboard;
@@ -205,7 +225,7 @@ public:
 	std::string FocusIdForTest() const;
 	std::string LibraryFocusGameForTest() const { return m_library_focus_game_id; }
 
-	static constexpr int kLibraryColumns = 4;
+	static constexpr int kLibraryColumns = 5;
 
 public:
 	struct LogicalInput
@@ -396,7 +416,9 @@ private:
 
 	int m_first_run_index = 0;
 	int m_home_index = 0;
-	int m_library_zone = 0; // 0 filters, 1 grid or empty-state actions
+	int m_library_zone = 1; // 1 games/empty-state (full-width library, no storage sidebar)
+	LibraryViewMode m_library_view = LibraryViewMode::Grid;
+	LibrarySortMode m_library_sort = LibrarySortMode::TitleAZ;
 	int m_filter_index = 0;
 	int m_grid_index = 0;
 	int m_empty_index = 0;

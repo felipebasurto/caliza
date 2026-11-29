@@ -1792,12 +1792,15 @@ static void OrbisDrawBezel()
 void OrbisPauseMenuPrepare(); // orbis-shims/OrbisPauseMenu.cpp: the pause menu's composition and uploads
 void OrbisPauseMenuDraw();
 
+static void OrbisPrepareOsdPills();
+
 static void OrbisPreparePanels()
 {
 	if (!g_gs_device)
 		return;
 	OrbisPrepareChallengeIcons();
 	OrbisPrepareBezel();
+	OrbisPrepareOsdPills();
 	OrbisPauseMenuPrepare(); // the in-game pause menu, outside the present's pass
 }
 
@@ -1814,14 +1817,37 @@ static void OrbisDrawPanels()
 extern std::atomic<bool> g_orbis_fg_active; // GSDeviceVK.cpp
 #endif
 
-static void OrbisGLOSD(bool generated = false)
+struct OrbisOsdPrepared
 {
-	if (!s_orbis_gl || !g_gs_device)
-		return;
+	static constexpr int kPillW = 520, kPillH = 52;
+	static constexpr int kBoxW = 480, kTextH = 68, kGraphH = 96, kBoxH = kTextH + kGraphH;
+	GSDevice* dev = nullptr;
+	GSTexture* pill_tex = nullptr;
+	GSTexture* box_tex = nullptr;
+	u32* pill_buf = nullptr;
+	u32* box_buf = nullptr;
+	char pill_last[64] = {};
+	char box_last[96] = {};
+	int pill_w = 0;
+	int box_w = 0;
+	int box_h = 0;
+	bool pill_visible = false;
+	bool box_visible = false;
+	unsigned fps = 0;
+	unsigned out_fps = 0;
+	static constexpr int kGraphN = 240;
+	float hist[kGraphN] = {};
+	int hist_n = 0;
+	bool hist_dirty = false;
+};
+static OrbisOsdPrepared s_osd_prep;
+
+static void OrbisOsdSampleTick(bool generated)
+{
 	static u64 s_count = 0, s_generated = 0;
 	static auto s_t0 = std::chrono::steady_clock::now();
-	static unsigned s_fps = 0;
-	static unsigned s_out_fps = 0; // vk-285-135: the game's frames and the generated ones, as the TV gets them
+	static u64 s_q_count = 0;
+	static auto s_q_t0 = s_t0;
 	if (!generated)
 		s_count++;
 	else
@@ -1830,35 +1856,29 @@ static void OrbisGLOSD(bool generated = false)
 	const double dt = std::chrono::duration<double>(now - s_t0).count();
 	if (dt >= 1.0)
 	{
-		s_fps = static_cast<unsigned>(static_cast<double>(s_count) / dt + 0.5);
-		s_out_fps = static_cast<unsigned>(static_cast<double>(s_count + s_generated) / dt + 0.5);
-		// vk-285-72: the loads come from the [load] line's counters (s_orbis_load_*), measured first; the
-		// line itself still prints after [perf].
-		const bool print = g_orbis_perf || g_orbis_test_build > 0; // eerec-280; test build 1: always in testing builds
+		s_osd_prep.fps = static_cast<unsigned>(static_cast<double>(s_count) / dt + 0.5);
+		s_osd_prep.out_fps = static_cast<unsigned>(static_cast<double>(s_count + s_generated) / dt + 0.5);
+		const bool print = g_orbis_perf || g_orbis_test_build > 0;
 		OrbisMeasureLoad();
-		// vk-285-134: each load kept to 0..100%: the [load] counters can come out negative or huge for a second (build
-		// 130's minute lines had "EE 57138930034%"), which spoiled the minute's average.
 		const auto load = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 100.0f) : 0.0f; };
 		const float ee = load(s_orbis_load_valid ? s_orbis_load_ee : static_cast<float>(PerformanceMetrics::GetCPUThreadUsage()));
 		const float gs = load(s_orbis_load_valid ? s_orbis_load_gs : PerformanceMetrics::GetGSThreadUsage());
 		const float vu = load(s_orbis_load_valid ? s_orbis_load_vu : PerformanceMetrics::GetVUThreadUsage());
-		OrbisPerfMinute(s_fps, PerformanceMetrics::GetSpeed(), ee, gs, vu); // test build 1
-		OrbisAutoProfSecond(PerformanceMetrics::GetSpeed(), ee, gs, vu); // vk-285-118: a slow stretch samples the busy thread
-		OrbisReadbackAutoSecond(PerformanceMetrics::GetSpeed(), s_fps); // vk-285-118: older firmware's readback stall
+		OrbisPerfMinute(s_osd_prep.fps, PerformanceMetrics::GetSpeed(), ee, gs, vu);
+		OrbisAutoProfSecond(PerformanceMetrics::GetSpeed(), ee, gs, vu);
+		OrbisReadbackAutoSecond(PerformanceMetrics::GetSpeed(), s_osd_prep.fps);
 		if (print)
 		{
-			// vk-285-135: out= the frames the TV got, the generated ones with the game's (frame generation).
-			printf("[perf] fps=%u out=%u vfreq=%.2f speed=%.0f ee=%.0f gs=%.0f vu=%.0f ft=%.1f/%.1f/%.1f sw=", s_fps, s_out_fps,
+			printf("[perf] fps=%u out=%u vfreq=%.2f speed=%.0f ee=%.0f gs=%.0f vu=%.0f ft=%.1f/%.1f/%.1f sw=",
+				s_osd_prep.fps, s_osd_prep.out_fps,
 				GetVerticalFrequency(), PerformanceMetrics::GetSpeed(), ee, gs, vu,
 				PerformanceMetrics::GetMinimumFrameTime(), PerformanceMetrics::GetAverageFrameTime(),
 				PerformanceMetrics::GetMaximumFrameTime());
 			for (u32 i = 0; i < PerformanceMetrics::GetGSSWThreadCount(); i++)
 				printf("%s%.0f", i ? "/" : "", PerformanceMetrics::GetGSSWThreadUsage(i));
 			printf("\n");
-			OrbisPrintLoad(); // eerec-281
+			OrbisPrintLoad();
 		}
-		// vk-285-100: the EE switches' flag files, [cpuclk] every 5 s and the eediag lines (OrbisEEDiag.cpp);
-		// the flags are read whether or not the lines print.
 		OrbisEEDiagSecond(print);
 		if (print)
 			fflush(stdout);
@@ -1866,34 +1886,133 @@ static void OrbisGLOSD(bool generated = false)
 		s_generated = 0;
 		s_t0 = now;
 	}
-	// vk-285-113: the frame rate four times a second for the graph: 240 samples, a minute, two pixels each.
-	constexpr int GRAPH_N = 240;
-	static float s_hist[GRAPH_N] = {};
-	static int s_hist_n = 0;
-	static u64 s_q_count = 0;
-	static auto s_q_t0 = now;
-	static bool s_hist_dirty = false;
 	if (!generated)
 		s_q_count++;
+	const double qdt = std::chrono::duration<double>(now - s_q_t0).count();
+	if (qdt >= 0.25)
 	{
-		const double qdt = std::chrono::duration<double>(now - s_q_t0).count();
-		if (qdt >= 0.25)
+		const float sample = static_cast<float>(static_cast<double>(s_q_count) / qdt);
+		const int copies = std::min(8, std::max(1, static_cast<int>(qdt / 0.25)));
+		for (int i = 0; i < copies; i++)
 		{
-			const float sample = static_cast<float>(static_cast<double>(s_q_count) / qdt);
-			const int copies = std::min(8, std::max(1, static_cast<int>(qdt / 0.25))); // a stall shows as a flat stretch
-			for (int i = 0; i < copies; i++)
+			std::memmove(s_osd_prep.hist, s_osd_prep.hist + 1, (OrbisOsdPrepared::kGraphN - 1) * sizeof(float));
+			s_osd_prep.hist[OrbisOsdPrepared::kGraphN - 1] = sample;
+		}
+		s_osd_prep.hist_n = std::min(OrbisOsdPrepared::kGraphN, s_osd_prep.hist_n + copies);
+		s_q_count = 0;
+		s_q_t0 = now;
+		s_osd_prep.hist_dirty = true;
+	}
+}
+
+static void OrbisPrepareOsdPills()
+{
+	s_osd_prep.pill_visible = false;
+	s_osd_prep.box_visible = false;
+	if (!s_orbis_gl || !g_gs_device)
+		return;
+
+	OrbisOsdSampleTick(false);
+
+	const auto measure_osd = [](const char* str, int scale) {
+		int tw = 0;
+		for (const char* c = str; *c; c++)
+		{
+			const bool known = (*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+							   *c == '>' || *c == ':' || *c == '.' || *c == '-' || *c == '/' || *c == '%' || *c == '+';
+			tw += known ? 6 * scale : 3 * scale;
+		}
+		return tw;
+	};
+
+	const auto paint_ps2_pill = [](u32* buf, int stride, int w, int h, float alpha_scale) {
+		const float rad = std::min(static_cast<float>(h) * 0.48f, 22.0f);
+		const float cx = (w - 1) * 0.5f;
+		const float cy = (h - 1) * 0.5f;
+		const float hx = w * 0.5f - rad;
+		const float hy = h * 0.5f - rad;
+		for (int y = 0; y < h; y++)
+		{
+			const float fy = static_cast<float>(y) / std::max(1, h - 1);
+			// Translucent PS2 indigo-blue gradient (#0D1E5E -> #050924)
+			const float fr = 13.0f * (1.0f - fy) + 5.0f * fy;
+			const float fg = 30.0f * (1.0f - fy) + 9.0f * fy;
+			const float fb = 94.0f * (1.0f - fy) + 36.0f * fy;
+			for (int x = 0; x < w; x++)
 			{
-				std::memmove(s_hist, s_hist + 1, (GRAPH_N - 1) * sizeof(float));
-				s_hist[GRAPH_N - 1] = sample;
+				const float dx = std::max(std::fabs(x - cx) - hx, 0.0f);
+				const float dy = std::max(std::fabs(y - cy) - hy, 0.0f);
+				const float dist = std::sqrt(dx * dx + dy * dy) - rad;
+				if (dist > 1.0f)
+				{
+					buf[y * stride + x] = 0u;
+					continue;
+				}
+				const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+				const bool rim = dist > -1.8f;
+				const float sheen = (y < h / 3) ? (1.0f - static_cast<float>(y) / (h / 3.0f)) * 18.0f : 0.0f;
+				float r = fr + sheen, g = fg + sheen * 1.1f, b = fb + sheen * 1.4f;
+				float a = 200.0f * cov * alpha_scale;
+				if (rim)
+				{
+					// Crisp PS2 ice-blue luminous border (#7CCBFF)
+					r = 124.0f; g = 203.0f; b = 255.0f;
+					a = 210.0f * cov * alpha_scale;
+				}
+				const u32 ur = static_cast<u32>(std::clamp(r, 0.0f, 255.0f));
+				const u32 ug = static_cast<u32>(std::clamp(g, 0.0f, 255.0f));
+				const u32 ub = static_cast<u32>(std::clamp(b, 0.0f, 255.0f));
+				const u32 ua = static_cast<u32>(std::clamp(a, 0.0f, 255.0f));
+				buf[y * stride + x] = (ua << 24) | (ub << 16) | (ug << 8) | ur;
 			}
-			s_hist_n = std::min(GRAPH_N, s_hist_n + copies);
-			s_q_count = 0;
-			s_q_t0 = now;
-			s_hist_dirty = true;
+		}
+	};
+
+	if (s_osd_prep.dev != g_gs_device.get())
+	{
+		s_osd_prep.dev = g_gs_device.get();
+		s_osd_prep.pill_tex = s_osd_prep.dev->CreateTexture(OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH, 1, GSTexture::Format::Color);
+		s_osd_prep.box_tex = s_osd_prep.dev->CreateTexture(OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH, 1, GSTexture::Format::Color);
+		s_osd_prep.pill_last[0] = 0;
+		s_osd_prep.box_last[0] = 0;
+	}
+
+	const bool tune_active = g_orbis_tune_active.load(std::memory_order_acquire) != 0;
+	const int toast_frames_now = g_orbis_osd_text_frames.load(std::memory_order_acquire);
+	if (!tune_active && toast_frames_now > 0 && s_osd_prep.pill_tex)
+	{
+		const float toast_alpha = toast_frames_now < 36 ? std::max(0.0f, static_cast<float>(toast_frames_now) / 36.0f) : 1.0f;
+		g_orbis_osd_text_frames.fetch_sub(1, std::memory_order_relaxed);
+		if (toast_alpha > 0.01f)
+		{
+			if (!s_osd_prep.pill_buf)
+				s_osd_prep.pill_buf = new (std::nothrow) u32[OrbisOsdPrepared::kPillW * OrbisOsdPrepared::kPillH];
+			if (s_osd_prep.pill_buf)
+			{
+				const int qalpha = static_cast<int>(toast_alpha * 20.0f + 0.5f);
+				char pkey[64];
+				snprintf(pkey, sizeof(pkey), "%s|%d", g_orbis_osd_text, qalpha);
+				if (strcmp(pkey, s_osd_prep.pill_last) != 0)
+				{
+					constexpr int PSCALE = 2;
+					const int tw = measure_osd(g_orbis_osd_text, PSCALE);
+					s_osd_prep.pill_w = std::clamp(tw + 48, 160, OrbisOsdPrepared::kPillW);
+					std::fill_n(s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW * OrbisOsdPrepared::kPillH, 0u);
+					paint_ps2_pill(s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW, s_osd_prep.pill_w, OrbisOsdPrepared::kPillH, toast_alpha);
+					const u32 ta = static_cast<u32>(std::clamp(255.0f * toast_alpha, 0.0f, 255.0f));
+					const u32 txt_col = (ta << 24) | 0x00FFF5ECu;
+					const int tx = std::max(16, (s_osd_prep.pill_w - tw) / 2);
+					orbis_text_rgba(s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH,
+						static_cast<unsigned>(tx), 18, g_orbis_osd_text, PSCALE, txt_col);
+					s_osd_prep.pill_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH),
+						s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW * 4);
+					snprintf(s_osd_prep.pill_last, sizeof(s_osd_prep.pill_last), "%s", pkey);
+				}
+				s_osd_prep.pill_visible = true;
+			}
 		}
 	}
 
-	// vk-285-113: Caliza/Overlay (0 none, 1 FPS, 2 FPS and loads) wins over live.ini's fps= and perf= when set.
 	const int overlay = g_orbis_overlay_mode.load(std::memory_order_relaxed);
 	const bool show_fps = overlay >= 0 ? overlay >= 1 : s_orbis_fps_box;
 	const bool show_loads = overlay >= 0 ? overlay >= 2 : g_orbis_perf != 0;
@@ -1901,121 +2020,61 @@ static void OrbisGLOSD(bool generated = false)
 
 	char text[48] = {};
 	bool have_text = true;
-#ifdef ORBIS_VULKAN
-	const char* const fg_mark = g_orbis_fg_active.load(std::memory_order_relaxed) ? " FG" : "";
-#else
-	const char* const fg_mark = "";
-#endif
-	const bool tune_active = g_orbis_tune_active.load(std::memory_order_acquire) != 0;
 	if (tune_active)
 		snprintf(text, sizeof(text), "%.47s", g_orbis_tune_line1);
-	else if (g_orbis_osd_text_frames.load(std::memory_order_acquire) > 0) // eerec-282
-	{
-		if (!generated)
-			g_orbis_osd_text_frames.fetch_sub(1, std::memory_order_relaxed);
-		snprintf(text, sizeof(text), "%s", g_orbis_osd_text);
-	}
 	else if (s_orbis_label_frames > 0)
 	{
-		if (!generated)
-			s_orbis_label_frames--;
+		s_orbis_label_frames--;
 		snprintf(text, sizeof(text), "%s", s_orbis_modes[s_orbis_mode].name);
 	}
-	// vk-285-135 (swordpdf: "frame gen doesnt get me to 120 in any game, it actually gets me less fps than normal"): while frames are
-	// generated, the box counts what the TV gets, the generated frames with the game's: it counted the game's only, and with
-	// frame generation's skip of the game's repeated frames (a 50 fps stretch of Ratchet & Clank shows its 50, not the 60
-	// vsyncs a repeat fills) that read as fewer frames than without it. The game's own count follows in brackets.
-	else if (show_fps && show_loads && *fg_mark) // eerec-280; vk-285-72: the [load] line's loads
-		snprintf(text, sizeof(text), "%u FPS FG EE%u GS%u VU%u", s_out_fps,
-			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_ee : PerformanceMetrics::GetCPUThreadUsage()) + 0.5),
-			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_gs : PerformanceMetrics::GetGSThreadUsage()) + 0.5f),
-			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_vu : PerformanceMetrics::GetVUThreadUsage()) + 0.5f));
-	else if (show_fps && *fg_mark)
-		snprintf(text, sizeof(text), "FPS %u (game %u)", s_out_fps, s_fps);
-	else if (show_fps && show_loads) // eerec-280; vk-285-72: the [load] line's loads
-		snprintf(text, sizeof(text), "%u FPS%s EE%u GS%u VU%u", s_fps, fg_mark,
+	else if (show_fps && show_loads)
+		snprintf(text, sizeof(text), "%u FPS  EE%u GS%u VU%u", s_osd_prep.fps,
 			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_ee : PerformanceMetrics::GetCPUThreadUsage()) + 0.5),
 			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_gs : PerformanceMetrics::GetGSThreadUsage()) + 0.5f),
 			static_cast<unsigned>((s_orbis_load_valid ? s_orbis_load_vu : PerformanceMetrics::GetVUThreadUsage()) + 0.5f));
 	else if (show_fps)
-		snprintf(text, sizeof(text), "FPS %u%s", s_fps, fg_mark);
+		snprintf(text, sizeof(text), "%u FPS", s_osd_prep.fps);
 	else
 		have_text = false;
-	if (!have_text && !graph)
-	{
-		OrbisDrawPanels();
-		return;
-	}
 
-	// vk-285-12: second line, the game's frame size and the size it is drawn at on screen.
+	if ((!have_text && !graph) || !s_osd_prep.box_tex)
+		return;
+
 	char text2[48] = {};
 	if (tune_active)
 		snprintf(text2, sizeof(text2), "%.47s", g_orbis_tune_line2);
-	else if (have_text && show_fps && s_orbis_res[0] > 0)
+	else if (have_text && show_fps && show_loads && s_orbis_res[0] > 0)
 		snprintf(text2, sizeof(text2), "%dx%d > %dx%d", s_orbis_res[0], s_orbis_res[1], s_orbis_res[2], s_orbis_res[3]);
 
-	// vk-285-113: the box is the text (one line 50 px, two 80) and, when the graph is on, the graph under it.
-	constexpr int TW = 480, TEXT_H = 80, SCALE = 3, LINE2_Y = 45, GRAPH_H = 96, TH = TEXT_H + GRAPH_H;
-	static GSTexture* s_tex = nullptr;
-	static GSDevice* s_dev = nullptr;
-	static char s_last[96] = {};
-	static int s_box_w = TW, s_box_h = TEXT_H;
-	if (s_dev != g_gs_device.get())
-	{
-		s_dev = g_gs_device.get();
-		s_tex = s_dev->CreateTexture(TW, TH, 1, GSTexture::Format::Color);
-		s_last[0] = 0;
-	}
-	if (!s_tex)
-		return;
 	char key[96];
 	snprintf(key, sizeof(key), "%s|%s|%d", have_text ? text : "", text2, graph ? 1 : 0);
-	if (strcmp(key, s_last) != 0 || (graph && s_hist_dirty))
+	if (strcmp(key, s_osd_prep.box_last) != 0 || (graph && s_osd_prep.hist_dirty))
 	{
-		// The overlay composition backing is needed only when the optional OSD is
-		// visible and its contents change. Keep it out of BSS for normal gameplay.
-		static u32* s_buf = nullptr;
-		static bool s_buf_allocation_failed = false;
-		if (!s_buf && !s_buf_allocation_failed)
-		{
-			s_buf = new (std::nothrow) u32[TW * TH];
-			if (!s_buf)
-			{
-				s_buf_allocation_failed = true;
-				printf("[osd] backing allocation failed: overlay composition disabled\n");
-			}
-		}
-		if (!s_buf)
+		if (!s_osd_prep.box_buf)
+			s_osd_prep.box_buf = new (std::nothrow) u32[OrbisOsdPrepared::kBoxW * OrbisOsdPrepared::kBoxH];
+		if (!s_osd_prep.box_buf)
 			return;
-		const auto width = [](const char* str) {
-			int tw = 0;
-			for (const char* c = str; *c; c++)
-			{
-				const bool known = (*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
-								   *c == '>' || *c == ':' || *c == '.' || *c == '-' || *c == '/' || *c == '%';
-				tw += known ? 6 * SCALE : 2 * SCALE;
-			}
-			return tw;
-		};
-		const int text_h = !have_text ? 0 : (text2[0] ? TEXT_H : 50);
-		s_box_w = graph ? TW : std::min(TW, std::max(width(text), width(text2)) + 30 - SCALE);
-		s_box_h = text_h + (graph ? GRAPH_H : 0);
-		std::fill_n(s_buf, TW * TH, 0xFF202020u);
+		constexpr int SCALE = 2, LINE2_Y = 38;
+		const int text_h = !have_text ? 0 : (text2[0] ? OrbisOsdPrepared::kTextH : 44);
+		s_osd_prep.box_w = graph ? OrbisOsdPrepared::kBoxW :
+			std::clamp(std::max(measure_osd(text, SCALE), measure_osd(text2, SCALE)) + 40, 120, OrbisOsdPrepared::kBoxW);
+		s_osd_prep.box_h = text_h + (graph ? OrbisOsdPrepared::kGraphH : 0);
+		std::fill_n(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW * OrbisOsdPrepared::kBoxH, 0u);
+		paint_ps2_pill(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW, s_osd_prep.box_w, s_osd_prep.box_h, 1.0f);
 		if (have_text)
 		{
-			orbis_text_rgba(s_buf, TW, TH, 15, 12, text, SCALE, 0xFF00FFFFu);
+			orbis_text_rgba(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH, 20, 14, text, SCALE, 0xFFFFF5F2u);
 			if (text2[0])
-				orbis_text_rgba(s_buf, TW, TH, 15, LINE2_Y, text2, SCALE, 0xFFE0E0E0u);
+				orbis_text_rgba(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH, 20, LINE2_Y, text2, SCALE, 0xFFFFE7A5u);
 		}
 		if (graph)
 		{
-			// The bars in blue on the dark box; the scale is 0-60 fps, or 30 fps steps above that. Faint lines at 30 and 60.
-			constexpr u32 BLUE = 0xFFFF7A1Eu; // R 1E, G 7A, B FF (0xAABBGGRR)
-			constexpr u32 GRID = 0xFF484848u;
-			const int gy0 = text_h + 4, gh = GRAPH_H - 8; // the graph's rows: gy0 .. gy0 + gh - 1
+			constexpr u32 BLUE = 0xFFFFB055u;
+			constexpr u32 GRID = 0x60A0B8FFu;
+			const int gy0 = text_h + 6, gh = OrbisOsdPrepared::kGraphH - 12;
 			float peak = 60.0f;
-			for (int i = GRAPH_N - s_hist_n; i < GRAPH_N; i++)
-				peak = std::max(peak, s_hist[i]);
+			for (int i = OrbisOsdPrepared::kGraphN - s_osd_prep.hist_n; i < OrbisOsdPrepared::kGraphN; i++)
+				peak = std::max(peak, s_osd_prep.hist[i]);
 			const float scale_max = std::ceil(peak / 30.0f) * 30.0f;
 			const auto row_of = [&](float fps) { return gy0 + gh - 1 - static_cast<int>(std::min(fps, scale_max) / scale_max * (gh - 1) + 0.5f); };
 			for (const float mark : {30.0f, 60.0f})
@@ -2023,38 +2082,72 @@ static void OrbisGLOSD(bool generated = false)
 				if (mark > scale_max)
 					continue;
 				const int y = row_of(mark);
-				for (int x = 0; x < TW; x++)
-					s_buf[y * TW + x] = GRID;
+				for (int x = 12; x < s_osd_prep.box_w - 12; x++)
+					s_osd_prep.box_buf[y * OrbisOsdPrepared::kBoxW + x] = GRID;
 			}
-			for (int i = 0; i < GRAPH_N; i++)
+			for (int i = 0; i < OrbisOsdPrepared::kGraphN; i++)
 			{
-				if (i < GRAPH_N - s_hist_n)
+				if (i < OrbisOsdPrepared::kGraphN - s_osd_prep.hist_n)
 					continue;
-				const int top = row_of(s_hist[i]);
+				const int top = row_of(s_osd_prep.hist[i]);
+				const int x0 = 12 + i * (s_osd_prep.box_w - 24) / OrbisOsdPrepared::kGraphN;
 				for (int y = top; y < gy0 + gh; y++)
-					for (int x = i * 2; x < i * 2 + 2; x++)
-						s_buf[y * TW + x] = BLUE;
+					for (int x = x0; x < std::min(s_osd_prep.box_w - 12, x0 + 2); x++)
+						s_osd_prep.box_buf[y * OrbisOsdPrepared::kBoxW + x] = BLUE;
 			}
 			char label[8];
 			snprintf(label, sizeof(label), "%d", static_cast<int>(scale_max));
-			orbis_text_rgba(s_buf, TW, TH, 3, static_cast<unsigned>(gy0 + 1), label, 2, 0xFFC0C0C0u);
+			orbis_text_rgba(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH, 14, static_cast<unsigned>(gy0 + 2), label, 2, 0xFFD0DCFFu);
 		}
-		s_tex->Update(GSVector4i(0, 0, TW, TH), s_buf, TW * 4);
-		snprintf(s_last, sizeof(s_last), "%s", key);
-		s_hist_dirty = false;
+		s_osd_prep.box_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH),
+			s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW * 4);
+		snprintf(s_osd_prep.box_last, sizeof(s_osd_prep.box_last), "%s", key);
+		s_osd_prep.hist_dirty = false;
 	}
+	s_osd_prep.box_visible = true;
+}
+
+static void OrbisGLOSD(bool generated = false)
+{
+	if (!s_orbis_gl || !g_gs_device || s_osd_prep.dev != g_gs_device.get())
+		return;
+	if (generated)
+		OrbisOsdSampleTick(true);
+
 	const float ww = static_cast<float>(g_gs_device->GetWindowWidth());
 	const float wh = static_cast<float>(g_gs_device->GetWindowHeight());
-	const float x1 = ww - 20.0f, x0 = x1 - static_cast<float>(s_box_w);
+	if (s_osd_prep.pill_visible && s_osd_prep.pill_tex && s_osd_prep.pill_w > 0)
+	{
+		const float px0 = (ww - static_cast<float>(s_osd_prep.pill_w)) * 0.5f;
+		const float py0 = 28.0f;
 #ifdef ORBIS_VULKAN
-	// Vulkan's window origin is the top-left corner: 40 px below the top edge.
-	(void)wh;
-	const float y0 = 40.0f, y1 = y0 + static_cast<float>(s_box_h);
+		OrbisVkPresentBlend(s_osd_prep.pill_tex,
+			GSVector4(0.0f, 0.0f, static_cast<float>(s_osd_prep.pill_w) / OrbisOsdPrepared::kPillW, 1.0f),
+			GSVector4(px0, py0, px0 + static_cast<float>(s_osd_prep.pill_w), py0 + static_cast<float>(OrbisOsdPrepared::kPillH)));
 #else
-	const float y1 = wh - 40.0f, y0 = y1 - static_cast<float>(s_box_h); // GL lower-left origin: 40 px below the top edge
+		g_gs_device->PresentRect(s_osd_prep.pill_tex,
+			GSVector4(0.0f, 0.0f, static_cast<float>(s_osd_prep.pill_w) / OrbisOsdPrepared::kPillW, 1.0f),
+			nullptr, GSVector4(px0, wh - py0 - OrbisOsdPrepared::kPillH, px0 + s_osd_prep.pill_w, wh - py0), PresentShader::COPY, 0.0f, Nearest);
 #endif
-	g_gs_device->PresentRect(s_tex, GSVector4(0.0f, 0.0f, static_cast<float>(s_box_w) / TW, static_cast<float>(s_box_h) / TH),
-		nullptr, GSVector4(x0, y0, x1, y1), PresentShader::COPY, 0.0f, Nearest);
+	}
+	if (s_osd_prep.box_visible && s_osd_prep.box_tex && s_osd_prep.box_w > 0 && s_osd_prep.box_h > 0)
+	{
+		const float x1 = ww - 28.0f, x0 = x1 - static_cast<float>(s_osd_prep.box_w);
+#ifdef ORBIS_VULKAN
+		(void)wh;
+		const float y0 = 28.0f, y1 = y0 + static_cast<float>(s_osd_prep.box_h);
+		OrbisVkPresentBlend(s_osd_prep.box_tex,
+			GSVector4(0.0f, 0.0f, static_cast<float>(s_osd_prep.box_w) / OrbisOsdPrepared::kBoxW,
+				static_cast<float>(s_osd_prep.box_h) / OrbisOsdPrepared::kBoxH),
+			GSVector4(x0, y0, x1, y1));
+#else
+		const float y1 = wh - 28.0f, y0 = y1 - static_cast<float>(s_osd_prep.box_h);
+		g_gs_device->PresentRect(s_osd_prep.box_tex,
+			GSVector4(0.0f, 0.0f, static_cast<float>(s_osd_prep.box_w) / OrbisOsdPrepared::kBoxW,
+				static_cast<float>(s_osd_prep.box_h) / OrbisOsdPrepared::kBoxH),
+			nullptr, GSVector4(x0, y0, x1, y1), PresentShader::COPY, 0.0f, Nearest);
+#endif
+	}
 	OrbisDrawPanels();
 }
 // ---- end eerec-278 ----

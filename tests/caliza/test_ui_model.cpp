@@ -430,31 +430,49 @@ void TestContinueOnlyWhenValid()
 void TestLibraryGridEdgesAndFocusRestore()
 {
 	Ctx ctx;
-	ctx.backend.snap = MakeSnapshot(8, true);
+	ctx.backend.snap = MakeSnapshot(10, true);
 	SkipBoot(ctx);
 	OpenLibrary(ctx);
 	CHECK(ctx.model.screen() == Screen::Library);
-	Tap(ctx, &Input::right);
-	CHECK(ctx.model.FocusIdForTest() == "game:g0");
+	const UiView initial = ctx.model.BuildView();
+	CHECK(initial.tiles.size() == 10);
+	const std::string t0 = initial.tiles[0].id;
+	const std::string t4 = initial.tiles[4].id;
+	const std::string t5 = initial.tiles[5].id;
+	const std::string t6 = initial.tiles[6].id;
+	const std::string t9 = initial.tiles[9].id;
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t0);
 	Tap(ctx, &Input::left);
-	CHECK(ctx.model.FocusIdForTest() == "filter:all");
-	Tap(ctx, &Input::right);
-	for (int i = 0; i < 3; i++)
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t0);
+	for (int i = 0; i < 4; i++)
 		Tap(ctx, &Input::right);
-	CHECK(ctx.model.FocusIdForTest() == "game:g3");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t4);
 	Tap(ctx, &Input::right);
-	CHECK(ctx.model.FocusIdForTest() == "game:g3");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t4);
 	Tap(ctx, &Input::down);
-	CHECK(ctx.model.FocusIdForTest() == "game:g7");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t9);
 	Tap(ctx, &Input::down);
-	CHECK(ctx.model.FocusIdForTest() == "game:g7");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t9);
 	Tap(ctx, &Input::up);
-	CHECK(ctx.model.FocusIdForTest() == "game:g3");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t4);
 	Tap(ctx, &Input::square);
 	CHECK(ctx.model.screen() == Screen::GameDetail);
 	Tap(ctx, &Input::circle);
 	CHECK(ctx.model.screen() == Screen::Library);
-	CHECK(ctx.model.FocusIdForTest() == "game:g3");
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t4);
+
+	// Switch views with L1/R1 (Grid -> Fan -> List -> Grid) and sort with Options.
+	CHECK(ctx.model.BuildView().library_view == LibraryViewMode::Grid);
+	Tap(ctx, &Input::r1);
+	CHECK(ctx.model.BuildView().library_view == LibraryViewMode::Fan);
+	Tap(ctx, &Input::right);
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t5);
+	Tap(ctx, &Input::r1);
+	CHECK(ctx.model.BuildView().library_view == LibraryViewMode::List);
+	Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "game:" + t6);
+	Tap(ctx, &Input::options);
+	CHECK(ctx.model.BuildView().library_sort == LibrarySortMode::Recent);
 }
 
 void TestKeyboardSearchAndFocusRestore()
@@ -530,9 +548,7 @@ void TestUsbLibraryShowsGamesAfterAddingFolder()
 	snapshot.volumes[1].id.clear();
 	SkipBoot(ctx);
 	OpenLibrary(ctx);
-	for (int i = 0; i < 6; i++)
-		Tap(ctx, &Input::down);
-	CHECK(ctx.model.FocusIdForTest() == "filter:add-folder");
+	CHECK(ctx.model.FocusIdForTest() == "empty:add-folder");
 
 	Tap(ctx, &Input::cross);
 	Tap(ctx, &Input::down); // USB drive
@@ -557,10 +573,10 @@ void TestUsbLibraryShowsGamesAfterAddingFolder()
 	CHECK(ctx.model.BuildView().tiles.size() == 6);
 	CHECK(ctx.model.FocusIdForTest() == "game:usb0");
 
-	Tap(ctx, &Input::r1); // Recent
-	Tap(ctx, &Input::r1); // Internal
+	Tap(ctx, &Input::r2); // Recent
+	Tap(ctx, &Input::r2); // Internal
 	CHECK(ctx.model.BuildView().tiles.empty());
-	Tap(ctx, &Input::r1); // USB, without a platform volume ID
+	Tap(ctx, &Input::r2); // USB, without a platform volume ID
 	CHECK(ctx.model.BuildView().tiles.size() == 6);
 
 	snapshot.games.front().hidden = true;
@@ -581,7 +597,6 @@ void TestMemoryCardsReturnToGameDetail()
 	ctx.backend.snap = MakeSnapshot(2, true);
 	SkipBoot(ctx);
 	OpenLibrary(ctx);
-	Tap(ctx, &Input::right);
 	Tap(ctx, &Input::square);
 	CHECK(ctx.model.screen() == Screen::GameDetail);
 	Tap(ctx, &Input::down);
@@ -732,7 +747,6 @@ void TestCoverActionsPostDownloadCovers()
 	ctx.backend.snap = MakeSnapshot(2, true);
 	SkipBoot(ctx);
 	OpenLibrary(ctx);
-	Tap(ctx, &Input::right);
 	Tap(ctx, &Input::square);
 	CHECK(ctx.model.screen() == Screen::GameDetail);
 	for (int i = 0; i < 5; i++)
@@ -822,8 +836,9 @@ void TestPatchesScreenAndSimpleAdvancedSettings()
 	Tap(ctx, &Input::cross);
 	CHECK(ctx.model.screen() == Screen::Settings);
 	const UiView simple_view = ctx.model.BuildView();
-	CHECK(simple_view.rail.size() == 2); // simple-display + __advanced
+	CHECK(simple_view.rail.size() == 3); // simple-display + simple-folders + __advanced
 	CHECK(simple_view.rail.back().id == "__advanced");
+	Tap(ctx, &Input::down);
 	Tap(ctx, &Input::down);
 	Tap(ctx, &Input::cross);
 	const UiView adv_view = ctx.model.BuildView();

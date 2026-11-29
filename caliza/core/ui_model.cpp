@@ -639,10 +639,36 @@ std::vector<const GameEntry*> UiModel::VisibleGames() const
 		if (include)
 			out.push_back(&game);
 	}
-	if (filter.kind == FilterKind::Recent)
+	if (filter.kind == FilterKind::Recent || m_library_sort == LibrarySortMode::Recent)
+	{
 		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
-			return a->last_played > b->last_played;
+			if (a->last_played != b->last_played)
+				return a->last_played > b->last_played;
+			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
 		});
+	}
+	else if (m_library_sort == LibrarySortMode::SizeDesc)
+	{
+		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
+			if (a->bytes != b->bytes)
+				return a->bytes > b->bytes;
+			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
+		});
+	}
+	else if (m_library_sort == LibrarySortMode::Region)
+	{
+		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
+			if (a->region != b->region)
+				return a->region < b->region;
+			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
+		});
+	}
+	else
+	{
+		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
+			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
+		});
+	}
 	return out;
 }
 
@@ -753,7 +779,6 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 	push_if(make_group("simple-performance", "Performance", {
 		"HWDownloadMode",
 		"Caliza/Overlay",
-		"Caliza/FrameGeneration",
 	}));
 	if (game_scope)
 	{
@@ -776,12 +801,20 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 			"Caliza/RumbleStrength",
 			"Caliza/GameLanguage",
 		}));
-		push_if(make_group("simple-folders", "Folders & BIOS", {
+		SettingCategory folders = make_group("simple-folders", "Folders & BIOS", {
 			"Caliza/GameFolders",
 			"Caliza/BiosFolder",
 			"Filenames/BIOS",
 			"Caliza/CoversDir",
-		}));
+		});
+		SettingItem add_folder;
+		add_folder.id = "folders.add-folder";
+		add_folder.label = "Add game folder";
+		add_folder.value = "Browse";
+		add_folder.description = "Pick a folder on internal storage or USB to add to your game library.";
+		add_folder.kind = SettingKind::Action;
+		folders.items.insert(folders.items.begin(), std::move(add_folder));
+		push_if(std::move(folders));
 		out.push_back({"__advanced", "Advanced settings", {}});
 	}
 	return out;
@@ -817,6 +850,7 @@ void UiModel::OpenHome()
 void UiModel::OpenLibrary()
 {
 	m_screen = Screen::Library;
+	m_library_zone = 1;
 	SyncLibraryFocus();
 }
 
@@ -929,7 +963,6 @@ void UiModel::ActivateHome(int index)
 void UiModel::HandleLibrary(const LogicalInput& in)
 {
 	const std::vector<FilterOption> filters = Filters();
-	const int filter_count = static_cast<int>(filters.size());
 	const std::vector<const GameEntry*> games = VisibleGames();
 	const bool empty = games.empty();
 	const int content_count = empty ? static_cast<int>(EmptyLibraryActions(m_library_search).size()) :
@@ -947,89 +980,94 @@ void UiModel::HandleLibrary(const LogicalInput& in)
 	}
 	if (in.l1 || in.r1)
 	{
-		const int delta = in.l1 ? -1 : 1;
-		m_filter_index = (m_filter_index + delta + filter_count) % filter_count;
-		m_grid_index = 0;
-		m_library_focus_game_id.clear();
+		const int cur = static_cast<int>(m_library_view);
+		m_library_view = static_cast<LibraryViewMode>((cur + (in.l1 ? -1 : 1) + 3) % 3);
+		return;
+	}
+	if (in.options)
+	{
+		const int cur = static_cast<int>(m_library_sort);
+		m_library_sort = static_cast<LibrarySortMode>((cur + 1) % 4);
 		SyncLibraryFocus();
 		return;
 	}
-
-	if (m_library_zone == 0)
+	if (in.l2 || in.r2)
 	{
-		if (in.up || in.down)
+		int usable = 0;
+		for (const FilterOption& f : filters)
+			if (f.kind != FilterKind::AddFolder)
+				usable++;
+		if (usable > 0)
 		{
-			m_filter_index = MoveClamped(m_filter_index, in.up ? -1 : 1, filter_count);
+			m_filter_index = (m_filter_index + (in.l2 ? -1 : 1) + usable) % usable;
 			m_grid_index = 0;
 			m_library_focus_game_id.clear();
 			SyncLibraryFocus();
 		}
-		if (in.right)
-			m_library_zone = 1;
-		if (in.cross)
+		return;
+	}
+
+	m_library_zone = 1;
+
+	if (empty)
+	{
+		if (in.up)
+			m_empty_index = MoveClamped(m_empty_index, -1, content_count);
+		if (in.down)
+			m_empty_index = MoveClamped(m_empty_index, 1, content_count);
+		if (in.cross && content_count > 0)
 		{
-			const FilterOption& filter = filters[static_cast<size_t>(m_filter_index)];
-			if (filter.kind == FilterKind::AddFolder)
+			const std::vector<NamedAction> actions = EmptyLibraryActions(m_library_search);
+			const std::string& id = actions[static_cast<size_t>(ClampIndex(m_empty_index, content_count))].id;
+			if (id == "add-folder")
 				OpenPicker(PickerPurpose::AddLibraryFolder, Screen::Library);
-			else
-				m_library_zone = 1;
+			else if (id == "rescan")
+				Post(CommandType::RescanAll);
+			else if (id == "clear-search")
+			{
+				m_library_search.clear();
+				m_filter_index = 0;
+				SyncLibraryFocus();
+			}
 		}
 		return;
 	}
 
-	// Content zone. Movement clamps at every edge, so focus always remains on a real tile/action.
-	if (in.left)
+	if (m_library_view == LibraryViewMode::Fan)
 	{
-		if (empty || (m_grid_index % kLibraryColumns) == 0)
-			m_library_zone = 0;
-		else
+		if (in.left)
 			m_grid_index = MoveClamped(m_grid_index, -1, content_count);
-	}
-	if (in.right)
-	{
-		if (!empty && (m_grid_index % kLibraryColumns) < kLibraryColumns - 1)
+		if (in.right)
 			m_grid_index = MoveClamped(m_grid_index, 1, content_count);
 	}
-	if (in.up)
+	else if (m_library_view == LibraryViewMode::List)
 	{
-		if (empty)
-			m_empty_index = MoveClamped(m_empty_index, -1, content_count);
-		else if (m_grid_index >= kLibraryColumns)
-			m_grid_index = MoveClamped(m_grid_index, -kLibraryColumns, content_count);
+		if (in.up)
+			m_grid_index = MoveClamped(m_grid_index, -1, content_count);
+		if (in.down)
+			m_grid_index = MoveClamped(m_grid_index, 1, content_count);
 	}
-	if (in.down)
+	else
 	{
-		if (empty)
-			m_empty_index = MoveClamped(m_empty_index, 1, content_count);
-		else if (m_grid_index + kLibraryColumns < content_count)
+		if (in.left && (m_grid_index % kLibraryColumns) > 0)
+			m_grid_index = MoveClamped(m_grid_index, -1, content_count);
+		if (in.right && (m_grid_index % kLibraryColumns) < kLibraryColumns - 1)
+			m_grid_index = MoveClamped(m_grid_index, 1, content_count);
+		if (in.up && m_grid_index >= kLibraryColumns)
+			m_grid_index = MoveClamped(m_grid_index, -kLibraryColumns, content_count);
+		if (in.down && m_grid_index + kLibraryColumns < content_count)
 			m_grid_index = MoveClamped(m_grid_index, kLibraryColumns, content_count);
 	}
 
-	if (!empty)
+	m_grid_index = ClampIndex(m_grid_index, content_count);
+	m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
+	if (in.square)
 	{
-		m_grid_index = ClampIndex(m_grid_index, content_count);
-		m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
-		if (in.square)
-		{
-			OpenGameDetail(m_library_focus_game_id);
-			return;
-		}
-		if (in.cross)
-			ActivateLibraryTile();
+		OpenGameDetail(m_library_focus_game_id);
 		return;
 	}
-
-	if (in.cross && content_count > 0)
-	{
-		const std::vector<NamedAction> actions = EmptyLibraryActions(m_library_search);
-		const std::string& id = actions[static_cast<size_t>(ClampIndex(m_empty_index, content_count))].id;
-		if (id == "add-folder")
-			OpenPicker(PickerPurpose::AddLibraryFolder, Screen::Library);
-		else if (id == "rescan")
-			Post(CommandType::RescanAll);
-		else if (id == "clear-search")
-			m_library_search.clear();
-	}
+	if (in.cross)
+		ActivateLibraryTile();
 }
 
 void UiModel::ActivateLibraryTile()
@@ -1426,6 +1464,8 @@ void UiModel::ChangeSetting(const SettingItem& item, int direction)
 		if (item.destructive)
 			OpenDialog(PendingAction::ApplyRecommendedSettings, item.label, item.description, "Apply", true, item.id,
 				"", item.value);
+		else if (item.id == "folders.add-folder")
+			OpenPicker(PickerPurpose::AddLibraryFolder, Screen::Settings);
 		else if (item.id == "library.download-covers")
 			Post(CommandType::DownloadCovers);
 		else if (item.id.find("recommended") != std::string::npos)
@@ -2158,19 +2198,11 @@ UiView UiModel::BuildView() const
 		case Screen::Library:
 		{
 			view.title = "Library";
+			view.library_view = m_library_view;
+			view.library_sort = m_library_sort;
 			const std::vector<FilterOption> filters = Filters();
-			for (size_t i = 0; i < filters.size(); i++)
-			{
-				UiEntry entry;
-				entry.id = filters[i].id;
-				entry.label = filters[i].label;
-				entry.icon = filters[i].kind == FilterKind::AddFolder ? EntryIcon::Folder : EntryIcon::Library;
-				entry.selected = static_cast<int>(i) == m_filter_index;
-				entry.focused = m_library_zone == 0 && static_cast<int>(i) == m_filter_index;
-				if (entry.focused)
-					view.focus_id = "filter:" + entry.id;
-				view.rail.push_back(entry);
-			}
+			const FilterOption& active_filter = filters[static_cast<size_t>(ClampIndex(m_filter_index, static_cast<int>(filters.size())))];
+			view.library_filter_label = active_filter.label;
 			const std::vector<const GameEntry*> games = VisibleGames();
 			for (size_t i = 0; i < games.size(); i++)
 			{
@@ -2179,12 +2211,20 @@ UiView UiModel::BuildView() const
 				tile.id = game.id;
 				tile.title = game.title.empty() ? game.file : game.title;
 				tile.subtitle = game.serial.empty() ? game.region : game.serial;
+				std::string meta;
+				if (!game.serial.empty())
+					meta = game.serial;
+				if (!game.region.empty())
+					meta += (meta.empty() ? "" : " · ") + game.region;
+				if (game.bytes > 0)
+					meta += (meta.empty() ? "" : " · ") + FormatBytes(game.bytes);
+				tile.meta = meta;
 				tile.cover_key = game.cover_path.empty() ? "proc:" + game.id : game.cover_path;
 				tile.badges = game.badges;
 				tile.disabled = !GameLaunchable(game);
 				tile.damaged = game.damaged;
 				tile.hidden = game.hidden;
-				tile.focused = m_library_zone == 1 && static_cast<int>(i) == m_grid_index;
+				tile.focused = static_cast<int>(i) == m_grid_index;
 				if (tile.focused)
 					view.focus_id = "game:" + tile.id;
 				view.tiles.push_back(tile);
@@ -2194,20 +2234,25 @@ UiView UiModel::BuildView() const
 				const std::vector<NamedAction> actions = EmptyLibraryActions(m_library_search);
 				for (size_t i = 0; i < actions.size(); i++)
 				{
-					view.items.push_back(EntryFromAction(actions[i], m_library_zone == 1 && static_cast<int>(i) == m_empty_index));
+					view.items.push_back(EntryFromAction(actions[i], static_cast<int>(i) == m_empty_index));
 					if (view.items.back().focused)
 						view.focus_id = "empty:" + actions[i].id;
 				}
-				if (m_library_zone == 1 && actions.empty())
+				if (actions.empty())
 					view.focus_id = "library-empty";
 			}
 			view.subtitle = std::to_string(games.size()) + (games.size() == 1 ? " game" : " games");
+			if (active_filter.kind != FilterKind::All)
+				view.subtitle += " · " + active_filter.label;
 			if (!m_library_search.empty())
 				view.subtitle += " · search “" + m_library_search + "”";
 			if (games.empty() && m_snapshot.games.empty() && view.status.empty())
 				view.status = "No games yet. Add a folder without moving or copying your images.";
-			prompts({{PromptGlyph::Cross, games.empty() ? "Select" : "Play"}, {PromptGlyph::Square, "Details"},
-				{PromptGlyph::Triangle, "Search"}, {PromptGlyph::Circle, "Back"}});
+			if (!games.empty())
+				prompts({{PromptGlyph::Cross, "Play"}, {PromptGlyph::Square, "Details"}, {PromptGlyph::L1R1, "View"},
+					{PromptGlyph::Options, "Sort"}, {PromptGlyph::Triangle, "Search"}, {PromptGlyph::Circle, "Back"}});
+			else
+				prompts({{PromptGlyph::Cross, "Select"}, {PromptGlyph::Triangle, "Search"}, {PromptGlyph::Circle, "Back"}});
 			break;
 		}
 		case Screen::GameDetail:

@@ -3899,6 +3899,11 @@ int main()
     // 2026-10-08 (AI-assisted): Caliza/FrameGeneration, per game (or in gs.ini): a frame generated between two of the game's and
     // presented before the second (GSDeviceVK.cpp, "frame generation"), with the TV in its 120 Hz mode for the game (VKSwapChain.cpp
     // picks the mode when the swapchain is made, so it is read here, before the GS opens). Needs proper testing.
+#ifdef ORBIS_PS4
+    // PS5's compute-shader frame interpolator hard-hangs PS4 RADV on the first generated frame.
+    g_orbis_fg_wanted = false;
+    printf("[boot] frame generation: disabled on PS4 (unsupported on PS4 RADV)\n");
+#else
     g_orbis_fg_wanted = s_base_si.GetBoolValue("Caliza", "FrameGeneration", false) && !g_sw_renderer;
     // The latency hold (RPCS3-PS5 m74): at 120 Hz each game frame brings two presents, which fill every refresh; a game a hair
     // faster than half the display's rate would fill the swapchain's queue and show every frame later from then on. The game
@@ -3906,6 +3911,7 @@ int main()
     orbis_fg_hold(s_base_si);
     printf("[boot] frame generation: %s\n", g_orbis_fg_wanted ? "on (Caliza/FrameGeneration; the display asked for at 120 Hz)" :
       "off");
+#endif
     fflush(stdout);
   }
 #endif
