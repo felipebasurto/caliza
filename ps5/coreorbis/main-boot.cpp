@@ -322,6 +322,13 @@ static void orbis_migrate_one_data_root(const std::string& source, const char* l
 // older PCSX2 root second as a gap filler. Migration is safe to retry after interruption.
 static void orbis_migrate_legacy_data()
 {
+  static bool s_legacy_migration_done = false;
+  if (s_legacy_migration_done)
+    return;
+  struct stat data_st = {};
+  if (stat("/data", &data_st) != 0 || !S_ISDIR(data_st.st_mode))
+    return; // retry once /data becomes visible after jailbreak
+  s_legacy_migration_done = true;
   orbis_migrate_one_data_root(caliza::legacy::RetiredDataRoot(), "previous installation");
   orbis_migrate_one_data_root(kOrbisLegacyDataRoot, "PCSX2 data");
 }
@@ -1060,24 +1067,53 @@ static void *orbis_pad_thread(void *)
     const bool pad1_on = rc == 0 && (port1_connected || kbm_input_active);
     if (pad1_on)
     {
-      // Caliza pause menu (orbis-shims/OrbisPauseMenu.cpp): the DualSense's Create button opens the
-      // overlay. While it is open (or the buttons that closed it are still held) nothing reaches the
-      // game or the combos: one neutral frame first, so no held button sticks. Needs proper testing
-      // on the console: whether the system lets Create (ScePad bit 0x1) reach the app at all.
+      // Caliza pause menu (orbis-shims/OrbisPauseMenu.cpp): opened by cfg.pause_trigger (default L3 + R3
+      // on release only if no other button was pressed, selectable from 6 presets in first-run chooser /
+      // Controls; never uses Share/Create or PS reserved by PS4/GoldHEN). While open (or while closing
+      // inputs are still held) nothing reaches the game or other combos; pause_suppress_bits strips
+      // intercepted bits (Touchpad/Select, Options/Start while holding, L1) and pause_inject_bits
+      // pulses PS2 Select / Start on short tap for Hold Touchpad / Hold Options presets.
+      const orbis_padmap::Config &cfg = orbis_padmap_current();
+      const auto now_tick = std::chrono::steady_clock::now();
+      const long long now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now_tick.time_since_epoch()).count();
+      const unsigned raw_touches = d.rest[40];
+      uint16_t raw_tx = 0xffffu;
+      memcpy(&raw_tx, &d.rest[48], sizeof(raw_tx));
+      const int raw_touch_zone = (raw_touches == 0 || raw_tx >= 4096u) ? 0 : (raw_tx < 640u) ? 1 : (raw_tx >= 1280u) ? 2 : 0;
+      bool pause_captured = false;
       {
-        static auto s_prev_pad_tick = std::chrono::steady_clock::now();
-        const auto now_tick = std::chrono::steady_clock::now();
+        static auto s_prev_pad_tick = now_tick;
         const double pad_dt = std::min(0.05, std::chrono::duration<double>(now_tick - s_prev_pad_tick).count());
         s_prev_pad_tick = now_tick;
         OrbisPausePadState pps;
         pps.buttons = d.buttons;
+        pps.l2 = d.l2;
+        pps.r2 = d.r2;
         pps.lx = d.lx; pps.ly = d.ly; pps.rx = d.rx; pps.ry = d.ry;
-        if (OrbisPauseMenuPadTick(pps, pad_dt))
+        pps.touch = raw_touch_zone;
+        uint32_t pause_suppress_bits = 0;
+        uint32_t pause_inject_bits = 0;
+        pause_captured = OrbisPauseMenuPadTick(pps, cfg, now_ms, pad_dt, &pause_suppress_bits, &pause_inject_bits);
+        if (pause_captured)
         {
           d.buttons = 0;
           d.l2 = d.r2 = 0;
           d.lx = d.ly = d.rx = d.ry = 128;
           memset(&d.rest[40], 0, 12); // the touch state too: a two-touch combo must not fire either
+        }
+        else
+        {
+          if (pause_suppress_bits != 0)
+          {
+            d.buttons &= ~pause_suppress_bits;
+            if (pause_suppress_bits & 0x100u)
+              d.l2 = 0;
+            if (pause_suppress_bits & 0x200u)
+              d.r2 = 0;
+          }
+          if (pause_inject_bits != 0)
+            d.buttons |= pause_inject_bits;
         }
       }
       // vk-285-117 (AI-assisted): save and load the state (slot 1) with the combos the Controls tab chose (two buttons each,
@@ -1087,18 +1123,12 @@ static void *orbis_pad_thread(void *)
       // controller's real buttons (and the keyboard's), before the remapping.
       bool state_fired = false;
       {
-        const orbis_padmap::Config &cfg = orbis_padmap_current();
         static orbis_padmap::ComboWatch s_save, s_load, s_fast, s_disc;
         orbis_padmap::ComboState cs;
         cs.buttons = d.buttons;
         cs.l2 = d.l2;
         cs.r2 = d.r2;
-        const unsigned touches = d.rest[40];
-        uint16_t tx = 0xffffu;
-        memcpy(&tx, &d.rest[48], sizeof(tx));
-        cs.touch = (touches == 0 || tx >= 4096u) ? 0 : (tx < 640u) ? 1 : (tx >= 1280u) ? 2 : 0;
-        const long long now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now().time_since_epoch()).count();
+        cs.touch = pause_captured ? 0 : raw_touch_zone;
         uint32_t block = 0;
         const bool save = s_save.Update(cfg.save, cfg.hold_ms, cs, now_ms, block);
         const bool load = s_load.Update(cfg.load, cfg.hold_ms, cs, now_ms, block) && !save;
@@ -1134,8 +1164,54 @@ static void *orbis_pad_thread(void *)
         if (block & 0x200u)
           d.r2 = 0;
       }
-      // Accidental L3+R3 filter/CRT cycling and unconfirmed L1+R1+touchpad exit are disabled:
-      // the configurable in-game pause menu (Caliza/PauseCombo, default L3+R3) replaces them.
+      // eerec-282: L3+R3 held ~0.4 s and let go without the D-pad (or a save/load/pause) cycles the present filter
+      // (eerec-278 fired while held). Disabled while L3+R3 is assigned to the pause menu trigger so they never collide.
+      {
+        static unsigned combo = 0;
+        static bool used = false;
+        static uint32_t prev_dpad = 0;
+        const uint32_t dpad = d.buttons & 0xF0u; // Up 0x10, Right 0x20, Down 0x40, Left 0x80
+        if (pause_captured || cfg.pause_trigger == orbis_padmap::PT_L3_R3)
+        {
+          combo = 0;
+          used = false;
+          prev_dpad = 0;
+        }
+        else if ((d.buttons & 0x6u) == 0x6u)
+        {
+          combo++;
+          if (((dpad & ~prev_dpad) & 0xF0u) || state_fired)
+            used = true;
+        }
+        else
+        {
+          if (combo >= 100u && !used)
+            g_orbis_filter_cycle.fetch_add(1, std::memory_order_relaxed);
+          combo = 0;
+          used = false;
+        }
+        prev_dpad = dpad;
+      }
+      // vk-285-49: L1+R1 held and a touchpad click = back to the menu (the user's choice). The click
+      // that triggers it is held back from the game (it is Select there) until it is released.
+      // Skipped when L1+R1+Touchpad is selected as the pause menu trigger.
+      if (cfg.pause_trigger != orbis_padmap::PT_L1_R1_TOUCHPAD)
+      {
+        static bool s_prev_click = false, s_click_consumed = false;
+        const bool click = (d.buttons & 0x00100000u) != 0; // the touchpad button
+        if (click && !s_prev_click && (d.buttons & 0x00000C00u) == 0x00000C00u) // L1 0x400, R1 0x800
+        {
+          orbis_queue_state_request(3);
+          s_click_consumed = true;
+          printf("[pad] L1+R1+touchpad click: back to the menu\n");
+          fflush(stdout);
+        }
+        if (!click)
+          s_click_consumed = false;
+        s_prev_click = click;
+        if (s_click_consumed)
+          d.buttons &= ~0x00100000u;
+      }
       // vk-285-113: L2 + D-pad down held for 2 s: the settings page in the PS5's own browser (or, with the QR code up,
       // takes the QR code down). The game keeps running (and sees the buttons: a 2 s hold is nobody's move).
       {
@@ -1661,11 +1737,6 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
   si.GetBoolValue("Caliza", "Rumble", &rumble);
   si.GetBoolValue("Caliza", "RAChallengeIcons", &challenge); // 2026-10-08 (AI-assisted): the RetroAchievements challenge icons
   {
-    std::string pause_combo = "L3R3";
-    si.GetStringValue("Caliza", "PauseCombo", &pause_combo);
-    OrbisPauseMenuSetShortcut(pause_combo);
-  }
-  {
     extern std::atomic<bool> g_orbis_auto_boost;
     bool auto_boost = false;
     si.GetBoolValue("Caliza", "AutoPerfAssist", &auto_boost);
@@ -1712,11 +1783,19 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
   // MouseButtons 0 R1 and L1, 1 R2 and L2.
   OrbisKbdMouseConfigure(si.GetIntValue("Caliza", "KeyboardMouse", 0), si.GetIntValue("Caliza", "MouseAim", 1),
     si.GetIntValue("Caliza", "MouseSpeed", 2), si.GetIntValue("Caliza", "MouseButtons", 0));
-  // vk-285-116 (AI-assisted): the remapping and (vk-285-117) the save and load combos (the Controls tab).
+  // vk-285-116 (AI-assisted): the remapping and (vk-285-117) the pause, save, load and disc combos (the Controls tab).
   {
+    bool pause_migrated = false;
     const orbis_padmap::Config map = orbis_padmap::FromSettings([&](const char* key, std::string& value) {
       return si.GetStringValue("Caliza", key, &value);
-    });
+    }, &pause_migrated);
+    if (pause_migrated)
+    {
+      printf("[boot] controls: migrated legacy pause binding to preset %s (%s)\n",
+        orbis_padmap::PauseTriggerLabel(map.pause_trigger),
+        orbis_padmap::PauseTriggerName(map.pause_trigger));
+      fflush(stdout);
+    }
     bool changed = false;
     {
       std::lock_guard<std::mutex> lock(g_orbis_padmap_mutex);
@@ -1726,11 +1805,20 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
         changed = true;
       }
     }
+    static bool s_pause_logged = false;
     if (changed)
     {
       g_orbis_padmap_version.fetch_add(1, std::memory_order_release);
-      printf("[boot] controls: %s (Caliza/Button*, SwapSticks, InvertLeft, InvertRight, LeftStickDpad, DeadzoneLeft, DeadzoneRight, SaveButton*, LoadButton*, StateHold)\n",
+      printf("[boot] controls: %s (Caliza/Button*, SwapSticks, InvertLeft, InvertRight, LeftStickDpad, DeadzoneLeft, DeadzoneRight, PauseTrigger, SaveButton*, LoadButton*, DiscButton*, StateHold)\n",
         orbis_padmap::Describe(map).c_str());
+      fflush(stdout);
+    }
+    if (changed || !s_pause_logged)
+    {
+      s_pause_logged = true;
+      printf("[boot] controls: pause menu trigger: %s (%s)\n",
+        orbis_padmap::PauseTriggerLabel(map.pause_trigger),
+        orbis_padmap::PauseTriggerName(map.pause_trigger));
       fflush(stdout);
     }
   }
@@ -2023,9 +2111,10 @@ void orbis_reload_gs_ini_cpu()
     extern std::atomic<int> g_orbis_mtvu_spin;
     extern std::atomic<int> g_orbis_mtvu_batch;
     extern std::atomic<u32> g_orbis_mtvu_ring_kb;
-    printf("[gsini] applied: EECycleRate=%d FrameratePAL=%.2f extrathreads=%d TVShader=%d vuThread=%d vu1Instant=%d vu1Speed=%u mtvuSpin=%d mtvuBatch=%d mtvuRingKB=%u\n",
-      (int)EmuConfig.Speedhacks.EECycleRate, (double)EmuConfig.GS.FrameratePAL, (int)EmuConfig.GS.SWExtraThreads,
-      (int)EmuConfig.GS.TVShader, (int)EmuConfig.Speedhacks.vuThread, (int)EmuConfig.Speedhacks.vu1Instant,
+    printf("[gsini] applied: EECycleRate=%d EECycleSkip=%d FrameratePAL=%.2f extrathreads=%d TVShader=%d vuThread=%d vu1Instant=%d vuClamp=%u vu1Speed=%u mtvuSpin=%d mtvuBatch=%d mtvuRingKB=%u\n",
+      (int)EmuConfig.Speedhacks.EECycleRate, (int)EmuConfig.Speedhacks.EECycleSkip, (double)EmuConfig.GS.FrameratePAL,
+      (int)EmuConfig.GS.SWExtraThreads, (int)EmuConfig.GS.TVShader, (int)EmuConfig.Speedhacks.vuThread,
+      (int)EmuConfig.Speedhacks.vu1Instant, EmuConfig.Cpu.Recompiler.GetVUClampMode(),
       g_orbis_vu1_speed.load(std::memory_order_relaxed), g_orbis_mtvu_spin.load(std::memory_order_relaxed),
       g_orbis_mtvu_batch.load(std::memory_order_relaxed), g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed)); // vk-285-84/90
   }
@@ -2100,6 +2189,7 @@ int sceKernelGetProsperoSystemSwVersion(void* version);
 unsigned long long sceKernelGetCpuFrequency(void);
 int sceKernelGetMainSocId(unsigned int* id);
 int sceKernelGetCpumode(void);
+int scePthreadGetaffinity(pthread_t thread, unsigned long long* mask);
 int sysctlbyname(const char* name, void* oldp, size_t* oldlenp, const void* newp, size_t newlen);
 }
 
@@ -2179,7 +2269,13 @@ static std::string orbis_console_survey()
   info += buf;
   const unsigned long long hz = sceKernelGetCpuFrequency();
   const int cpumode = sceKernelGetCpumode();
-  printf("[console] CPU: %llu Hz, cpumode %d\n", hz, cpumode);
+  unsigned long long title_mask = 0;
+  if (scePthreadGetaffinity(pthread_self(), &title_mask) == 0 && title_mask != 0)
+  {
+    extern std::atomic<unsigned long long> g_orbis_title_cpu_mask;
+    g_orbis_title_cpu_mask.store(title_mask, std::memory_order_release);
+  }
+  printf("[console] CPU: %llu Hz, cpumode %d, affinity %#llx\n", hz, cpumode, title_mask);
   orbis_clock_survey(); // vk-285-100
   if (hz != 0)
     snprintf(buf, sizeof(buf), " \xC2\xB7 CPU %.2f GHz, mode %d", static_cast<double>(hz) / 1e9, cpumode);
@@ -2335,6 +2431,7 @@ static void orbis_back_to_menu()
   // resumed game. Drop them so a stale save/load/disc/fast-forward cannot fire unexpectedly
   // on the next pump after the failed re-exec. needs proper testing.
   g_orbis_state_request.store(0, std::memory_order_release);
+  OrbisPauseMenuReset();
   VMManager::SetState(VMState::Running);
 }
 
@@ -2735,7 +2832,11 @@ static OrbisFrontendPaths orbis_frontend_paths(bool allow_download)
   fe.top_dir = "/data/caliza";
   fe.settings_dir = "/data/caliza/settings";
   fe.gs_ini = "/data/caliza/gs.ini";
-  fe.patches_dir = OrbisDir("patches");
+  // Not OrbisDir("patches"): same reasoning as fe.textures_dir below -- a fresh /data/caliza with no patches/ or
+  // cheats/ yet made OrbisDir answer /data/caliza itself for both, so a downloaded cheats file could land on top of
+  // a patches file of the same name and silently replace it. Fixed paths; the downloader (fe_patchdl.cpp) and
+  // PCSX2's own EmuFolders::Patches/::Cheats below already create the folder before writing to it.
+  fe.patches_dir = "/data/caliza/patches";
   fe.covers_dir = OrbisDir("covers");
   fe.cache_dir = OrbisDir("cache") + "/covers";
   fe.allow_download = allow_download;
@@ -2749,8 +2850,9 @@ static OrbisFrontendPaths orbis_frontend_paths(bool allow_download)
   fe.texture_pack_list = OrbisDir("cache") + "/texture-packs.json";
   fe.texture_packs = !orbis_flag("notexpacks");
   // 2026-10-08 (AI-assisted): a game's patches and cheats from GitHub (the sheet's "Get patches and cheats"), into the
-  // folders PCSX2 reads them from (EmuFolders::Patches and ::Cheats below).
-  fe.cheats_dir = OrbisDir("cheats");
+  // folders PCSX2 reads them from (EmuFolders::Patches and ::Cheats below). Fixed path, not OrbisDir("cheats"): see
+  // fe.patches_dir above.
+  fe.cheats_dir = "/data/caliza/cheats";
   fe.online_patch_manifest = OrbisDir("cache") + "/online-patches.txt";
   fe.online_patches = !orbis_flag("noonlinepatches");
   return fe;
@@ -2834,6 +2936,89 @@ std::vector<std::string> orbis_disc_set()
 {
   std::lock_guard<std::mutex> lock(s_disc_mutex);
   return s_disc_set;
+}
+
+void OrbisDiscStatus(int* out_index, int* out_count, std::string* out_label)
+{
+  std::lock_guard<std::mutex> lock(s_disc_mutex);
+  const int count = static_cast<int>(s_disc_set.size());
+  int index = 0;
+  if (count > 0 && !s_disc_current.empty())
+  {
+    const auto at = std::find(s_disc_set.begin(), s_disc_set.end(), s_disc_current);
+    if (at != s_disc_set.end())
+      index = static_cast<int>(at - s_disc_set.begin()) + 1;
+  }
+  if (out_index)
+    *out_index = index;
+  if (out_count)
+    *out_count = count;
+  if (out_label)
+  {
+    const size_t slash = s_disc_current.rfind('/');
+    *out_label = (slash == std::string::npos) ? s_disc_current : s_disc_current.substr(slash + 1);
+  }
+}
+
+bool OrbisChangeDiscIndexCpu(int target_index_1based, std::string* out_label, std::string* out_error)
+{
+  std::string to;
+  int number = 0, count = 0;
+  {
+    std::lock_guard<std::mutex> lock(s_disc_mutex);
+    count = static_cast<int>(s_disc_set.size());
+    if (count < 2)
+    {
+      if (out_error)
+        *out_error = "Single-disc game";
+      return false;
+    }
+    if (target_index_1based >= 1 && target_index_1based <= count)
+    {
+      to = s_disc_set[static_cast<size_t>(target_index_1based - 1)];
+      number = target_index_1based;
+    }
+    else
+    {
+      const auto at = std::find(s_disc_set.begin(), s_disc_set.end(), s_disc_current);
+      const int i = at == s_disc_set.end() ? -1 : static_cast<int>(at - s_disc_set.begin());
+      const int next = (i + 1) % count;
+      to = s_disc_set[static_cast<size_t>(next)];
+      number = next + 1;
+    }
+  }
+  if (to.empty())
+  {
+    if (out_error)
+      *out_error = "No disc image selected";
+    return false;
+  }
+  const bool ok = VMManager::ChangeDisc(CDVD_SourceType::Iso, to);
+  if (ok)
+  {
+    std::lock_guard<std::mutex> lock(s_disc_mutex);
+    s_disc_current = to;
+  }
+  char osd_label[48];
+  if (!ok)
+    std::snprintf(osd_label, sizeof(osd_label), "DISC CHANGE FAILED");
+  else
+    std::snprintf(osd_label, sizeof(osd_label), "DISC %d OF %d", number, count);
+  OrbisOSDLabel(osd_label);
+  const size_t slash = to.rfind('/');
+  const char* base = (slash == std::string::npos) ? to.c_str() : to.c_str() + slash + 1;
+  printf("[disc] pause menu: %s (%s)\n", to.c_str(), ok ? osd_label : "failed");
+  orbis_eventf("change disc: %s%s", base, ok ? "" : " (failed)");
+  fflush(stdout);
+  if (ok)
+  {
+    if (out_label)
+      *out_label = "Disc " + std::to_string(number) + " of " + std::to_string(count);
+    return true;
+  }
+  if (out_error)
+    *out_error = "Disc change failed";
+  return false;
 }
 
 bool orbis_request_disc(const std::string& path)
@@ -3316,6 +3501,15 @@ extern "C" void ps4_boot_trace(const char* stage);
 extern "C" void orbis_ps4_load_system_modules(); // ps4/ps4_compat.cpp
 extern "C" int orbis_ps4_enable_dmem_aliasing(); // ps4/ps4_compat.cpp
 extern "C" int g_orbis_ps4_dmem_aliasing;        // ps4/ps4_compat.cpp: 1 when that worked
+extern "C" int g_orbis_ps4_dmem_aliasing_r1;     // ps4/ps4_compat.cpp: sceKernelEnableDmemAliasing rc
+extern "C" int g_orbis_ps4_dmem_aliasing_r2;     // ps4/ps4_compat.cpp: sceKernelEnableDmemAliasing2 rc
+#endif
+#ifdef ORBIS_VULKAN
+extern "C" int g_orbis_fastmem_reserve_rc;
+extern "C" unsigned long long g_orbis_fastmem_reserve_addr;
+extern "C" unsigned long long g_orbis_fastmem_map_ok;
+extern "C" unsigned long long g_orbis_fastmem_map_fail;
+extern "C" int g_orbis_fastmem_map_last_rc;
 #endif
 
 // The PS2's USB keyboard and mouse (orbis-shims/ProsperoKbdMouse.cpp), off with the flag file nousbkbm. PS4 port
@@ -3661,8 +3855,10 @@ int main()
   EmuFolders::MemoryCards = OrbisDir("memcards");
   EmuFolders::Snapshots = OrbisDir("snapshots");
   EmuFolders::Savestates = OrbisDir("savestates");
-  EmuFolders::Cheats = OrbisDir("cheats");
-  EmuFolders::Patches = OrbisDir("patches");
+  // Fixed paths, not OrbisDir("cheats")/OrbisDir("patches"): see fe.patches_dir's comment above. PCSX2 reads both
+  // folders directly, so a stale fallback to /data/caliza here would miss a correctly-filed patch or cheat too.
+  EmuFolders::Cheats = "/data/caliza/cheats";
+  EmuFolders::Patches = "/data/caliza/patches";
   EmuFolders::Cache = OrbisDir("cache");
   EmuFolders::Covers = OrbisDir("covers");
   EmuFolders::GameSettings = "/data/caliza";
@@ -3760,12 +3956,13 @@ int main()
   }
   else
   {
-    // vk-285-32: its settings file, named after the image without the extension.
+    // Per-game settings: prefer <serial>.ini when known, preserving an existing <stem>.ini.
     std::string stem = s_game_path.substr(s_game_path.rfind('/') + 1);
     const size_t dot = stem.rfind('.');
     if (dot != std::string::npos && dot > 0)
       stem.erase(dot);
-    s_game_ini_path = "/data/caliza/settings/" + stem + ".ini";
+    const std::string serial = fe::ReadSerial(s_game_path);
+    s_game_ini_path = fe::GameSettingsPath("/data/caliza/settings", serial, stem);
   }
 #ifdef ORBIS_VULKAN
   if (!system_menu)
@@ -3906,11 +4103,20 @@ int main()
       else if (nofastmem)
         state = "off (nofastmem)";
       s_base_si.SetBoolValue("EmuCore/CPU/Recompiler", "EnableFastmem", fastmem);
-      printf("[boot] fastmem %s%s\n", state, fastmem && fastmem_flag ? " (flag fastmem present)" : "");
+      EmuConfig.Cpu.Recompiler.EnableFastmem = fastmem;
+      printf("[boot] fastmem %s%s (dmem_aliasing=%d r1=0x%x r2=0x%x)\n", state,
+        fastmem && fastmem_flag ? " (flag fastmem present)" : "",
+        g_orbis_ps4_dmem_aliasing,
+        static_cast<unsigned>(g_orbis_ps4_dmem_aliasing_r1),
+        static_cast<unsigned>(g_orbis_ps4_dmem_aliasing_r2));
     }
 #else
-    s_base_si.SetBoolValue("EmuCore/CPU/Recompiler", "EnableFastmem", orbis_flag("fastmem"));
-    printf("[boot] fastmem %s\n", orbis_flag("fastmem") ? "on (flag fastmem)" : "off");
+    {
+      const bool fastmem = orbis_flag("fastmem");
+      s_base_si.SetBoolValue("EmuCore/CPU/Recompiler", "EnableFastmem", fastmem);
+      EmuConfig.Cpu.Recompiler.EnableFastmem = fastmem;
+      printf("[boot] fastmem %s\n", fastmem ? "on (flag fastmem)" : "off");
+    }
 #endif
     s_base_si.SetBoolValue("EmuCore/CPU/Recompiler", "EnableEECache", false);
 #ifdef ORBIS_PS4
@@ -4339,10 +4545,54 @@ int main()
   else
     ORBIS_PS4_STEP("VMManager::Initialize failed");
   printf("[boot] Initialize=%d err=%s\n", (int)res, err.GetDescription().c_str());
+  if (res == VMBootResult::StartupSuccess)
+  {
+    VtlbFastmemStats fm = vtlb_GetFastmemStats();
+    if (CHECK_FASTMEM && fm.mapped_pages == 0)
+    {
+      vtlb_ResetFastmem();
+      fm = vtlb_GetFastmemStats();
+    }
+    printf("[fastmem] startup: check=%d cfg=%d avail=%d base=%p mapped_pages=%u"
+#ifdef ORBIS_PS4
+           " dmem_alias=%d(r1=0x%x,r2=0x%x)"
+#endif
+#ifdef ORBIS_VULKAN
+           " reserve_rc=0x%x maps_ok=%llu maps_fail=%llu last_rc=0x%x"
+#endif
+           " vu_clamp=%d/%d\n",
+           CHECK_FASTMEM ? 1 : 0,
+           EmuConfig.Cpu.Recompiler.EnableFastmem ? 1 : 0,
+           vtlb_IsFastmemAvailable() ? 1 : 0,
+           reinterpret_cast<void*>(vtlb_private::vtlbdata.fastmem_base),
+           fm.mapped_pages,
+#ifdef ORBIS_PS4
+           g_orbis_ps4_dmem_aliasing,
+           static_cast<unsigned>(g_orbis_ps4_dmem_aliasing_r1),
+           static_cast<unsigned>(g_orbis_ps4_dmem_aliasing_r2),
+#endif
+#ifdef ORBIS_VULKAN
+           static_cast<unsigned>(g_orbis_fastmem_reserve_rc),
+           g_orbis_fastmem_map_ok,
+           g_orbis_fastmem_map_fail,
+           static_cast<unsigned>(g_orbis_fastmem_map_last_rc),
+#endif
+           static_cast<int>(EmuConfig.Cpu.Recompiler.vu0Overflow) +
+               static_cast<int>(EmuConfig.Cpu.Recompiler.vu0ExtraOverflow) +
+               static_cast<int>(EmuConfig.Cpu.Recompiler.vu0SignOverflow),
+           static_cast<int>(EmuConfig.Cpu.Recompiler.vu1Overflow) +
+               static_cast<int>(EmuConfig.Cpu.Recompiler.vu1ExtraOverflow) +
+               static_cast<int>(EmuConfig.Cpu.Recompiler.vu1SignOverflow));
+  }
   fflush(stdout);
   // vk-285-47: the game's name and how it runs, instead of "VM init OK".
   if (res == VMBootResult::StartupSuccess)
   {
+    printf("[boot] runtime perf: EECycleRate=%d EECycleSkip=%d vuThread=%d vu1Instant=%d vuClamp=%u (override=%d)\n",
+      (int)EmuConfig.Speedhacks.EECycleRate, (int)EmuConfig.Speedhacks.EECycleSkip, (int)EmuConfig.Speedhacks.vuThread,
+      (int)EmuConfig.Speedhacks.vu1Instant, EmuConfig.Cpu.Recompiler.GetVUClampMode(),
+      s_base_si.GetIntValue("Caliza", "VUClampMode", -1));
+    fflush(stdout);
     std::string title = VMManager::GetTitle(true);
     if (title.empty() && system_menu)
       title = "PS2 system menu"; // 2026-10-08
@@ -4410,10 +4660,23 @@ int main()
   // Must be Running before Execute: IsExecutionInterrupted() returns true for any
   // other state, which makes the first event test exit the interpreter immediately.
   VMManager::SetState(VMState::Running);
+#ifdef ORBIS_PS4
+  // Enable Jaguar two-cluster pinning by default on PS4 (EE=CPU0, VU1=CPU1 on cluster 0;
+  // GS=CPU4 on cluster 1; helper threads on remaining CPUs). Create /data/caliza/flags/nopin
+  // or set pin=0 in live.ini to disable for A/B comparison. Needs proper testing on console.
+  if (!OrbisFlag("nopin"))
+  {
+    extern std::atomic<int> g_orbis_pin_request;
+    g_orbis_pin_request.store(1, std::memory_order_release);
+  }
+#endif
   {
     pthread_t pad_thread;
     if (pthread_create(&pad_thread, nullptr, orbis_pad_thread, nullptr) == 0)
+    {
+      OrbisHelperThreadAdd(pad_thread);
       pthread_detach(pad_thread);
+    }
   }
   // vk-285-72: the PS5's USB keyboard and mouse, read for the PS2's (orbis-shims/ProsperoKbdMouse.cpp).
   if (!orbis_no_usb_kbm())
@@ -4565,12 +4828,14 @@ int main()
       const TickClock::time_point t_lines = TickClock::now();
       {
         extern unsigned long long g_orbis_gs_idle_ticks, g_orbis_ee_waitgs_ticks, g_orbis_ee_stall_ticks, g_orbis_ee_waitgs_n, g_orbis_ee_stall_n;
+        extern unsigned long long g_orbis_ee_waitvu_ticks, g_orbis_ee_vuring_ticks;
         extern unsigned long long g_orbis_hwdraw_n;
-        static unsigned long long p0, p1, p2, p3, p4, p5;
-        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ticker_cpu=%d\n",
+        static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7;
+        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ticker_cpu=%d\n",
           g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
-          (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4, cpu_start);
-        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n;
+          (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
+          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0, cpu_start);
+        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks;
       }
 #ifdef ORBIS_VULKAN
       {

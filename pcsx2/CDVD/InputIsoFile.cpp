@@ -112,17 +112,7 @@ int InputIsoFile::FinishRead3(u8* dst, uint mode)
 
 	if (m_read_inprogress)
 	{
-		const auto t0 = std::chrono::steady_clock::now();
 		const int ret = m_reader->FinishRead();
-		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		static unsigned cdvd_probe = 0;
-		static double cdvd_total_ms = 0;
-		cdvd_total_ms += ms;
-		if ((++cdvd_probe % 50) == 0)
-		{
-			if (0) printf("[dbg] cdvdwait[%u]: last=%.2fms avg=%.2fms\n", cdvd_probe, ms, cdvd_total_ms / cdvd_probe);
-			fflush(stdout);
-		}
 		m_read_inprogress = false;
 
 		if (ret != static_cast<int>(m_blocksize))
@@ -254,7 +244,11 @@ bool InputIsoFile::Open(std::string srcfile, Error* error)
 
 	if (!Detect())
 	{
-		Error::SetStringFmt(error, "Unable to identify the ISO image type for '{}'", Path::GetFileName(m_filename));
+		const std::string read_err = m_reader ? m_reader->GetLastReadError() : std::string();
+		if (!read_err.empty())
+			Error::SetStringFmt(error, "Unable to read disc image '{}': {}", Path::GetFileName(m_filename), read_err);
+		else
+			Error::SetStringFmt(error, "Unable to identify the ISO image type for '{}'", Path::GetFileName(m_filename));
 		Close();
 		return false;
 	}

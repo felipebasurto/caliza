@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "fe_web.h"
+#include "fe_modern_controls.h"
 #include "fe_settings.h"
 #include "fe_i18n.h"
 
@@ -23,6 +24,12 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
+
+#ifdef ORBIS_PS4
+void OrbisHelperThreadAdd(pthread_t thread);
+void OrbisHelperThreadRemove(pthread_t thread);
+extern "C" int scePthreadSetprio(pthread_t thread, int prio);
+#endif
 
 namespace fe
 {
@@ -445,6 +452,9 @@ bool WebServer::Start(const WebConfig& cfg)
 		m_listen = -1;
 		return false;
 	}
+#ifdef ORBIS_PS4
+	OrbisHelperThreadAdd(m_thread);
+#endif
 	std::printf("[web] listening on port %u (no key: http://<the console's address>:%u/)\n", static_cast<unsigned>(m_port),
 		static_cast<unsigned>(m_port));
 	std::fflush(stdout);
@@ -453,16 +463,38 @@ bool WebServer::Start(const WebConfig& cfg)
 
 void WebServer::Stop()
 {
-	if (m_listen < 0)
+	if (m_listen < 0 && !m_thread_started && !m_serial_thread_started)
 		return;
-	m_stop = true;
-	shutdown(m_listen, SHUT_RDWR);
-	close(m_listen);
-	m_listen = -1;
+	bool join_serial = false;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_stop = true;
+		join_serial = m_serial_thread_started;
+		m_serial_thread_started = false;
+		m_serial_queue.clear();
+		m_serial_inflight.clear();
+	}
+	m_serial_cv.notify_all();
+	if (m_listen >= 0)
+	{
+		shutdown(m_listen, SHUT_RDWR);
+		close(m_listen);
+		m_listen = -1;
+	}
 	if (m_thread_started)
 	{
+#ifdef ORBIS_PS4
+		OrbisHelperThreadRemove(m_thread);
+#endif
 		pthread_join(m_thread, nullptr);
 		m_thread_started = false;
+	}
+	if (join_serial)
+	{
+#ifdef ORBIS_PS4
+		OrbisHelperThreadRemove(m_serial_thread);
+#endif
+		pthread_join(m_serial_thread, nullptr);
 	}
 }
 
@@ -480,8 +512,81 @@ void WebServer::RequestStats(uint64_t& count, double& age_s) const
 
 void* WebServer::ThreadMain(void* self)
 {
+#ifdef ORBIS_PS4
+	scePthreadSetprio(pthread_self(), 740);
+#endif
 	static_cast<WebServer*>(self)->Run();
 	return nullptr;
+}
+
+void* WebServer::SerialThreadMain(void* self)
+{
+#ifdef ORBIS_PS4
+	scePthreadSetprio(pthread_self(), 740);
+#endif
+	static_cast<WebServer*>(self)->RunSerialWorker();
+	return nullptr;
+}
+
+void WebServer::EnqueueSerialLocked(const std::string& path, uint64_t bytes, int64_t mtime)
+{
+	if (m_stop || !m_serial_inflight.insert(path).second)
+		return;
+	m_serial_queue.push_back({path, bytes, mtime});
+	if (!m_serial_thread_started)
+	{
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 512 * 1024);
+		m_serial_thread_started = pthread_create(&m_serial_thread, &attr, &WebServer::SerialThreadMain, this) == 0;
+		pthread_attr_destroy(&attr);
+#ifdef ORBIS_PS4
+		if (m_serial_thread_started)
+			OrbisHelperThreadAdd(m_serial_thread);
+#endif
+	}
+	m_serial_cv.notify_one();
+}
+
+void WebServer::RunSerialWorker()
+{
+	for (;;)
+	{
+		SerialTask task;
+		{
+			std::unique_lock<std::mutex> lock(m_mutex);
+			m_serial_cv.wait(lock, [this] { return m_stop.load() || !m_serial_queue.empty(); });
+			if (m_stop && m_serial_queue.empty())
+				return;
+			task = std::move(m_serial_queue.front());
+			m_serial_queue.pop_front();
+		}
+		if (m_stop)
+			return;
+		// Open and read the compressed image outside m_mutex so HTTP requests never stall on a slow share.
+		const std::string serial = ReadSerial(task.path);
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_serial_inflight.erase(task.path);
+		if (m_stop)
+			return;
+		m_serials[task.path] = {task.bytes, task.mtime, serial};
+		bool updated = false;
+		for (GameInfo& g : m_games)
+		{
+			if (g.path == task.path && g.bytes == task.bytes)
+			{
+				g.serial = serial;
+				ApplyGameDbTitle(g);
+				ReadBadges(g, m_cfg.settings_dir, m_cfg.gs_ini, m_cfg.patches_dir);
+				updated = true;
+			}
+		}
+		if (updated)
+		{
+			SortGames(m_games);
+			++m_game_sequence;
+		}
+	}
 }
 
 void WebServer::SetNowPlaying(const std::string& image_path)
@@ -738,6 +843,17 @@ void WebServer::Route(const Request& req, Response& res)
 	}
 }
 
+namespace
+{
+bool IsCompressedImagePath(const std::string& path)
+{
+	if (path.size() < 4)
+		return false;
+	const std::string ext = Lower(path.substr(path.size() - 4));
+	return ext == ".chd" || ext == ".cso" || ext == ".zso";
+}
+} // namespace
+
 std::vector<GameInfo> WebServer::Games()
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -746,14 +862,32 @@ std::vector<GameInfo> WebServer::Games()
 		m_games = ScanGames(m_cfg.game_dirs);
 		for (GameInfo& g : m_games)
 		{
-			// Test build 1: an image's serial is read once (per size), not at every rescan.
+			// Key by (size, mtime) so a same-size replacement refreshes its serial; compressed images hit
+			// fe::LookupCachedSerial non-blockingly and defer any uncached first open to the background worker
+			// so the HTTP request thread never stalls on a slow USB or network CHD.
+			struct stat st = {};
+			const int64_t mtime = stat(g.path.c_str(), &st) == 0 ? static_cast<int64_t>(st.st_mtime) : 0;
 			const auto it = m_serials.find(g.path);
-			if (it != m_serials.end() && it->second.first == g.bytes)
-				g.serial = it->second.second;
+			if (it != m_serials.end() && it->second.bytes == g.bytes && it->second.mtime == mtime)
+				g.serial = it->second.serial;
+			else if (IsCompressedImagePath(g.path))
+			{
+				std::string cached;
+				if (LookupCachedSerial(g.path, cached))
+				{
+					g.serial = cached;
+					m_serials[g.path] = {g.bytes, mtime, g.serial};
+				}
+				else
+				{
+					g.serial.clear();
+					EnqueueSerialLocked(g.path, g.bytes, mtime);
+				}
+			}
 			else
 			{
 				g.serial = ReadSerial(g.path);
-				m_serials[g.path] = {g.bytes, g.serial};
+				m_serials[g.path] = {g.bytes, mtime, g.serial};
 			}
 			ApplyGameDbTitle(g); // vk-285-113: the game's name from the game database, as on the shelf
 			ReadBadges(g, m_cfg.settings_dir, m_cfg.gs_ini, m_cfg.patches_dir);
@@ -859,7 +993,7 @@ void WebServer::ApiGames(Response& res)
 		out += "{\"id\":" + Json(g.file) + ",\"title\":" + Json(g.title) + ",\"region\":" + Json(g.region) +
 		       ",\"serial\":" + Json(g.serial) + ",\"size\":" + std::to_string(g.bytes) + ",\"badges\":" + badges +
 		       ",\"cover\":" + (CoverPath(finder, g).empty() ? "false" : "true") +
-		       ",\"settings\":" + (Exists(m_cfg.settings_dir + "/" + g.stem + ".ini") ? "true" : "false") +
+		       ",\"settings\":" + (Exists(GameSettingsPath(m_cfg.settings_dir, g.serial, g.stem)) ? "true" : "false") +
 		       ",\"playing\":" + (g.file == playing ? "true" : "false") + "}";
 	}
 	res.body = out + "]";
@@ -946,9 +1080,13 @@ void WebServer::ApiCover(const Request& req, Response& res)
 
 // {"id", "title", "serial", "file", "exists", "values": {key: value}, "global": {key: value},
 //  "patches": [{"name", "file", "description", "enabled"}],
+//  "modern_controls": [{"name", "file", "description", "enabled", "kind": "patch"|"cheat"}],
 //  "recommended": {"found", "values": {key: value}, "patches": [name]}, "is_recommended"}.
 // id "@global" is gs.ini itself. "recommended" is the game's presets.ini section (vk-285-51); a game
-// without one is recommended to follow gs.ini, so its "values" are empty.
+// without one is recommended to follow gs.ini, so its "values" are empty. A group fe::IsModernControlsGroup
+// recognizes (docs/research/modern-controls.md) is listed in "modern_controls" instead of "patches"/"cheats",
+// the same reclassification the native settings page applies (console_backend.cpp BuildPatchAndCheatRows); an
+// orphaned enabled group (file gone) stays in "patches"/"cheats" either way, since no file means no match.
 void WebServer::ApiSettings(const Request& req, Response& res)
 {
 	std::lock_guard<std::recursive_mutex> mutation_lock(fe::settings::MutationMutex());
@@ -965,7 +1103,7 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 			res.body = Error("no such game");
 			return;
 		}
-		path = m_cfg.settings_dir + "/" + g->stem + ".ini";
+		path = GameSettingsPath(m_cfg.settings_dir, g->serial, g->stem);
 	}
 	std::string text, global_text, preset;
 	ReadFile(path, text);
@@ -976,71 +1114,64 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 	const IniState rec = ReadState(FilterPresetForPlatform(preset));
 	const std::vector<std::string>& enabled = own.enabled;
 	const std::vector<std::string>& cheats_on = own.cheats; // 2026-10-08
+	const size_t slash = path.rfind('/');
+	const std::string file_label = g ? ("settings/" + (slash == std::string::npos ? path : path.substr(slash + 1))) : "gs.ini";
 	std::string out = "{\"id\":" + Json(id) + ",\"title\":" + Json(g ? g->title : "All games") + ",\"serial\":" +
-	                  Json(g ? g->serial : "") + ",\"file\":" + Json(g ? "settings/" + g->stem + ".ini" : "gs.ini") +
+	                  Json(g ? g->serial : "") + ",\"file\":" + Json(file_label) +
 	                  ",\"exists\":" + (Exists(path) ? "true" : "false") + ",\"values\":" + KvJson(own);
 	out += ",\"global\":" + (g ? KvJson(ReadState(global_text)) : std::string("{}"));
 	out += std::string(",\"recommended\":{\"found\":") + (has_preset ? "true" : "false") + ",\"values\":" + KvJson(rec) +
 	       ",\"patches\":" + ListJson(rec.enabled) + "}";
 	out += std::string(",\"is_recommended\":") + ((has_preset || g) && SameState(own, rec) ? "true" : "false");
-	out += ",\"patches\":[";
-	if (g)
-	{
+	// Builds one of "patches"/"cheats": every group in dir, minus the ones fe::IsModernControlsGroup claims for
+	// modern_entries (tagged with kind_tag there instead), plus any enabled-but-fileless orphan by name (a
+	// missing file has nothing for the heuristic to re-match, so an orphan always stays in its original list).
+	std::vector<std::string> modern_entries;
+	auto AppendGroups = [&](const std::string& dir, const std::vector<std::string>& enabled_list, const char* orphan_hint,
+	                        const char* kind_tag) {
+		std::string json = "[";
 		bool first = true;
-		const std::vector<PatchGroup> groups = PatchGroups(m_cfg.patches_dir, g->serial);
-		for (const PatchGroup& p : groups)
-		{
-			const bool on = std::find(enabled.begin(), enabled.end(), p.name) != enabled.end();
-			out += std::string(first ? "" : ",") + "{\"name\":" + Json(p.name) + ",\"file\":" + Json(p.file) +
-			       ",\"description\":" + Json(p.description) + ",\"enabled\":" + (on ? "true" : "false") + "}";
-			first = false;
-		}
-		// An enabled group whose patch file is gone still shows, so it can be turned off.
-		for (const std::string& e : enabled)
-		{
-			bool listed = false;
-			for (const PatchGroup& p : groups)
-				listed = listed || p.name == e;
-			if (!listed)
-			{
-				out += std::string(first ? "" : ",") + "{\"name\":" + Json(e) + ",\"file\":\"\",\"description\":" +
-				       Json("no patch file has this group") + ",\"enabled\":true}";
-				first = false;
-			}
-		}
-	}
-	out += "]";
-	// 2026-10-08 (AI-assisted): the game's cheat groups, the same way (only where the app has a cheats folder, so a page from
-	// before answers as it did).
-	if (!m_cfg.cheats_dir.empty())
-	{
-		out += ",\"cheats\":[";
 		if (g)
 		{
-			bool first = true;
-			const std::vector<PatchGroup> groups = PatchGroups(m_cfg.cheats_dir, g->serial);
-			for (const PatchGroup& c : groups)
+			const std::vector<PatchGroup> groups = PatchGroups(dir, g->serial);
+			for (const PatchGroup& p : groups)
 			{
-				const bool on = std::find(cheats_on.begin(), cheats_on.end(), c.name) != cheats_on.end();
-				out += std::string(first ? "" : ",") + "{\"name\":" + Json(c.name) + ",\"file\":" + Json(c.file) +
-				       ",\"description\":" + Json(c.description) + ",\"enabled\":" + (on ? "true" : "false") + "}";
+				const bool on = std::find(enabled_list.begin(), enabled_list.end(), p.name) != enabled_list.end();
+				std::string entry = "{\"name\":" + Json(p.name) + ",\"file\":" + Json(p.file) +
+				                     ",\"description\":" + Json(p.description) + ",\"enabled\":" + (on ? "true" : "false");
+				if (fe::IsModernControlsGroup(p.name))
+				{
+					modern_entries.push_back(entry + ",\"kind\":" + Json(kind_tag) + "}");
+					continue;
+				}
+				json += std::string(first ? "" : ",") + entry + "}";
 				first = false;
 			}
-			for (const std::string& e : cheats_on)
+			// An enabled group whose file is gone still shows, so it can be turned off.
+			for (const std::string& e : enabled_list)
 			{
 				bool listed = false;
-				for (const PatchGroup& c : groups)
-					listed = listed || c.name == e;
+				for (const PatchGroup& p : groups)
+					listed = listed || p.name == e;
 				if (!listed)
 				{
-					out += std::string(first ? "" : ",") + "{\"name\":" + Json(e) + ",\"file\":\"\",\"description\":" +
-					       Json("no cheat file has this group") + ",\"enabled\":true}";
+					json += std::string(first ? "" : ",") + "{\"name\":" + Json(e) + ",\"file\":\"\",\"description\":" +
+					        Json(orphan_hint) + ",\"enabled\":true}";
 					first = false;
 				}
 			}
 		}
-		out += "]";
-	}
+		return json + "]";
+	};
+	out += ",\"patches\":" + AppendGroups(m_cfg.patches_dir, enabled, "no patch file has this group", "patch");
+	// 2026-10-08 (AI-assisted): the game's cheat groups, the same way (only where the app has a cheats folder, so a page from
+	// before answers as it did).
+	if (!m_cfg.cheats_dir.empty())
+		out += ",\"cheats\":" + AppendGroups(m_cfg.cheats_dir, cheats_on, "no cheat file has this group", "cheat");
+	out += ",\"modern_controls\":[";
+	for (size_t i = 0; i < modern_entries.size(); i++)
+		out += (i ? "," : "") + modern_entries[i];
+	out += "]";
 	// 2026-10-08 (AI-assisted): the game's own hardware-renderer fixes (the game database's), as the settings that set them by
 	// hand (fe_settings.cpp ManualFixSettings): the page's Hardware fixes rows show them while manual fixes are off and write
 	// them when manual fixes go on. Only for a game the database has such fixes for (a page from before answers as it did).
@@ -1075,7 +1206,7 @@ void WebServer::ApiSave(const Request& req, Response& res)
 			res.body = Error("no such game");
 			return;
 		}
-		path = m_cfg.settings_dir + "/" + g->stem + ".ini";
+		path = GameSettingsPath(m_cfg.settings_dir, g->serial, g->stem);
 	}
 	if (Trim(req.body) == "recommended")
 	{

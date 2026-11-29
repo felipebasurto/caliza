@@ -10,6 +10,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cctype>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -121,7 +122,46 @@ bool PercentDecode(const std::string& encoded, std::string* out)
 	return true;
 }
 
-settings::DocumentState CanonicalDocument(const settings::DocumentState& input)
+// One row in an expanded Patches/Enable or Cheats/Enable list: a self-contained command id so each per-patch
+// or per-cheat toggle round-trips through the generic Toggle command path (true/false) without colliding with
+// the single shared schema id every row would otherwise share. compatibility_key never contains ':', so the
+// prefix and the two percent-encoded parts split unambiguously.
+constexpr const char kPatchMemberPrefix[] = "patch-member:";
+
+struct PatchMemberRef
+{
+	std::string compatibility_key; // "Patches/Enable" or "Cheats/Enable"
+	std::string game_key;
+	std::string name; // the patch or cheat group's name
+};
+
+std::string EncodePatchMemberId(const std::string& compatibility_key, const std::string& game_key, const std::string& name)
+{
+	return std::string(kPatchMemberPrefix) + compatibility_key + ":" + PercentEncode(game_key) + ":" + PercentEncode(name);
+}
+
+bool DecodePatchMemberId(const std::string& encoded, PatchMemberRef* out)
+{
+	if (encoded.rfind(kPatchMemberPrefix, 0) != 0)
+		return false;
+	const std::string rest = encoded.substr(std::strlen(kPatchMemberPrefix));
+	const size_t first_colon = rest.find(':');
+	if (first_colon == std::string::npos)
+		return false;
+	const size_t second_colon = rest.find(':', first_colon + 1);
+	if (second_colon == std::string::npos)
+		return false;
+	std::string game_key, name;
+	if (!PercentDecode(rest.substr(first_colon + 1, second_colon - first_colon - 1), &game_key) ||
+		!PercentDecode(rest.substr(second_colon + 1), &name))
+		return false;
+	out->compatibility_key = rest.substr(0, first_colon);
+	out->game_key = game_key;
+	out->name = name;
+	return true;
+}
+
+settings::DocumentState CanonicalDocument(const settings::DocumentState& input, bool* pause_migrated = nullptr)
 {
 	settings::DocumentState out;
 	for (const auto& kv : input.values)
@@ -135,6 +175,9 @@ settings::DocumentState CanonicalDocument(const settings::DocumentState& input)
 	}
 	out.patches = input.patches;
 	out.cheats = input.cheats;
+	const bool migrated = settings::MigrateLegacyPauseCombo(&out);
+	if (pause_migrated)
+		*pause_migrated = migrated;
 	return out;
 }
 
@@ -162,6 +205,7 @@ public:
 	{
 		if (!m_storage)
 			m_storage = CreateBackend(m_options.storage);
+		MigrateLegacyPauseBindingOnDisk();
 		RefreshProjection(true);
 		SyncFolderProjection();
 		m_worker = std::thread([this] { WorkerMain(); });
@@ -207,14 +251,26 @@ public:
 	Snapshot GetSnapshot()
 	{
 		Snapshot out = m_storage->GetSnapshot();
-		bool refresh_due = false;
+		bool sync_refresh = false;
+		bool wake_worker = false;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
+			const bool was_due = m_projection_due.load(std::memory_order_relaxed);
 			MaybeRefreshProjectionLocked();
-			refresh_due = m_projection_due;
+			if (m_projection_due.load(std::memory_order_relaxed))
+			{
+				// Keep synchronous refresh when projection_refresh_ms == 0 (used by tests); in production
+				// run periodic projection refreshes on the background worker so UI rendering never stalls on I/O.
+				if (m_options.projection_refresh_ms == 0 || !m_overlay.valid)
+					sync_refresh = true;
+				else if (!was_due)
+					wake_worker = true;
+			}
 		}
-		if (refresh_due)
+		if (sync_refresh)
 			RefreshProjection(false);
+		else if (wake_worker)
+			m_cv.notify_one();
 		ConsoleOverlay overlay;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
@@ -231,6 +287,7 @@ public:
 		out.accessibility = overlay.accessibility;
 		out.continue_game_id = overlay.continue_game_id;
 		out.continue_valid = !overlay.continue_game_id.empty();
+		out.pause_trigger_chosen = overlay.pause_trigger_chosen;
 		out.selected_game_id = overlay.selected_game_id;
 		out.operations = overlay.operations;
 		out.texture_packs = overlay.texture_packs;
@@ -239,7 +296,8 @@ public:
 			out.diagnostics.console_status = overlay.projection_problem;
 		else if (m_options.hooks.web_panel_url)
 		{
-			out.diagnostics.web_panel_url = m_options.hooks.web_panel_url();
+			out.diagnostics.web_panel_url =
+				(m_options.projection_refresh_ms == 0) ? m_options.hooks.web_panel_url() : overlay.web_panel_url;
 			out.diagnostics.web_panel_connected = !out.diagnostics.web_panel_url.empty();
 			out.diagnostics.console_status = out.diagnostics.web_panel_connected ? "companion panel available" : "companion panel unavailable";
 		}
@@ -280,7 +338,9 @@ private:
 		AccessibilityState accessibility;
 		std::string continue_game_id;
 		std::string selected_game_id;
+		bool pause_trigger_chosen = false;
 		std::string projection_problem;
+		std::string web_panel_url;
 		std::vector<OperationStatus> operations;
 		TexturePacks texture_packs;
 		std::vector<GamePatchEntry> game_patches;
@@ -330,9 +390,11 @@ private:
 		while (!m_stop.load())
 		{
 			QueuedCommand work;
+			bool refresh_projection = false;
 			{
 				std::unique_lock<std::mutex> lock(m_mutex);
-				m_cv.wait_for(lock, std::chrono::milliseconds(20), [&] { return m_stop.load() || !m_queue.empty(); });
+				m_cv.wait_for(lock, std::chrono::milliseconds(20),
+					[&] { return m_stop.load() || !m_queue.empty() || m_projection_due.load(std::memory_order_relaxed); });
 				if (m_stop.load())
 					break;
 				if (!m_queue.empty())
@@ -340,10 +402,18 @@ private:
 					work = m_queue.front();
 					m_queue.pop_front();
 				}
+				else if (m_projection_due.load(std::memory_order_relaxed))
+				{
+					refresh_projection = true;
+				}
 			}
 			DrainInnerEvents(0);
 			if (work.id == 0)
+			{
+				if (refresh_projection)
+					RefreshProjection(false);
 				continue;
+			}
 			Emit(work.id, work.command.type, CommandStatus::Running, "running");
 			Execution execution = ExecuteCommand(work.id, work.command);
 			if (execution.async)
@@ -543,6 +613,36 @@ private:
 			default:
 				return Unsupported("this command");
 		}
+	}
+
+	void MigrateLegacyPauseBindingOnDisk()
+	{
+		if (!m_options.hooks.edit_settings_file || m_options.global_settings_path.empty())
+			return;
+		std::string text, read_error;
+		const bool ok = m_options.hooks.read_text_file
+			? m_options.hooks.read_text_file(m_options.global_settings_path, &text, &read_error)
+			: storage::fs::ReadFile(m_options.global_settings_path, &text, &read_error);
+		if (!ok || text.empty())
+			return;
+		const settings::DocumentState raw_doc = settings::ParseSettingsDocument(text);
+		bool migrated = false;
+		const settings::DocumentState doc = CanonicalDocument(raw_doc, &migrated);
+		if (!migrated)
+			return;
+		std::vector<settings::Mutation> mutations;
+		if (settings::FindValue(raw_doc, "Caliza/PauseButton1"))
+			mutations.push_back({settings::Mutation::Kind::Unset, "Caliza/PauseButton1", ""});
+		if (settings::FindValue(raw_doc, "Caliza/PauseButton2"))
+			mutations.push_back({settings::Mutation::Kind::Unset, "Caliza/PauseButton2", ""});
+		if (const std::string* trigger = settings::FindValue(doc, "Caliza/PauseTrigger"))
+			mutations.push_back({settings::Mutation::Kind::Set, "Caliza/PauseTrigger", *trigger});
+		else if (settings::FindValue(raw_doc, "Caliza/PauseTrigger"))
+			mutations.push_back({settings::Mutation::Kind::Unset, "Caliza/PauseTrigger", ""});
+		if (mutations.empty())
+			return;
+		std::string summary, write_error;
+		m_options.hooks.edit_settings_file(m_options.global_settings_path, mutations, &summary, &write_error);
 	}
 
 	bool ReadSettingsDocument(const std::string& path, settings::DocumentState* out, std::string* error)
@@ -763,12 +863,13 @@ private:
 
 	std::string GameSettingsPath(const GameEntry& game) const
 	{
-		std::string stem;
 		if (m_options.game_settings_stem)
-			stem = m_options.game_settings_stem(game);
-		if (stem.empty())
-			stem = StemOf(game.file);
-		return m_options.game_settings_dir + "/" + stem + ".ini";
+		{
+			const std::string custom = m_options.game_settings_stem(game);
+			if (!custom.empty())
+				return m_options.game_settings_dir + "/" + custom + ".ini";
+		}
+		return storage::ResolveGameSettingsPath(m_options.game_settings_dir, game.serial, StemOf(game.file));
 	}
 
 	Execution SelectBios(const Command& command)
@@ -825,8 +926,70 @@ private:
 		return Success("global tuning settings reset; player-owned folders, cards and accessibility were preserved");
 	}
 
+	// One expanded per-patch/per-cheat Toggle row (BuildPatchAndCheatRows): turns the specific named group on or
+	// off, the same Patches/Enable or Cheats/Enable list line the web panel's patch+/patch- edits. Enabling a
+	// cheat also turns on EmuCore/EnableCheats when this file doesn't already set it (PCSX2 applies no cheat
+	// group without it); turning off the last enabled cheat in this file turns it back off, mirroring the
+	// shelf's options sheet (fe_options.cpp OptionsSheet::SetCheat).
+	Execution SetPatchMember(const PatchMemberRef& member, const std::string& value)
+	{
+		const bool cheat = member.compatibility_key == "Cheats/Enable";
+		if (!cheat && member.compatibility_key != "Patches/Enable")
+			return Failure("unknown patch or cheat group list " + member.compatibility_key);
+		Snapshot snapshot;
+		const GameEntry* game = FindGameInSnapshot(member.game_key, &snapshot);
+		if (!game)
+			return Failure("the game settings layer was not found in the catalog");
+		const std::string path = GameSettingsPath(*game);
+		const bool on = settings::Truthy(value);
+		std::vector<settings::Mutation> mutations;
+		settings::Mutation group_mutation;
+		group_mutation.key = member.name;
+		group_mutation.kind = cheat ? (on ? settings::Mutation::Kind::CheatOn : settings::Mutation::Kind::CheatOff) :
+									   (on ? settings::Mutation::Kind::PatchOn : settings::Mutation::Kind::PatchOff);
+		mutations.push_back(group_mutation);
+		if (cheat)
+		{
+			settings::DocumentState doc;
+			std::string read_error;
+			ReadSettingsDocument(path, &doc, &read_error);
+			const std::string* own_master = settings::FindValue(doc, "EmuCore/EnableCheats");
+			if (on)
+			{
+				if (!own_master || !settings::Truthy(*own_master))
+				{
+					settings::Mutation master;
+					master.kind = settings::Mutation::Kind::Set;
+					master.key = "EmuCore/EnableCheats";
+					master.value = "true";
+					mutations.push_back(master);
+				}
+			}
+			else
+			{
+				const bool others = std::any_of(
+					doc.cheats.begin(), doc.cheats.end(), [&](const std::string& name) { return name != member.name; });
+				if (!others && own_master)
+				{
+					settings::Mutation master;
+					master.kind = settings::Mutation::Kind::Unset;
+					master.key = "EmuCore/EnableCheats";
+					mutations.push_back(master);
+				}
+			}
+		}
+		std::string summary, error;
+		if (!EditSettings(path, mutations, &summary, &error))
+			return Failure(error);
+		return Success(std::string(cheat ? "cheat " : "patch ") + (on ? "enabled" : "disabled") +
+			(summary.empty() ? std::string() : ": " + summary));
+	}
+
 	Execution SetSetting(const Command& command)
 	{
+		PatchMemberRef member;
+		if (DecodePatchMemberId(command.id, &member))
+			return SetPatchMember(member, command.value);
 		if (command.value == "activate")
 		{
 			if (const settings::ActionDef* action = settings::FindAction(command.id))
@@ -911,6 +1074,9 @@ private:
 
 	Execution ResetSetting(const Command& command)
 	{
+		PatchMemberRef member;
+		if (DecodePatchMemberId(command.id, &member))
+			return SetPatchMember(member, "false"); // a group's default is unset/off, same as any other row's reset
 		SettingReference ref = ResolveSettingReference(command.id);
 		if (!ref.error.empty())
 			return Failure(ref.error);
@@ -1252,6 +1418,61 @@ private:
 		return Success("texture pack removal requested");
 	}
 
+	// One boot.log line reporting whether a modern-controls group (ConsolePatchGroup::modern_controls, set by
+	// fe::IsModernControlsGroup; see docs/research/modern-controls.md) is actually turned on for the game about
+	// to launch, available but off, or absent, so a user who expects dual-stick controls has a place to look
+	// before assuming the game itself lacks them. Reuses the same per-game document read BuildOverlay uses, so
+	// "enabled" here always matches what the settings page shows.
+	void LogModernControlsForLaunch(const GameEntry& game)
+	{
+		if (!m_options.hooks.boot_log || !m_options.hooks.list_patch_groups)
+			return;
+		const std::string label = !game.serial.empty() ? game.serial : game.title;
+		settings::DocumentState doc;
+		ReadSettingsDocument(GameSettingsPath(game), &doc, nullptr);
+		struct Match
+		{
+			std::string name;
+			std::string file;
+			bool cheat;
+			bool enabled;
+		};
+		std::vector<Match> matches;
+		for (const bool cheats : {false, true})
+		{
+			const std::vector<std::string>& enabled_list = cheats ? doc.cheats : doc.patches;
+			for (const ConsolePatchGroup& group : m_options.hooks.list_patch_groups(game, cheats))
+			{
+				if (!group.modern_controls)
+					continue;
+				const bool enabled = std::find(enabled_list.begin(), enabled_list.end(), group.name) != enabled_list.end();
+				matches.push_back({group.name, group.file, cheats, enabled});
+			}
+		}
+		if (matches.empty())
+		{
+			m_options.hooks.boot_log("modern controls: no matching patch for " + label);
+			return;
+		}
+		bool any_enabled = false;
+		for (const Match& match : matches)
+		{
+			if (!match.enabled)
+				continue;
+			any_enabled = true;
+			m_options.hooks.boot_log("modern controls: applying \"" + match.name + "\" for " + label + " (" +
+				(match.cheat ? "cheats/" : "patches/") + match.file + ")");
+		}
+		if (!any_enabled)
+		{
+			std::string names;
+			for (const Match& match : matches)
+				names += (names.empty() ? "" : ", ") + match.name;
+			m_options.hooks.boot_log("modern controls: " + std::to_string(matches.size()) + " available for " + label +
+				" (" + names + ") but off; enable under Patches/Cheats > Modern controls");
+		}
+	}
+
 	Execution LaunchGame(const Command& command)
 	{
 		Snapshot snapshot;
@@ -1262,6 +1483,7 @@ private:
 			return Failure(game->problem.empty() ? "the image is damaged or unlaunchable" : game->problem);
 		if (!snapshot.bios.present && !BuildOverlay().bios.present)
 			return Failure("a BIOS is required before launch");
+		LogModernControlsForLaunch(*game);
 		ConsoleLaunchRequest request;
 		request.kind = ConsoleLaunchRequest::Kind::Game;
 		request.game_id = game->id;
@@ -1397,6 +1619,7 @@ private:
 		settings::DocumentState global_doc;
 		std::string error;
 		ReadSettingsDocument(m_options.global_settings_path, &global_doc, &error);
+		out.pause_trigger_chosen = settings::HasExplicitPauseTrigger(global_doc);
 
 		// The shared schema projection is the native/web boundary for visible rows. The console surface merges the
 		// global layer with game-scoped rows so the registry is complete in one snapshot; writing a game-only row still
@@ -1479,6 +1702,7 @@ private:
 				}
 				out.settings = std::move(scoped_settings);
 				out.selected_game_id = selected_game_key;
+				BuildPatchAndCheatRows(*selected_game, game_doc, selected_game_key, &out.settings);
 				if (m_options.hooks.texture_packs)
 				{
 					out.texture_packs = m_options.hooks.texture_packs(*selected_game);
@@ -1566,6 +1790,8 @@ private:
 				break;
 			}
 		}
+		if (m_options.hooks.web_panel_url)
+			out.web_panel_url = m_options.hooks.web_panel_url();
 		out.projection_problem = m_folder_projection_error;
 		out.vm.state = VmState::Idle;
 		out.vm.message.clear();
@@ -1613,6 +1839,97 @@ private:
 			out->accessibility.reduce_motion = TruthyText(settings::EffectiveValue(*motion, global_doc, empty));
 		if (focus)
 			out->accessibility.large_focus = TruthyText(settings::EffectiveValue(*focus, global_doc, empty));
+	}
+
+	// Expands the schema's single "Patches/Enable"/"Cheats/Enable" composite row (empty: the schema carries no
+	// per-game state) into one Toggle row per group the game's downloaded file(s) actually contain, the same
+	// state the companion web panel reads and writes (fe_settings.cpp PatchGroups / Patches::Enable list lines).
+	// A group still listed as enabled whose file is gone stays visible too, so it can be turned off.
+	//
+	// A found group the list_patch_groups hook marks modern_controls (fe::IsModernControlsGroup; see
+	// docs/research/modern-controls.md) goes into its own "Modern controls" category instead of "Patches"/
+	// "Cheats", reusing the same Patches/Enable or Cheats/Enable toggle id so SetPatchMember needs no changes.
+	// That category is appended only when at least one such group exists for this game, so it is simply absent
+	// everywhere else rather than showing an always-present empty placeholder. An orphaned enabled group (file
+	// gone) is left in its original category: by definition no matching patch exists for it any more.
+	void BuildPatchAndCheatRows(const GameEntry& game, const settings::DocumentState& game_doc, const std::string& game_key,
+		std::vector<SettingCategory>* settings)
+	{
+		struct Kind
+		{
+			const char* category_id;
+			const char* compatibility_key;
+			bool cheats;
+			const std::vector<std::string>* enabled;
+			const char* empty_hint;
+			const char* orphan_hint;
+		};
+		const Kind kinds[] = {
+			{"patches", "Patches/Enable", false, &game_doc.patches, "No patch file is installed for this game.",
+				"No patch file has this group."},
+			{"cheats", "Cheats/Enable", true, &game_doc.cheats, "No cheat file is installed for this game.",
+				"No cheat file has this group."},
+		};
+		std::vector<SettingItem> modern_items;
+		for (const Kind& kind : kinds)
+		{
+			auto category_it = std::find_if(settings->begin(), settings->end(),
+				[&](const SettingCategory& category) { return category.id == kind.category_id; });
+			if (category_it == settings->end())
+				continue; // the schema always defines these two categories; defensive only
+			category_it->items.erase(std::remove_if(category_it->items.begin(), category_it->items.end(),
+										  [&](const SettingItem& item) { return item.id == kind.compatibility_key; }),
+				category_it->items.end());
+			std::vector<ConsolePatchGroup> groups;
+			if (m_options.hooks.list_patch_groups)
+				groups = m_options.hooks.list_patch_groups(game, kind.cheats);
+			std::vector<std::string> seen;
+			for (const ConsolePatchGroup& group : groups)
+			{
+				const bool on = std::find(kind.enabled->begin(), kind.enabled->end(), group.name) != kind.enabled->end();
+				SettingItem item;
+				item.id = EncodePatchMemberId(kind.compatibility_key, game_key, group.name);
+				item.label = group.name;
+				item.description = !group.description.empty() ? group.description : group.file;
+				item.kind = SettingKind::Toggle;
+				item.value = on ? "true" : "false";
+				item.modified = on;
+				item.game_scoped = false; // the id already carries the game scope
+				seen.push_back(group.name);
+				(group.modern_controls ? modern_items : category_it->items).push_back(std::move(item));
+			}
+			for (const std::string& name : *kind.enabled)
+			{
+				if (std::find(seen.begin(), seen.end(), name) != seen.end())
+					continue;
+				SettingItem item;
+				item.id = EncodePatchMemberId(kind.compatibility_key, game_key, name);
+				item.label = name;
+				item.description = kind.orphan_hint;
+				item.kind = SettingKind::Toggle;
+				item.value = "true";
+				item.modified = true;
+				item.game_scoped = false;
+				category_it->items.push_back(std::move(item));
+			}
+			if (category_it->items.empty())
+			{
+				SettingItem placeholder;
+				placeholder.id = kind.compatibility_key;
+				placeholder.label = kind.cheats ? "Cheats" : "Patches";
+				placeholder.description = kind.empty_hint;
+				placeholder.kind = SettingKind::Text;
+				category_it->items.push_back(std::move(placeholder));
+			}
+		}
+		if (!modern_items.empty())
+		{
+			SettingCategory modern_category;
+			modern_category.id = "modern-controls";
+			modern_category.label = "Modern controls";
+			modern_category.items = std::move(modern_items);
+			settings->push_back(std::move(modern_category));
+		}
 	}
 
 	void BuildMemoryCards(const settings::DocumentState& global_doc, ConsoleOverlay* out)

@@ -52,6 +52,15 @@ const BUTTON_TARGETS = [["Cross","Cross"],["Circle","Circle"],["Square","Square"
 const DEADZONES = [["0","Off"],["5","5%"],["10","10%"],["15","15%"],["20","20%"],["25","25%"],["30","30%"]];
 const STRENGTHS = [["1","Full"],["0.75","75%"],["0.5","50%"],["0.4","40%"],["0.3","30%"],["0.25","25%"],["0.2","20%"],["0.15","15%"],["0.1","10%"]];
 const INVERT = [["0","Off"],["1","Up-down"],["2","Left-right"],["3","Both"]];
+const PAUSE_TRIGGER_PRESETS = [
+  ["l3_r3", "L3 + R3", "Press and release both sticks alone. Keeps L3+R3+D-pad shortcuts and Select/Start free; disables L3+R3 filter cycle."],
+  ["touchpad", "Touchpad click", "Single press. Touchpad acts as PS2 Select; choosing it means Select must be mapped to another button for games that use it."],
+  ["l3_r3_l1", "L3 + R3 + L1", "Hold both sticks and press L1. Keeps Touchpad (Select) and Options (Start) free; requires three buttons."],
+  ["touchpad_hold", "Hold Touchpad (0.5 s)", "Hold Touchpad 0.5 s to pause; short tap still sends PS2 Select on release (slight delay on Select)."],
+  ["l1_r1_touchpad", "L1 + R1 + Touchpad", "Hold L1 + R1 and click Touchpad. Keeps single Touchpad click as Select; replaces the old instant exit shortcut."],
+  ["options_hold", "Hold Options (0.5 s)", "Hold Options 0.5 s to pause. Options is PS2 Start; short tap sends Start on release (avoid if a game needs Start held)."],
+];
+const PAUSE_TRIGGER_OPTIONS = PAUSE_TRIGGER_PRESETS.map(([v, l]) => [v, l]);
 const COMBO_BUTTONS = [["L3R3","L3 + R3"],["Cross","Cross"],["Circle","Circle"],["Square","Square"],["Triangle","Triangle"],["L1","L1"],["R1","R1"],["L2","L2"],["R2","R2"],["L3","L3"],["R3","R3"],["Options","Options"],["Touchpad","Touchpad click"],["TouchLeft","Touchpad left"],["TouchRight","Touchpad right"],["Up","D-pad up"],["Down","D-pad down"],["Left","D-pad left"],["Right","D-pad right"],["None","Nothing"]];
 const item = (key, label, type, def, extra = {}) => ({ key, label, type, def, ...extra });
 const buttonItem = (name, label, def) => item(calizaKey("Button" + name), label, "pick", def, { options: BUTTON_TARGETS });
@@ -99,7 +108,8 @@ const GROUPS = [
   { title: "Performance", tab: "settings", items: [
     item("EmuCore/Speedhacks/EECycleRate", "EE cycle rate", "seg", "0", { short: "EE %", cols: 4, options: [["-3","50%"],["-2","60%"],["-1","75%"],["0","100%"],["1","130%"],["2","180%"],["3","300%"]], hint: "Values above 100% can reduce original-console slowdown, but some games become unstable." }),
     item("EmuCore/Speedhacks/EECycleSkip", "EE cycle skip", "seg", "0", { short: "Cycle skip %", options: [["0","Off"],["1","Mild"],["2","Moderate"],["3","Maximum"]] }),
-    item("EmuCore/Speedhacks/vuThread", "MTVU threading", "toggle", "false", { restart: true, short: "MTVU %", hint: "Runs the VU1 processor on its own thread. Applies when the game starts." }),
+    item("EmuCore/Speedhacks/vuThread", "MTVU threading", "toggle", "true", { restart: true, short: "MTVU %", hint: "Runs the VU1 processor on its own thread. Applies when the game starts." }),
+    item(calizaKey("VUClampMode"), "VU clamp mode", "seg", "-1", { short: "VU clamp %", cols: 5, options: [["-1","Auto"],["0","None"],["1","Normal"],["2","Extra"],["3","Full"]], hint: "Overrides vector unit clamping. Auto follows the game database; Normal or None can speed up VU-heavy games where the database forces Full clamping." }),
     item("HWDownloadMode", "GPU readbacks", "seg", "0", { short: "Readbacks %", cols: 2, options: [["0","Accurate"],["1","Whole area"],["3","Don't wait"],["4","Skip"]], hint: "Controls slow texture readbacks used by some games. Less accurate modes can break effects that depend on them." }),
     item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "Automatically lowers blending, resolution or EE clock during play if speed drops." }),
     item("EmuCore/Speedhacks/OrbisMTVUSpin", "MTVU spin wait", "toggle", "true", { short: "VU spin %", hint: "The VU thread waits briefly for work before sleeping. Only matters with MTVU threading." }),
@@ -113,7 +123,7 @@ const GROUPS = [
     item("EmuCore/EnableFastBoot", "Fast boot", "toggle", "true", { restart: true, short: "Fast boot %", hint: "Off shows the original console startup sequence; on goes directly to the game." }),
   ]},
   { title: "On screen", tab: "settings", items: [
-    item(calizaKey("Overlay"), "Performance overlay", "seg", "2", { short: "Overlay %", cols: 3, options: [["0","Off"],["1","FPS"],["2","FPS + load"]], hint: "Shows frame rate and, optionally, processor load while playing." }),
+    item(calizaKey("Overlay"), "Performance overlay", "seg", "1", { short: "Overlay %", cols: 3, options: [["0","Off"],["1","FPS"],["2","FPS + load"]], hint: "Shows the frame rate as a number, or with processor load and picture size in a box while playing." }),
     item(calizaKey("FpsGraph"), "Frame-rate graph", "toggle", "false", { short: "FPS graph %" }),
     item(calizaKey("Bezel"), "Overlay image", "toggle", "false", { short: "Overlay %", hint: "Draws a PNG frame around the game when one exists for its serial or as a default overlay." }),
     item(calizaKey("RAChallengeIcons"), "Achievement challenge icons", "toggle", "true", { short: "Challenge icons %", hint: "Shows active achievement challenge badges while they are in progress." }),
@@ -143,7 +153,8 @@ const GROUPS = [
     item(calizaKey("UiReduceMotion"), "Reduce motion", "toggle", "false", { short: "Motion %" }),
     item(calizaKey("UiLargeFocus"), "Large focus indicator", "toggle", "true", { short: "Focus %" }),
   ]},
-  { title: "State and disc shortcuts", tab: "controls", hint: "Combos use two physical buttons held together. These shortcuts do not depend on the in-game remapping below.", items: [
+  { title: "Pause, state and disc shortcuts", tab: "controls", hint: "All pause presets avoid Share/Create and PS reserved by PS4/GoldHEN. Shortcuts always read the controller's real buttons.", items: [
+    item(calizaKey("PauseTrigger"), "Pause menu trigger", "pick", "l3_r3", { options: PAUSE_TRIGGER_OPTIONS, hint: "Default: L3 + R3 (triggers on release only if no other button was pressed). Touchpad acts as PS2 Select; choosing Touchpad click means Select must be mapped to another button for games that use it." }),
     comboItem("SaveButton1", "Save: first button", "L3R3", "Save state"), comboItem("SaveButton2", "Save: second button", "Up"),
     comboItem("LoadButton1", "Load: first button", "L3R3", "Load state"), comboItem("LoadButton2", "Load: second button", "Down"),
     item(calizaKey("StateHold"), "Hold time", "seg", "0", { cols: 6, options: [["0","Instant"],["0.5","0.5 s"],["1","1 s"],["1.5","1.5 s"],["2","2 s"],["3","3 s"]], hint: "A longer hold prevents accidental saves and loads." }),
@@ -171,7 +182,6 @@ const GROUPS = [
     item(calizaKey("DeadzoneRight"), "Right stick dead zone", "pick", "0", { options: DEADZONES, hint: "Increase this if the camera moves by itself." }),
   ]},
   { title: "Controller", tab: "controls", items: [
-    item(calizaKey("PauseCombo"), "In-game menu shortcut", "pick", "L3R3", { only: "global", short: "Menu %", options: [["L3R3","L3 + R3"],["TouchHold","Touchpad (hold)"],["L1R1Options","L1 + R1 + Options"],["L1R1Touch","L1 + R1 + Touchpad"]], hint: "Controller shortcut that opens the in-game pause menu while playing." }),
     item(calizaKey("Rumble"), "Rumble", "toggle", "true", { short: "Rumble %" }),
     item(calizaKey("RumbleStrength"), "Rumble strength", "pick", "1", { options: [["0.25","25%"],["0.5","50%"],["0.75","75%"],["1","100%"],["1.25","125%"],["1.5","150%"],["2","200%"]] }),
     item(calizaKey("Multitap"), "Multitap", "seg", "0", { restart: true, cols: 3, options: [["0","Off"],["1","Port 1"],["2","Port 2"]], hint: "Enables additional local players in games that support a multitap. Applies when the game starts." }),
@@ -462,7 +472,17 @@ function renderSettingRow(data, group, it, index, scope) {
   if (it.pair && index > 0 && group.items[index - 1].pair) return "";
   const eff = effectiveSetting(data, it);
   const tag = it.restart ? '<span class="tag">next launch</span>' : "";
-  const hint = it.hint ? '<div class="setting-hint">' + esc(it.hint) + '</div>' : "";
+  let extraHint = "";
+  if (it.key === calizaKey("PauseTrigger")) {
+    const preset = PAUSE_TRIGGER_PRESETS.find((p) => sameChoice(p[0], eff.value));
+    if (preset) extraHint += '<div class="setting-hint">' + esc(preset[2]) + '</div>';
+    if (sameChoice(eff.value, "touchpad")) {
+      extraHint += '<div class="setting-hint" role="alert"><strong>Warning:</strong> Touchpad acts as PS2 Select; choosing it means Select must be mapped to another button for games that use it. <button class="button ghost" type="button" data-action="choice-setting" data-key="' + esc(calizaKey("ButtonR3")) + '" data-value="Select" data-focus-id="pause-remap-r3-select">Map R3 to Select</button></div>';
+    } else if (sameChoice(eff.value, "options_hold")) {
+      extraHint += '<div class="setting-hint" role="alert"><strong>Note:</strong> Options is PS2 Start; short tap sends Start on release. Avoid if a game requires holding Start.</div>';
+    }
+  }
+  const hint = (it.hint ? '<div class="setting-hint">' + esc(it.hint) + '</div>' : "") + extraHint;
   let control = "";
   if (it.type === "toggle") {
     control = '<button class="toggle-switch" type="button" aria-pressed="' + (truthy(eff.value) ? "true" : "false") + '" aria-label="' + esc(it.label) + '" data-action="toggle-setting" data-key="' + esc(it.key) + '" data-value="' + (truthy(eff.value) ? "false" : "true") + '" data-focus-id="setting-' + esc(scope + '-' + it.key) + '"></button>';
@@ -518,6 +538,16 @@ function renderPatchList(data) {
     html += '<section class="setting-section"><header><h2>Cheats</h2><p>Enabling a cheat also enables cheat processing for this game.</p></header>';
     for (const cheat of data.cheats) {
       html += '<div class="setting-row"><div class="setting-copy"><div class="setting-label">' + esc(cheat.name) + '</div>' + (cheat.description ? '<div class="setting-hint">' + esc(cheat.description) + '</div>' : "") + (cheat.file ? '<div class="setting-source">' + esc(cheat.file) + '</div>' : "") + '</div><div class="setting-control"><button class="toggle-switch" type="button" aria-pressed="' + (cheat.enabled ? "true" : "false") + '" aria-label="' + esc(cheat.name) + '" data-action="toggle-cheat" data-name="' + esc(cheat.name) + '" data-value="' + (cheat.enabled ? "false" : "true") + '" data-focus-id="cheat-' + esc(cheat.name) + '"></button></div></div>';
+    }
+    html += '</section>';
+  }
+  // Only present for a game with a patch or cheat group named like a dual-stick remap (fe::IsModernControlsGroup);
+  // a game with none gets no section at all, off by default like every other patch/cheat.
+  if (Array.isArray(data.modern_controls) && data.modern_controls.length) {
+    html += '<section class="setting-section"><header><h2>Modern controls</h2><p>Remaps this game\u2019s old-style controls to modern dual-stick controls.</p></header>';
+    for (const mc of data.modern_controls) {
+      const action = mc.kind === "cheat" ? "toggle-cheat" : "toggle-patch";
+      html += '<div class="setting-row"><div class="setting-copy"><div class="setting-label">' + esc(mc.name) + '</div>' + (mc.description ? '<div class="setting-hint">' + esc(mc.description) + '</div>' : "") + (mc.file ? '<div class="setting-source">' + esc(mc.file) + '</div>' : "") + '</div><div class="setting-control"><button class="toggle-switch" type="button" aria-pressed="' + (mc.enabled ? "true" : "false") + '" aria-label="' + esc(mc.name) + '" data-action="' + action + '" data-name="' + esc(mc.name) + '" data-value="' + (mc.enabled ? "false" : "true") + '" data-focus-id="modern-' + esc(mc.name) + '"></button></div></div>';
     }
     html += '</section>';
   }
@@ -831,15 +861,19 @@ function setSetting(scope, key, value, options = {}) {
   queueSave(scope);
 }
 function setPatch(data, scope, kind, name, on) {
-  const list = kind === "patch" ? data.patches : data.cheats;
-  for (const entry of list || [])
+  // A modern-controls entry still lives under its own "patch"/"cheat" kind (data.modern_controls[].kind), just
+  // listed separately from data.patches/data.cheats; look there too so its toggle finds the same entry.
+  const modern = (data.modern_controls || []).filter((x) => x.kind === kind);
+  const list = (kind === "patch" ? data.patches : data.cheats) || [];
+  for (const entry of list.concat(modern))
     if (entry.name === name) entry.enabled = on;
   pendingFor(scope).set(kind + ":" + name, on);
   if (kind === "cheat") {
+    const anyCheatOn = (data.cheats || []).concat((data.modern_controls || []).filter((x) => x.kind === "cheat")).some((x) => x.enabled);
     if (on) {
       data.values["EmuCore/EnableCheats"] = "true";
       pendingFor(scope).set("EmuCore/EnableCheats", "true");
-    } else if (!(data.cheats || []).some((x) => x.enabled)) {
+    } else if (!anyCheatOn) {
       delete data.values["EmuCore/EnableCheats"];
       pendingFor(scope).set("EmuCore/EnableCheats", null);
     }

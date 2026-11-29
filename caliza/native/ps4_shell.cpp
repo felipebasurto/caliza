@@ -13,11 +13,13 @@
 #include "../../ps5/frontend/fe_bios.h"
 #include "../../ps5/frontend/fe_covers.h"
 #include "../../ps5/frontend/fe_games.h"
+#include "../../ps5/frontend/fe_modern_controls.h"
 #include "../../ps5/frontend/fe_settings.h"
 #include "../../ps5/frontend/fe_texpacks.h"
 #include "../../ps5/frontend/fe_patchdl.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
@@ -430,14 +432,15 @@ public:
 		info.stem = dot == std::string::npos ? info.file : info.file.substr(0, dot);
 		info.bytes = entry.bytes;
 		fe::MakeTitle(info.stem, info.title, info.region, info.extra);
-		info.serial = fe::ReadSerial(entry.path);
+		std::string read_reason;
+		info.serial = fe::ReadSerial(entry.path, &read_reason);
 		fe::ApplyGameDbTitle(info);
-		if (info.serial.empty())
+		if (info.serial.empty() && !read_reason.empty())
 		{
-			const std::string description = fe::DescribeImage(entry.path);
-			const std::string cant_open = "libchdr can't open it: ";
-			if (description.rfind(cant_open, 0) == 0 && description.find("parent") == std::string::npos)
-				info.damaged = description.substr(cant_open.size());
+			bool launchable = true;
+			const std::string formatted = fe::FormatImageProblem(read_reason, &launchable);
+			if (!formatted.empty())
+				info.damaged = formatted;
 		}
 		fe::ReadBadges(info, m_paths.settings_dir, m_paths.gs_ini, m_paths.patches_dir);
 		entry.title = info.title.empty() ? entry.title : info.title;
@@ -445,6 +448,10 @@ public:
 		entry.serial = info.serial;
 		entry.badges = info.badges;
 		entry.hidden = info.hidden;
+		// The cover the user supplied, found beside the image or on the drive, or downloaded into the cache
+		// (fe_covers.h's own lookup order); empty when none exists yet. Estratos falls back to a procedural
+		// poster (EstratosScene::CoverFor) until one does. ResolveCoverPath honors the configured
+		// Caliza/CoversDir override before falling back to the default covers dir.
 		entry.cover_path = ResolveCoverPath(m_paths, info);
 		RefreshMetadataCaches();
 		{
@@ -598,6 +605,21 @@ std::vector<caliza::settings::Choice> DynamicChoices(const OrbisFrontendPaths& p
 		for (const fe::settings::CardFile& card : fe::settings::ListCards(paths.memcards_dir))
 			out.push_back({card.name, card.name});
 	return out;
+}
+
+std::vector<caliza::ConsolePatchGroup> ListPatchGroups(const OrbisFrontendPaths& paths, const caliza::GameEntry& game, bool cheats)
+{
+	std::vector<caliza::ConsolePatchGroup> out;
+	const std::string& dir = cheats ? paths.cheats_dir : paths.patches_dir;
+	for (const fe::settings::PatchGroup& group : fe::settings::PatchGroups(dir, game.serial))
+		out.push_back({group.name, group.file, group.description, fe::IsModernControlsGroup(group.name)});
+	return out;
+}
+
+void BootLog(const std::string& line)
+{
+	std::printf("[boot] %s\n", line.c_str());
+	std::fflush(stdout);
 }
 
 bool EditSettings(const std::string& path, const std::vector<caliza::settings::Mutation>& mutations, std::string* summary, std::string* error)
@@ -994,6 +1016,18 @@ private:
 	bool m_running = false;
 	caliza::OperationStatus m_status;
 };
+bool EstratosPerfEnabled(const OrbisFrontendPaths& paths)
+{
+	if (const char* env = std::getenv("CALIZA_ESTRATOS_PERF"))
+	{
+		if (env[0] != '\0' && std::strcmp(env, "0") != 0)
+			return true;
+	}
+	struct stat st = {};
+	const std::string flag_a = paths.top_dir + "/flags/estratos_perf";
+	const std::string flag_b = paths.top_dir + "/estratos_perf";
+	return stat(flag_a.c_str(), &st) == 0 || stat(flag_b.c_str(), &st) == 0;
+}
 } // namespace
 
 namespace caliza::ps4shell
@@ -1038,6 +1072,15 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	// readable, non-empty root are useful evidence here. /mnt/usb0 itself is still probed, and the direct
 	// sandbox mount performed during boot makes it non-empty when the Toshiba is visible to this process.
 	options.storage.discovery.include_absent_slots = false;
+	for (const std::string& dir : paths.usb_dirs)
+	{
+		if (dir == "/net" || dir.compare(0, 5, "/net/") == 0)
+		{
+			auto& nets = options.storage.discovery.network_roots;
+			if (std::find(nets.begin(), nets.end(), dir) == nets.end())
+				nets.push_back(dir);
+		}
+	}
 	options.storage.image_inspector = std::make_shared<FrontendImageInspector>(paths);
 	options.global_settings_path = paths.gs_ini;
 	options.game_settings_dir = paths.settings_dir;
@@ -1077,6 +1120,8 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		return status;
 	};
 	options.hooks.dynamic_choices = [&paths](const caliza::settings::SettingDef& definition) { return DynamicChoices(paths, definition); };
+	options.hooks.list_patch_groups = [&paths](const caliza::GameEntry& game, bool cheats) { return ListPatchGroups(paths, game, cheats); };
+	options.hooks.boot_log = [](const std::string& line) { BootLog(line); };
 	options.hooks.web_panel_url = [] {
 		std::string url, shown;
 		return orbis_web_browser_url(url, shown) ? shown : std::string();
@@ -1100,7 +1145,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			return false;
 		}
 		const std::string stem = StemOfPath(game.file);
-		const std::string settings_path = paths.settings_dir + "/" + stem + ".ini";
+		const std::string settings_path = fe::GameSettingsPath(paths.settings_dir, game.serial, stem);
 		const std::string header = "# " + game.title + (game.serial.empty() ? std::string() : " (" + game.serial + ")");
 		TrackSerial(service_tracking, game.serial);
 		return texture_service.begin(game.serial, pack_index, settings_path, header, game.title, pack_id);
@@ -1112,7 +1157,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			*error = "The texture pack service is unavailable";
 			return false;
 		}
-		const std::string settings_path = paths.settings_dir + "/" + StemOfPath(game.file) + ".ini";
+		const std::string settings_path = fe::GameSettingsPath(paths.settings_dir, game.serial, StemOfPath(game.file));
 		const std::string header = "# " + game.title + " (" + game.serial + ")";
 		TrackSerial(service_tracking, game.serial);
 		return texture_service.import(game.serial, archive, settings_path, header, game.title);
@@ -1229,6 +1274,21 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	result.ui_ran = true;
 
 	double last = NowSeconds();
+	double last_snapshot_at = last;
+	caliza::Snapshot snapshot = backend.GetSnapshot();
+	caliza::DrawList draw;
+	draw.Reserve(16384);
+	const bool perf_log = EstratosPerfEnabled(paths);
+	double perf_window_start = last;
+	double perf_sum_frame_ms = 0.0;
+	double perf_max_frame_ms = 0.0;
+	double perf_sum_tick_ms = 0.0;
+	double perf_sum_scene_ms = 0.0;
+	double perf_sum_acquire_ms = 0.0;
+	double perf_sum_render_ms = 0.0;
+	double perf_sum_present_ms = 0.0;
+	unsigned perf_frames = 0;
+	unsigned perf_snapshots = 0;
 	unsigned slot = 0;
 	bool first_frame = true;
 	caliza::ScanState previous_scan_state = caliza::ScanState::Idle;
@@ -1237,9 +1297,9 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	caliza::ConsoleLaunchRequest launch;
 	while (!backend.ConsumeLaunchRequest(&launch))
 	{
-		const double now = NowSeconds();
-		const double dt = now - last;
-		last = now;
+		const double frame_start = NowSeconds();
+		const double dt = frame_start - last;
+		last = frame_start;
 		PadData pad_data = {};
 		pad_data.lx = pad_data.ly = 128;
 		caliza::Input input;
@@ -1277,7 +1337,17 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			rescan.type = caliza::CommandType::RescanAll;
 			backend.Post(rescan);
 		}
-		const caliza::Snapshot snapshot = backend.GetSnapshot();
+		const std::vector<caliza::CommandEvent> events = backend.PollEvents();
+		const bool scan_active =
+			snapshot.scan.state == caliza::ScanState::Scanning ||
+			snapshot.scan.state == caliza::ScanState::Cancelling;
+		const double refresh_period = scan_active ? 0.10 : 0.25;
+		if (!events.empty() || (frame_start - last_snapshot_at) >= refresh_period)
+		{
+			snapshot = backend.GetSnapshot();
+			last_snapshot_at = frame_start;
+			perf_snapshots++;
+		}
 		const bool scan_just_completed = snapshot.scan.state == caliza::ScanState::Complete &&
 			previous_scan_state != caliza::ScanState::Complete;
 		if (scan_just_completed)
@@ -1299,8 +1369,10 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			}
 		}
 		previous_scan_state = snapshot.scan.state;
-		model.Tick(snapshot, backend.PollEvents(), input, dt);
-		const caliza::DrawList draw = scene.Build(model.BuildView(), display.extent.width, display.extent.height, now);
+		model.Tick(snapshot, events, input, dt);
+		const double t_after_tick = perf_log ? NowSeconds() : 0.0;
+		scene.BuildInto(draw, model.BuildView(), display.extent.width, display.extent.height, frame_start);
+		const double t_after_scene = perf_log ? NowSeconds() : 0.0;
 		uint32_t image_index = 0;
 		const VkResult acquired_result = display.vk.vkAcquireNextImageKHR(display.device, display.swapchain, UINT64_MAX,
 			display.acquired[slot], VK_NULL_HANDLE, &image_index);
@@ -1309,11 +1381,13 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			result.error = "vkAcquireNextImageKHR failed";
 			break;
 		}
+		const double t_after_acquire = perf_log ? NowSeconds() : 0.0;
 		if (!renderer.Render(draw, image_index, display.acquired[slot], display.rendered[slot]))
 		{
 			result.error = renderer.error();
 			break;
 		}
+		const double t_after_render = perf_log ? NowSeconds() : 0.0;
 		VkPresentInfoKHR present = {};
 		present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 		present.waitSemaphoreCount = 1;
@@ -1326,6 +1400,42 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		{
 			result.error = "vkQueuePresentKHR failed";
 			break;
+		}
+		if (perf_log)
+		{
+			const double t_end = NowSeconds();
+			const double frame_ms = (t_end - frame_start) * 1000.0;
+			perf_sum_frame_ms += frame_ms;
+			if (frame_ms > perf_max_frame_ms)
+				perf_max_frame_ms = frame_ms;
+			perf_sum_tick_ms += (t_after_tick - frame_start) * 1000.0;
+			perf_sum_scene_ms += (t_after_scene - t_after_tick) * 1000.0;
+			perf_sum_acquire_ms += (t_after_acquire - t_after_scene) * 1000.0;
+			perf_sum_render_ms += (t_after_render - t_after_acquire) * 1000.0;
+			perf_sum_present_ms += (t_end - t_after_render) * 1000.0;
+			perf_frames++;
+			const double window_s = t_end - perf_window_start;
+			if (window_s >= 1.0 && perf_frames > 0)
+			{
+				const double inv = 1.0 / static_cast<double>(perf_frames);
+				std::printf(
+					"[estratos] fps=%.1f frame=%.2fms (max=%.2fms) | tick=%.2fms scene=%.2fms acquire=%.2fms render=%.2fms present=%.2fms | verts=%zu batches=%zu snaps=%u\n",
+					static_cast<double>(perf_frames) / window_s, perf_sum_frame_ms * inv, perf_max_frame_ms,
+					perf_sum_tick_ms * inv, perf_sum_scene_ms * inv, perf_sum_acquire_ms * inv,
+					perf_sum_render_ms * inv, perf_sum_present_ms * inv, draw.VertexCount(),
+					draw.Batches().size(), perf_snapshots);
+				std::fflush(stdout);
+				perf_window_start = t_end;
+				perf_sum_frame_ms = 0.0;
+				perf_max_frame_ms = 0.0;
+				perf_sum_tick_ms = 0.0;
+				perf_sum_scene_ms = 0.0;
+				perf_sum_acquire_ms = 0.0;
+				perf_sum_render_ms = 0.0;
+				perf_sum_present_ms = 0.0;
+				perf_frames = 0;
+				perf_snapshots = 0;
+			}
 		}
 		if (first_frame)
 		{

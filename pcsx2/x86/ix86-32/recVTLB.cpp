@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "OrbisEEDiag.h"
 #include "vtlb.h"
 #include "x86/iCore.h"
 #include "x86/iR5900.h"
@@ -370,6 +371,7 @@ int vtlb_DynGenReadNonQuad(u32 bits, bool sign, bool xmm, int addr_reg, vtlb_Rea
 	int x86_dest_reg;
 	if (!CHECK_FASTMEM || vtlb_IsFaultingPC(pc))
 	{
+		vtlb_RecordFastmemEmit(false);
 		iFlushCall(FLUSH_FULLVTLB);
 
 		DynGen_PrepRegs(addr_reg, -1, bits, xmm);
@@ -392,6 +394,7 @@ int vtlb_DynGenReadNonQuad(u32 bits, bool sign, bool xmm, int addr_reg, vtlb_Rea
 		return x86_dest_reg;
 	}
 
+	vtlb_RecordFastmemEmit(true);
 	const u8* codeStart;
 	const xAddressReg x86addr(addr_reg);
 	if (!xmm)
@@ -438,6 +441,116 @@ int vtlb_DynGenReadNonQuad(u32 bits, bool sign, bool xmm, int addr_reg, vtlb_Rea
 	return x86_dest_reg;
 }
 
+// Adapted from Swordpdf/PS5SX2 (GPL-3.0+, commit cd3da52, emu-core-8): constant-address loads and stores
+// of host memory (above 4 GiB on Orbis, requiring movabs) without dead push/pop of unallocated scratch
+// registers rax/rcx (_isAllocatableX86reg never hands out rax/rcx/rdx, and callers treat them as volatile
+// across handler calls). Restored to push/pop via /data/caliza/flags/rec_vtlb_pushpop.
+static bool OrbisConstBaseOK(int reg)
+{
+	return (reg & 7) != 4 && (reg & 7) != 5;
+}
+
+static void OrbisConstLoadGPR(u32 bits, bool sign, int dest, uptr host)
+{
+	const bool pushpop = g_orbis_vtlb_nopushpop.load(std::memory_order_relaxed) == 0;
+	const bool sib_safe = OrbisConstBaseOK(dest);
+	const xAddressReg addr = (!pushpop && sib_safe) ? xAddressReg(dest) : ((dest == rax.GetId()) ? rcx : rax);
+	if (pushpop)
+		xPUSH(addr);
+	else
+		g_orbis_vtlb_nopushpop_emits.fetch_add(1, std::memory_order_relaxed);
+	xMOV64(addr, (sptr)host);
+	switch (bits)
+	{
+		case 8:
+			sign ? xMOVSX(xRegister64(dest), ptr8[addr]) : xMOVZX(xRegister32(dest), ptr8[addr]);
+			break;
+
+		case 16:
+			sign ? xMOVSX(xRegister64(dest), ptr16[addr]) : xMOVZX(xRegister32(dest), ptr16[addr]);
+			break;
+
+		case 32:
+			sign ? xMOVSX(xRegister64(dest), ptr32[addr]) : xMOV(xRegister32(dest), ptr32[addr]);
+			break;
+
+		case 64:
+			xMOV(xRegister64(dest), ptr64[addr]);
+			break;
+	}
+	if (pushpop)
+		xPOP(addr);
+}
+
+static void OrbisConstLoadXMM(u32 bits, int dest, uptr host, bool movd)
+{
+	const bool pushpop = g_orbis_vtlb_nopushpop.load(std::memory_order_relaxed) == 0;
+	if (pushpop)
+		xPUSH(rax);
+	else
+		g_orbis_vtlb_nopushpop_emits.fetch_add(1, std::memory_order_relaxed);
+	xMOV64(rax, (sptr)host);
+	if (bits == 128)
+		xMOVAPS(xRegisterSSE(dest), ptr128[rax]);
+	else if (movd)
+		xMOVDZX(xRegisterSSE(dest), ptr32[rax]);
+	else
+		xMOVSSZX(xRegisterSSE(dest), ptr32[rax]);
+	if (pushpop)
+		xPOP(rax);
+}
+
+static void OrbisConstStore(u32 bits, bool xmm, int value_reg, uptr host)
+{
+	const bool pushpop = g_orbis_vtlb_nopushpop.load(std::memory_order_relaxed) == 0;
+	const xAddressReg scratch = (!xmm && value_reg == rax.GetId()) ? rcx : rax;
+	if (pushpop)
+		xPUSH(scratch);
+	else
+		g_orbis_vtlb_nopushpop_emits.fetch_add(1, std::memory_order_relaxed);
+	xMOV64(scratch, (sptr)host);
+	if (!xmm)
+	{
+		switch (bits)
+		{
+			case 8:
+				xMOV(ptr8[scratch], xRegister8(xRegister32(value_reg)));
+				break;
+
+			case 16:
+				xMOV(ptr16[scratch], xRegister16(value_reg));
+				break;
+
+			case 32:
+				xMOV(ptr32[scratch], xRegister32(value_reg));
+				break;
+
+			case 64:
+				xMOV(ptr64[scratch], xRegister64(value_reg));
+				break;
+
+				jNO_DEFAULT
+		}
+	}
+	else
+	{
+		switch (bits)
+		{
+			case 32:
+				xMOVSS(ptr32[scratch], xRegisterSSE(value_reg));
+				break;
+
+			case 128:
+				xMOVAPS(ptr128[scratch], xRegisterSSE(value_reg));
+				break;
+
+				jNO_DEFAULT
+		}
+	}
+	if (pushpop)
+		xPOP(scratch);
+}
+
 // ------------------------------------------------------------------------
 // Recompiled input registers:
 //   ecx - source address to read from
@@ -454,48 +567,23 @@ int vtlb_DynGenReadNonQuad_Const(u32 bits, bool sign, bool xmm, u32 addr_const, 
 	auto vmv = vtlbdata.vmap[addr_const >> VTLB_PAGE_BITS];
 	if (!vmv.isHandler(addr_const))
 	{
-		// Orbis: host pointers live above 4GB (PS5 direct maps at 0x600000000+),
+		vtlb_RecordConstEmit();
+		// Orbis: host pointers live above 4GB (direct maps at 0x600000000+),
 		// and the emitter encodes absolute memrefs as disp32 (truncating to
 		// lo32, e.g. 0x600017410 -> [0x17410] which faults). Materialize the
-		// full 64-bit address with movabs into a scratch register.
-		// NOTE: the scratch must be encodable base-only WITHOUT a SIB: the
-		// emitter's ModRM-only path misencodes r12/r13/rsp/rbp (low 3 bits
-		// 100/101) as disp32, silently reading the wrong address. rax/rcx
-		// (ids 0/1) are always safe.
+		// full 64-bit address with movabs into a base-only SIB-safe register.
+		// NOTE: the emitter's ModRM-only path misencodes r12/r13/rsp/rbp (low 3 bits
+		// 100/101) as disp32, silently reading the wrong address.
 		const uptr ppf = vmv.assumePtr(addr_const);
 		if (!xmm)
 		{
 			x86_dest_reg = dest_reg_alloc ? dest_reg_alloc() : (_freeX86reg(eax), eax.GetId());
-			const xAddressReg scratch = (x86_dest_reg == rax.GetId()) ? rcx : rax;
-			xPUSH(scratch);
-			xMOV64(scratch, (sptr)ppf);
-			switch (bits)
-			{
-			case 8:
-				sign ? xMOVSX(xRegister64(x86_dest_reg), ptr8[scratch]) : xMOVZX(xRegister32(x86_dest_reg), ptr8[scratch]);
-				break;
-
-			case 16:
-				sign ? xMOVSX(xRegister64(x86_dest_reg), ptr16[scratch]) : xMOVZX(xRegister32(x86_dest_reg), ptr16[scratch]);
-				break;
-
-			case 32:
-				sign ? xMOVSX(xRegister64(x86_dest_reg), ptr32[scratch]) : xMOV(xRegister32(x86_dest_reg), ptr32[scratch]);
-				break;
-
-			case 64:
-				xMOV(xRegister64(x86_dest_reg), ptr64[scratch]);
-				break;
-			}
-			xPOP(scratch);
+			OrbisConstLoadGPR(bits, sign, x86_dest_reg, ppf);
 		}
 		else
 		{
 			x86_dest_reg = dest_reg_alloc ? dest_reg_alloc() : (_freeXMMreg(0), 0);
-			xPUSH(rax);
-			xMOV64(rax, (sptr)ppf);
-			xMOVSSZX(xRegisterSSE(x86_dest_reg), ptr32[rax]);
-			xPOP(rax);
+			OrbisConstLoadXMM(32, x86_dest_reg, ppf, false);
 		}
 	}
 	else
@@ -521,23 +609,9 @@ int vtlb_DynGenReadNonQuad_Const(u32 bits, bool sign, bool xmm, u32 addr_const, 
 			// dest register itself may be r12/r13/rsp/rbp which misencode.
 			x86_dest_reg = dest_reg_alloc ? dest_reg_alloc() : (_freeX86reg(eax), eax.GetId());
 			if (!xmm)
-			{
-				const xAddressReg scratch = (x86_dest_reg == rax.GetId()) ? rcx : rax;
-				xPUSH(scratch);
-				xMOV64(scratch, (sptr)&psHu32(INTC_STAT));
-				if (sign)
-					xMOVSX(xRegister64(x86_dest_reg), ptr32[scratch]);
-				else
-					xMOV(xRegister32(x86_dest_reg), ptr32[scratch]);
-				xPOP(scratch);
-			}
+				OrbisConstLoadGPR(32, sign, x86_dest_reg, (uptr)&psHu32(INTC_STAT));
 			else
-			{
-				xPUSH(rax);
-				xMOV64(rax, (sptr)&psHu32(INTC_STAT));
-				xMOVDZX(xRegisterSSE(x86_dest_reg), ptr32[rax]);
-				xPOP(rax);
-			}
+				OrbisConstLoadXMM(32, x86_dest_reg, (uptr)&psHu32(INTC_STAT), true);
 		}
 		else
 		{
@@ -584,6 +658,7 @@ int vtlb_DynGenReadQuad(u32 bits, int addr_reg, vtlb_ReadRegAllocCallback dest_r
 
 	if (!CHECK_FASTMEM || vtlb_IsFaultingPC(pc))
 	{
+		vtlb_RecordFastmemEmit(false);
 		iFlushCall(FLUSH_FULLVTLB);
 
 		DynGen_PrepRegs(arg1regd.GetId(), -1, bits, true);
@@ -596,6 +671,7 @@ int vtlb_DynGenReadQuad(u32 bits, int addr_reg, vtlb_ReadRegAllocCallback dest_r
 		return reg;
 	}
 
+	vtlb_RecordFastmemEmit(true);
 	const int reg = dest_reg_alloc ? dest_reg_alloc() : (_freeXMMreg(0), 0); // Handler returns in xmm0
 	const u8* codeStart = x86Ptr;
 
@@ -627,16 +703,12 @@ int vtlb_DynGenReadQuad_Const(u32 bits, u32 addr_const, vtlb_ReadRegAllocCallbac
 	auto vmv = vtlbdata.vmap[addr_const >> VTLB_PAGE_BITS];
 	if (!vmv.isHandler(addr_const))
 	{
+		vtlb_RecordConstEmit();
 		// Orbis: host pointer above 4GB; absolute disp32 would truncate.
 		const uptr ppf = vmv.assumePtr(addr_const);
 		reg = dest_reg_alloc ? dest_reg_alloc() : (_freeXMMreg(0), 0);
 		if (reg >= 0)
-		{
-			xPUSH(rax);
-			xMOV64(rax, (sptr)ppf);
-			xMOVAPS(xRegisterSSE(reg), ptr128[rax]);
-			xPOP(rax);
-		}
+			OrbisConstLoadXMM(128, reg, ppf, false);
 	}
 	else
 	{
@@ -715,6 +787,7 @@ void vtlb_DynGenWrite(u32 sz, bool xmm, int addr_reg, int value_reg)
 
 	if (!CHECK_FASTMEM || vtlb_IsFaultingPC(pc))
 	{
+		vtlb_RecordFastmemEmit(false);
 		iFlushCall(FLUSH_FULLVTLB);
 
 		DynGen_PrepRegs(addr_reg, value_reg, sz, xmm);
@@ -722,6 +795,7 @@ void vtlb_DynGenWrite(u32 sz, bool xmm, int addr_reg, int value_reg)
 		return;
 	}
 
+	vtlb_RecordFastmemEmit(true);
 	const u8* codeStart = x86Ptr;
 
 	const xAddressReg vaddr_reg(addr_reg);
@@ -837,51 +911,9 @@ void vtlb_DynGenWrite_Const(u32 bits, bool xmm, u32 addr_const, int value_reg)
 	auto vmv = vtlbdata.vmap[addr_const >> VTLB_PAGE_BITS];
 	if (!vmv.isHandler(addr_const))
 	{
+		vtlb_RecordConstEmit();
 		// Orbis: host pointer above 4GB; absolute disp32 would truncate.
-		// Scratch must never be the value register itself.
-		const uptr ppf = vmv.assumePtr(addr_const);
-		const xAddressReg scratch = (!xmm && value_reg == rax.GetId()) ? rcx : rax;
-		xPUSH(scratch);
-		xMOV64(scratch, (sptr)ppf);
-		if (!xmm)
-		{
-			switch (bits)
-			{
-				case 8:
-					xMOV(ptr8[scratch], xRegister8(xRegister32(value_reg)));
-					break;
-
-				case 16:
-					xMOV(ptr16[scratch], xRegister16(value_reg));
-					break;
-
-				case 32:
-					xMOV(ptr32[scratch], xRegister32(value_reg));
-					break;
-
-				case 64:
-					xMOV(ptr64[scratch], xRegister64(value_reg));
-					break;
-
-					jNO_DEFAULT
-			}
-		}
-		else
-		{
-			switch (bits)
-			{
-				case 32:
-					xMOVSS(ptr32[scratch], xRegisterSSE(value_reg));
-					break;
-
-				case 128:
-					xMOVAPS(ptr128[scratch], xRegisterSSE(value_reg));
-					break;
-
-					jNO_DEFAULT
-			}
-		}
-		xPOP(scratch);
+		OrbisConstStore(bits, xmm, value_reg, vmv.assumePtr(addr_const));
 	}
 	else
 	{

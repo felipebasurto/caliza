@@ -22,6 +22,9 @@ static constexpr u32 MINIMUM_SIZE = 128 * 1024;
 // the EE's (a thread starts with its creator's CPUs, and the CPU thread may be pinned there already).
 void OrbisHelperThreadAdd(pthread_t thread);
 void OrbisHelperThreadRemove(pthread_t thread);
+#ifdef ORBIS_PS4
+extern "C" int scePthreadSetprio(pthread_t thread, int prio);
+#endif
 
 ThreadedFileReader::ThreadedFileReader()
 {
@@ -71,6 +74,10 @@ size_t ThreadedFileReader::CopyBlocks(void* dst, const void* src, size_t size) c
 void ThreadedFileReader::Loop()
 {
 	Threading::SetNameOfCurrentThread("ISO Decompress");
+#ifdef ORBIS_PS4
+	// Keep CHD/ISO decompression below EE/VU1/GS (680) and audio/pad (700) on helper cores.
+	scePthreadSetprio(pthread_self(), 730);
+#endif
 
 	std::unique_lock<std::mutex> lock(m_mtx);
 
@@ -281,21 +288,23 @@ bool ThreadedFileReader::Precache2(ProgressCallback* progress, Error* error)
 
 bool ThreadedFileReader::CheckAvailableMemoryForPrecaching(u64 required_size, Error* error)
 {
+#if defined(__ORBIS__) || defined(ORBIS_PS4)
+	(void)required_size;
+	Error::SetStringView(error, TRANSLATE_SV("CDVD", "Disc precaching is disabled on PS4."));
+	return false;
+#else
 	// We want to check available physical memory instead of total.
 	const u64 memory_available = GetAvailablePhysicalMemory();
-	// Reserve 2GB of available memory for headroom.
-	constexpr u64 memory_reserve = 2147483648;
-	const u64 max_precache_size = std::max(s64{0}, static_cast<s64>(memory_available - memory_reserve));
-
-	if (required_size > max_precache_size)
+	if (!CanPrecacheSize(required_size, memory_available, false))
 	{
 		Error::SetStringFmt(error,
 			TRANSLATE_FS("CDVD", "Not enough memory available for precaching ({:.2f} GB required)."),
-			static_cast<double>(required_size + memory_reserve) / static_cast<double>(_1gb));
+			static_cast<double>(required_size + kPrecacheMemoryReserve) / static_cast<double>(_1gb));
 		return false;
 	}
 
 	return true;
+#endif
 }
 
 bool ThreadedFileReader::Open(std::string filename, Error* error)

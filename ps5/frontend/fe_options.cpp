@@ -228,6 +228,7 @@ std::vector<OptionChoice> ComboChoices()
 // The Buttons group: the save and load combos and their hold time first, then a row for each button.
 std::vector<OptionDef> ButtonsGroup()
 {
+	constexpr const char* pause_hint = "Preset to open or close the in-game pause menu (all avoid Share/Create and PS reserved by PS4/GoldHEN). Default: L3 + R3 opens on release only if no other button was pressed, keeping L3+R3+D-pad shortcuts working. Touchpad click warning: Touchpad acts as PS2 Select; choosing it means Select must be mapped to another button for games that use it. Hold Options (0.5 s) uses PS2 Start (short tap sends Start on release).";
 	constexpr const char* save_hint = "Hold both save buttons together to save the state (slot 1). L3 + R3: both sticks pressed in. Touchpad "
 									  "left or right: a finger on that side. Nothing, or the same button twice, makes it one button. F1 on a "
 									  "keyboard saves too.";
@@ -237,6 +238,11 @@ std::vector<OptionDef> ButtonsGroup()
 	constexpr const char* fast_hint = "Experimental, for skipping videos: hold both fast forward buttons together (for the hold time above) to run the game as fast as it goes, and again to go back to full speed. Nothing on both: no fast forward button. Sound may skip while it's on.";
 	constexpr const char* disc_hint = "Hold both change disc buttons together to put in the game's next disc: images named \"(Disc 1)\", \"(Disc 2)\"... in the same folder, or listed in an .m3u file, are one game's discs. Any image (a GameShark disc's game, say) goes in from the settings page's Disc section while you play. Nothing on both: no change disc button.";
 	std::vector<OptionDef> out = {
+		Seg("Caliza/PauseTrigger", "Pause menu trigger", "l3_r3", "",
+			{{"l3_r3", "L3 + R3"}, {"touchpad", "Touchpad click"}, {"l3_r3_l1", "L3 + R3 + L1"},
+				{"touchpad_hold", "Hold Touchpad (0.5 s)"}, {"l1_r1_touchpad", "L1 + R1 + Touchpad"},
+				{"options_hold", "Hold Options (0.5 s)"}},
+			pause_hint),
 		Seg("Caliza/SaveButton1", "Save: button 1", "L3R3", "", ComboChoices(), save_hint),
 		Seg("Caliza/SaveButton2", "Save: button 2", "Up", "", ComboChoices(), save_hint),
 		Seg("Caliza/LoadButton1", "Load: button 1", "L3R3", "", ComboChoices(), load_hint),
@@ -418,7 +424,10 @@ const std::vector<OptionGroup>& OptionGroups()
 					{{"-3", "50%"}, {"-2", "60%"}, {"-1", "75%"}, {"0", "100%"}, {"1", "130%"}, {"2", "180%"}, {"3", "300%"}},
 					"Above 100% can smooth out slowdown the PS2 had; some games dislike it."),
 				Seg("EmuCore/Speedhacks/EECycleSkip", "EE cycle skip", "0", "Cycle skip %", {{"0", "Off"}, {"1", "Mild"}, {"2", "Moderate"}, {"3", "Max"}}),
-				Toggle("EmuCore/Speedhacks/vuThread", "MTVU (VU1 on its own thread)", "false", "MTVU %", "", true),
+				Toggle("EmuCore/Speedhacks/vuThread", "MTVU (VU1 on its own thread)", "true", "MTVU %", "", true),
+				Seg("Caliza/VUClampMode", "VU clamp mode", "-1", "VU clamp %",
+					{{"-1", "Auto"}, {"0", "None"}, {"1", "Normal"}, {"2", "Extra"}, {"3", "Full"}},
+					"Auto uses the game database setting. Lowering this to Normal or None can speed up VU-heavy games where the database forces Full clamping, at the risk of lighting or geometry glitches."),
 				Seg("HWDownloadMode", "GPU readbacks", "0", "Readbacks %", {{"0", "Accurate"}, {"1", "Whole area"}, {"3", "Don't wait"}, {"4", "Skip"}},
 					"Some games read the picture back from the GPU, which is slow on the PS4. Accurate is PCSX2's default. Whole area reads "
 					"everything drawn since the last read in one go, so there are fewer stops. Don't wait doesn't stop the game for the GPU: "
@@ -453,8 +462,8 @@ const std::vector<OptionGroup>& OptionGroups()
 			}},
 		{"On screen",
 			{
-				Seg("Caliza/Overlay", "Info box", "2", "Info box %", {{"0", "Off"}, {"1", "FPS"}, {"2", "FPS + load"}},
-					"The box in the top right corner. Load is how busy the EE, GS and VU threads are."),
+				Seg("Caliza/Overlay", "Info box", "1", "Info box %", {{"0", "Off"}, {"1", "FPS"}, {"2", "FPS + load"}},
+					"The frame rate in the top right corner. FPS + load adds a box with how busy the EE, GS and VU threads are and the game's picture size."),
 				Toggle("Caliza/FpsGraph", "FPS graph", "false", "FPS graph %",
 					"A blue graph of the last minute's frame rate in the top right corner. It shows with the info box off too."),
 				// 2026-10-08 (AI-assisted): GSRenderer.cpp OrbisDrawBezel; the folder is on the settings page (no keyboard here).
@@ -542,8 +551,9 @@ void OptionsSheet::Open(const OptionsPaths& paths, const GameInfo* game)
 		m_title = game->title;
 		m_serial = game->serial;
 		m_id = game->serial;
-		m_path = paths.settings_dir + "/" + game->stem + ".ini";
-		m_file_label = "settings/" + game->stem + ".ini";
+		m_path = GameSettingsPath(paths.settings_dir, game->serial, game->stem);
+		const size_t slash = m_path.rfind('/');
+		m_file_label = "settings/" + (slash == std::string::npos ? m_path : m_path.substr(slash + 1));
 		m_header = "# " + game->title + (game->serial.empty() ? std::string() : " (" + game->serial + ")");
 		m_game_fixes = ManualFixSettings(game->serial); // 2026-10-08
 		m_elf = IsElfName(game->file.c_str());          // 2026-10-08
