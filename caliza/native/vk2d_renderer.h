@@ -44,6 +44,9 @@ private:
 		VkImageView view = VK_NULL_HANDLE;
 		VkDescriptorSet descriptor = VK_NULL_HANDLE;
 		uint32_t width = 0, height = 0;
+		size_t bytes = 0;
+		uint64_t last_used = 0;
+		uint64_t revision = 0;
 	};
 	struct Slot
 	{
@@ -61,6 +64,7 @@ private:
 	bool UploadTexture(const Texture2D& source, GpuTexture& out);
 	GpuTexture* EnsureTexture(const Texture2D* texture);
 	void DestroyTexture(GpuTexture& texture);
+	void EvictTextureCache();
 	bool CreateRenderResources();
 	bool CreatePipeline();
 	bool OneShotCommands(bool (*record)(void*, VkCommandBuffer), void* user);
@@ -87,9 +91,14 @@ private:
 	VkSampler m_sampler = VK_NULL_HANDLE;
 	VkCommandPool m_command_pool = VK_NULL_HANDLE;
 	std::unordered_map<const Texture2D*, GpuTexture> m_textures;
+	std::vector<VkDescriptorSet> m_free_descriptors;
 	const Texture2D* m_neutral = nullptr;
+	size_t m_texture_bytes = 0;
+	uint64_t m_frame_index = 0;
 	static constexpr int kSlots = 2;
 	static constexpr VkDeviceSize kVertexBytes = 4u << 20;
+	static constexpr size_t kMaxTextureCacheBytes = 64ull * 1024 * 1024;
+	static constexpr size_t kMaxTextureCacheEntries = 1024;
 	Slot m_slots[kSlots];
 	int m_slot = 0;
 	std::string m_error;

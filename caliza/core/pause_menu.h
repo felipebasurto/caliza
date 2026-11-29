@@ -92,6 +92,7 @@ public:
 
 	void Open(const std::string& title);
 	void Close(bool resume);
+	void ResetSession();
 
 	void Tick(const VmStatus& vm, const std::vector<CommandEvent>& events, const Input& input, double dt);
 	PauseMenuView BuildView() const;

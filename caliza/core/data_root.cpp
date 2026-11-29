@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <iomanip>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <sys/stat.h>
@@ -253,12 +254,26 @@ public:
 		if (fcntl(m_fd, F_SETLK, &lock) != 0)
 		{
 			const int saved = errno;
+			if (saved == EACCES || saved == EAGAIN)
+			{
+				close(m_fd);
+				m_fd = -1;
+				*error = "another migration process holds the destination lock";
+				return false;
+			}
+			// OpenOrbis delegates fcntl to the console libc and some firmware/libc combinations do not implement
+			// advisory record locking. Migration publication is already no-overwrite and idempotent, while a
+			// process-local mutex serializes in-process callers; do not fail the entire migration merely because
+			// this optional cross-process hardening primitive is unavailable.
+			if (saved == ENOSYS || saved == EINVAL || saved == EOPNOTSUPP
+#ifdef ENOTSUP
+				|| saved == ENOTSUP
+#endif
+				)
+				return true;
 			close(m_fd);
 			m_fd = -1;
-			if (saved == EACCES || saved == EAGAIN)
-				*error = "another migration process holds the destination lock";
-			else
-				*error = ErrnoString("can't lock migration state", saved);
+			*error = ErrnoString("can't lock migration state", saved);
 			return false;
 		}
 		return true;
@@ -682,8 +697,345 @@ std::string TempFileName(const std::string& temp_dir, const std::string& relativ
 	return JoinPath(temp_dir, name.str());
 }
 
+
+uint64_t Fnv1a64(const std::string& text)
+{
+	uint64_t hash = 14695981039346656037ull;
+	for (const unsigned char c : text)
+	{
+		hash ^= c;
+		hash *= 1099511628211ull;
+	}
+	return hash;
+}
+
+std::string Hex64(uint64_t value)
+{
+	std::ostringstream out;
+	out << std::hex << std::setfill('0') << std::setw(16) << static_cast<unsigned long long>(value);
+	return out.str();
+}
+
+struct PartialMarker
+{
+	bool valid = false;
+	bool bound_to_destination = false;
+	dev_t device = 0;
+	ino_t inode = 0;
+};
+
+std::string PartialMarkerPath(const std::string& temp_dir, const std::string& relative)
+{
+	return JoinPath(temp_dir, ".partial-" + Hex64(Fnv1a64(relative)));
+}
+
+std::string PartialMarkerText(const std::string& relative, dev_t device, ino_t inode)
+{
+	std::ostringstream out;
+	out << "caliza-migration-partial-v1\n" << PercentEncode(relative) << '\n' << static_cast<unsigned long long>(device) << ' ' <<
+		static_cast<unsigned long long>(inode) << '\n';
+	return out.str();
+}
+
+bool WriteExactFd(int fd, const std::string& bytes)
+{
+	size_t written = 0;
+	while (written < bytes.size())
+	{
+		const ssize_t n = write(fd, bytes.data() + written, bytes.size() - written);
+		if (n < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			return false;
+		}
+		written += static_cast<size_t>(n);
+	}
+	return true;
+}
+
+bool ReadSmallTextFile(const std::string& path, std::string* out)
+{
+	out->clear();
+	struct stat st = {};
+	if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 8192)
+		return false;
+	const int fd = open(path.c_str(), O_RDONLY);
+	if (fd < 0)
+		return false;
+	char buffer[8192];
+	size_t total = 0;
+	while (total < static_cast<size_t>(st.st_size))
+	{
+		const ssize_t n = read(fd, buffer + total, static_cast<size_t>(st.st_size) - total);
+		if (n < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return false;
+		}
+		if (n == 0)
+			break;
+		total += static_cast<size_t>(n);
+	}
+	close(fd);
+	if (total != static_cast<size_t>(st.st_size))
+		return false;
+	out->assign(buffer, total);
+	return true;
+}
+
+PartialMarker ReadPartialMarker(const std::string& path, const std::string& relative)
+{
+	PartialMarker marker;
+	std::string text;
+	if (!ReadSmallTextFile(path, &text))
+		return marker;
+	std::istringstream in(text);
+	std::string version;
+	std::string encoded;
+	unsigned long long device = 0;
+	unsigned long long inode = 0;
+	if (!std::getline(in, version) || version != "caliza-migration-partial-v1" || !std::getline(in, encoded) ||
+		encoded != PercentEncode(relative) || !(in >> device >> inode))
+		return marker;
+	marker.valid = true;
+	marker.device = static_cast<dev_t>(device);
+	marker.inode = static_cast<ino_t>(inode);
+	marker.bound_to_destination = device != 0 || inode != 0;
+	return marker;
+}
+
+bool WritePartialMarker(const std::string& path, const std::string& relative, dev_t device, ino_t inode, bool exclusive,
+	bool* already_valid, std::string* error)
+{
+	*already_valid = false;
+	const std::string bytes = PartialMarkerText(relative, device, inode);
+	if (!exclusive)
+		return storage::fs::WriteFileAtomic(path, bytes, error);
+	const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0)
+	{
+		if (exclusive && errno == EEXIST)
+		{
+			const PartialMarker existing = ReadPartialMarker(path, relative);
+			if (existing.valid)
+			{
+				*already_valid = true;
+				return true;
+			}
+			*error = "an unreadable migration recovery marker already exists; migration metadata was not overwritten";
+			return false;
+		}
+		*error = ErrnoString("can't create migration recovery marker", errno);
+		return false;
+	}
+	if (!WriteExactFd(fd, bytes) || fsync(fd) != 0)
+	{
+		const int saved = errno;
+		close(fd);
+		if (exclusive)
+			unlink(path.c_str());
+		*error = ErrnoString("can't write migration recovery marker", saved);
+		return false;
+	}
+	if (close(fd) != 0)
+	{
+		*error = ErrnoString("can't close migration recovery marker", errno);
+		return false;
+	}
+	SyncDirectory(storage::fs::DirName(path));
+	return true;
+}
+
+bool CopyOpenedFile(int source_fd, int destination_fd, size_t buffer_bytes, const MigrationStopCallback& should_stop,
+	bool* interrupted, std::string* error)
+{
+	*interrupted = false;
+	std::vector<char> buffer(buffer_bytes);
+	for (;;)
+	{
+		if (should_stop && should_stop())
+		{
+			*interrupted = true;
+			return false;
+		}
+		const ssize_t n = read(source_fd, buffer.data(), buffer.size());
+		if (n < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			*error = ErrnoString("can't read completed migration temporary file", errno);
+			return false;
+		}
+		if (n == 0)
+			return true;
+		size_t written = 0;
+		while (written < static_cast<size_t>(n))
+		{
+			const ssize_t w = write(destination_fd, buffer.data() + written, static_cast<size_t>(n) - written);
+			if (w < 0)
+			{
+				if (errno == EINTR)
+					continue;
+				*error = ErrnoString("can't write direct no-overwrite migration file", errno);
+				return false;
+			}
+			written += static_cast<size_t>(w);
+		}
+	}
+}
+
+// OpenOrbis musl intentionally implements link(2) as ENOSYS on PS4. When hardlinks are unavailable, preserve
+// the no-overwrite guarantee with O_EXCL publication and a small recovery marker. The destination becomes
+// visible before it is complete on this fallback path; the marker records the destination device/inode before
+// payload bytes are written so a retry can distinguish its own partial publication from pre-existing user data.
+PublishOutcome PublishTemporaryDirectNoOverwrite(const MigrationItem& item, const struct stat& source_stat, const std::string& temp,
+	const std::string& temp_dir, const std::string* memory_payload, size_t buffer_bytes, const MigrationStopCallback& should_stop)
+{
+	PublishOutcome outcome;
+	const std::string marker_path = PartialMarkerPath(temp_dir, item.relative_path);
+	bool marker_valid = false;
+	std::string error;
+	PartialMarker marker;
+	const bool had_marker = ReadPartialMarker(marker_path, item.relative_path).valid;
+	if (!WritePartialMarker(marker_path, item.relative_path, 0, 0, true, &marker_valid, &error))
+	{
+		unlink(temp.c_str());
+		outcome.result = PublishResult::WriteError;
+		outcome.message = error;
+		return outcome;
+	}
+	if (!marker_valid && had_marker)
+	{
+		unlink(temp.c_str());
+		outcome.result = PublishResult::WriteError;
+		outcome.message = "migration recovery marker was not accepted";
+		return outcome;
+	}
+	marker = ReadPartialMarker(marker_path, item.relative_path);
+
+	const int source_fd = open(temp.c_str(), O_RDONLY);
+	if (source_fd < 0)
+	{
+		unlink(marker_path.c_str());
+		unlink(temp.c_str());
+		outcome.result = PublishResult::ReadError;
+		outcome.message = ErrnoString("can't reopen completed migration temporary file", errno);
+		return outcome;
+	}
+
+	int destination_fd = -1;
+	for (int attempt = 0; attempt < 2 && destination_fd < 0; attempt++)
+	{
+		destination_fd = open(item.destination_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if (destination_fd >= 0)
+			break;
+		if (errno != EEXIST)
+		{
+			error = ErrnoString("can't create direct no-overwrite migration file", errno);
+			break;
+		}
+		bool read_error = false;
+		const bool identical = memory_payload ? CompareMemoryToFile(*memory_payload, item.destination_path, &read_error) :
+			CompareRegularFiles(temp, item.destination_path, &read_error);
+		if (identical)
+		{
+			close(source_fd);
+			unlink(marker_path.c_str());
+			unlink(temp.c_str());
+			outcome.result = PublishResult::AlreadyIdentical;
+			return outcome;
+		}
+		if (read_error)
+		{
+			error = "can't compare existing destination data";
+			break;
+		}
+		struct stat existing = {};
+		const bool owned_partial = marker.valid && marker.bound_to_destination &&
+			lstat(item.destination_path.c_str(), &existing) == 0 && S_ISREG(existing.st_mode) &&
+			existing.st_dev == marker.device && existing.st_ino == marker.inode;
+		if (!owned_partial || attempt != 0 || unlink(item.destination_path.c_str()) != 0)
+		{
+			close(source_fd);
+			unlink(marker_path.c_str());
+			unlink(temp.c_str());
+			outcome.result = PublishResult::Collision;
+			outcome.message = "destination exists with different data; it was not overwritten";
+			return outcome;
+		}
+	}
+	if (destination_fd < 0)
+	{
+		close(source_fd);
+		unlink(marker_path.c_str());
+		unlink(temp.c_str());
+		outcome.result = PublishResult::WriteError;
+		outcome.message = error.empty() ? "can't create direct no-overwrite migration file" : error;
+		return outcome;
+	}
+
+	struct stat created = {};
+	bool ignored = false;
+	std::string marker_error;
+	if (fstat(destination_fd, &created) != 0 ||
+		!WritePartialMarker(marker_path, item.relative_path, created.st_dev, created.st_ino, false, &ignored, &marker_error))
+	{
+		if (marker_error.empty())
+			marker_error = ErrnoString("can't inspect direct no-overwrite migration file", errno);
+		close(destination_fd);
+		close(source_fd);
+		unlink(item.destination_path.c_str());
+		unlink(marker_path.c_str());
+		unlink(temp.c_str());
+		outcome.result = PublishResult::WriteError;
+		outcome.message = marker_error;
+		return outcome;
+	}
+
+	bool interrupted = false;
+	std::string copy_error;
+	const bool copied = CopyOpenedFile(source_fd, destination_fd, buffer_bytes, should_stop, &interrupted, &copy_error);
+	close(source_fd);
+	if (!copied)
+	{
+		close(destination_fd);
+		unlink(item.destination_path.c_str());
+		unlink(marker_path.c_str());
+		unlink(temp.c_str());
+		outcome.result = interrupted ? PublishResult::Interrupted : PublishResult::WriteError;
+		outcome.message = interrupted ? "interrupted during direct no-overwrite publication" : copy_error;
+		return outcome;
+	}
+	(void)fchmod(destination_fd, source_stat.st_mode & 07777);
+	if (fsync(destination_fd) != 0)
+		copy_error = ErrnoString("can't flush direct no-overwrite migration file", errno);
+	const int close_result = close(destination_fd);
+	if (!copy_error.empty() || close_result != 0)
+	{
+		unlink(item.destination_path.c_str());
+		unlink(marker_path.c_str());
+		unlink(temp.c_str());
+		outcome.result = PublishResult::WriteError;
+		outcome.message = !copy_error.empty() ? copy_error : ErrnoString("can't close direct no-overwrite migration file", errno);
+		return outcome;
+	}
+	struct utimbuf times = {};
+	times.actime = source_stat.st_atime;
+	times.modtime = source_stat.st_mtime;
+	(void)utime(item.destination_path.c_str(), &times);
+	unlink(marker_path.c_str());
+	unlink(temp.c_str());
+	SyncDirectory(storage::fs::DirName(item.destination_path));
+	outcome.result = PublishResult::Copied;
+	outcome.bytes = memory_payload ? memory_payload->size() : item.bytes;
+	return outcome;
+}
+
 PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct stat& source_stat, const std::string& destination_root,
-	const std::string& temp_dir, size_t buffer_bytes, const MigrationStopCallback& should_stop)
+	const std::string& temp_dir, size_t buffer_bytes, bool force_direct_publication, const MigrationStopCallback& should_stop)
 {
 	PublishOutcome outcome;
 	if (should_stop && should_stop())
@@ -884,8 +1236,10 @@ PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct
 	}
 
 	// Publish with link(2), which atomically fails when the destination name exists instead of overwriting it.
-	// Filesystems that cannot hardlink cannot provide a portable no-overwrite rename; fail closed there rather
-	// than racing an unrelated writer and violating the collision guarantee. needs proper testing on OpenOrbis.
+	// OpenOrbis musl implements link(2) as ENOSYS on PS4, so unsupported hardlinks use the O_EXCL direct
+	// publication path above rather than failing every file or using an overwrite-capable rename race.
+	if (force_direct_publication)
+		return PublishTemporaryDirectNoOverwrite(item, source_stat, temp, temp_dir, memory_payload, buffer_bytes, should_stop);
 	if (link(temp.c_str(), item.destination_path.c_str()) == 0)
 	{
 		unlink(temp.c_str());
@@ -901,6 +1255,12 @@ PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct
 	if (errno != EEXIST)
 	{
 		const int saved = errno;
+		if (saved == ENOSYS || saved == EPERM || saved == EOPNOTSUPP
+#ifdef ENOTSUP
+			|| saved == ENOTSUP
+#endif
+			)
+			return PublishTemporaryDirectNoOverwrite(item, source_stat, temp, temp_dir, memory_payload, buffer_bytes, should_stop);
 		unlink(temp.c_str());
 		outcome.result = PublishResult::WriteError;
 		outcome.message = ErrnoString("can't publish migration file without overwriting", saved) +
@@ -1183,6 +1543,8 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 		return result;
 	}
 
+	static std::mutex process_migration_mutex;
+	std::lock_guard<std::mutex> process_migration_lock(process_migration_mutex);
 	MigrationLock lock;
 	if (!lock.Acquire(JoinPath(state_dir, "migration.lock"), &error))
 	{
@@ -1284,12 +1646,11 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 	result.files_planned = static_cast<uint32_t>(std::count_if(items.begin(), items.end(), [](const MigrationItem& item) {
 		return !item.directory && item.action != MigrationItemAction::Reference;
 	}));
-	if (!WriteManifest(result.manifest_path, options, result.items, result.large_data_exceptions, result.skipped_exceptions, &error))
-	{
-		result.status = MigrationStatus::Failed;
-		result.message = error;
-		return result;
-	}
+	// The manifest and journal are diagnostics, not the mechanism that makes migration safe. No-overwrite
+	// publication is already idempotent, so unavailable diagnostic metadata must never turn a valid legacy tree
+	// into "failed, 0 copied" before any payload migration is attempted.
+	const bool manifest_initially_failed = !WriteManifest(result.manifest_path, options, result.items,
+		result.large_data_exceptions, result.skipped_exceptions, &error);
 
 	bool interrupted = false;
 	bool journal_failed = false;
@@ -1303,10 +1664,7 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 		if (item.status == MigrationItemStatus::SkippedLargeData)
 		{
 			if (!AppendJournal(result.journal_path, item, &error))
-			{
 				journal_failed = true;
-				break;
-			}
 			if (progress)
 				progress(item);
 			continue;
@@ -1315,10 +1673,7 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 		{
 			result.rejected++;
 			if (!AppendJournal(result.journal_path, item, &error))
-			{
 				journal_failed = true;
-				break;
-			}
 			if (progress)
 				progress(item);
 			continue;
@@ -1368,7 +1723,7 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 		}
 		else
 		{
-			const PublishOutcome published = CopyFileAtomicNoOverwrite(item, current_source, options.destination_root, temp_dir, options.copy_buffer_bytes, should_stop);
+			const PublishOutcome published = CopyFileAtomicNoOverwrite(item, current_source, options.destination_root, temp_dir, options.copy_buffer_bytes, options.force_direct_publication, should_stop);
 			switch (published.result)
 			{
 			case PublishResult::Copied:
@@ -1394,25 +1749,16 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 		if (item.status == MigrationItemStatus::AlreadyIdentical && !item.directory)
 			result.files_already_identical++;
 		if (!AppendJournal(result.journal_path, item, &error))
-		{
 			journal_failed = true;
-			break;
-		}
 		if (progress)
 			progress(item);
 	}
 
 	RemoveOwnedTempFiles(temp_dir);
 	std::string manifest_error;
-	(void)WriteManifest(result.manifest_path, options, result.items, result.large_data_exceptions, result.skipped_exceptions,
-		&manifest_error);
+	const bool manifest_finally_failed = !WriteManifest(result.manifest_path, options, result.items, result.large_data_exceptions,
+		result.skipped_exceptions, &manifest_error);
 
-	if (journal_failed)
-	{
-		result.status = MigrationStatus::Failed;
-		result.message = error;
-		return result;
-	}
 	if (interrupted)
 	{
 		result.status = MigrationStatus::Interrupted;
@@ -1428,6 +1774,8 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 			item.status == MigrationItemStatus::RejectedSpecial || item.status == MigrationItemStatus::ReadError;
 		write_errors = write_errors || item.status == MigrationItemStatus::WriteError;
 	}
+	const bool diagnostic_metadata_failed = journal_failed || manifest_initially_failed || manifest_finally_failed;
+	issues = issues || diagnostic_metadata_failed;
 	if (write_errors)
 	{
 		result.status = MigrationStatus::Failed;
@@ -1436,7 +1784,9 @@ MigrationResult MigrateDataRoot(const MigrationOptions& input_options, const Mig
 	else if (issues)
 	{
 		result.status = MigrationStatus::CompletedWithIssues;
-		result.message = "migration completed with collisions or rejected entries; source and differing destination data were preserved";
+		result.message = diagnostic_metadata_failed ?
+			"migration completed, but diagnostic journal/manifest metadata could not be written; publication remains retry-safe" :
+			"migration completed with collisions or rejected entries; source and differing destination data were preserved";
 	}
 	else
 	{

@@ -1649,6 +1649,8 @@ std::string OrbisTexturesGameDir(const std::string& serial, std::string& how)
   return legacy;
 }
 
+void OrbisAutoBoostResetStage();
+
 static void orbis_ps5opts_from(const SettingsInterface& si)
 {
   s32 overlay = -1;
@@ -1667,7 +1669,9 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
     extern std::atomic<bool> g_orbis_auto_boost;
     bool auto_boost = false;
     si.GetBoolValue("Caliza", "AutoPerfAssist", &auto_boost);
-    g_orbis_auto_boost.store(auto_boost, std::memory_order_relaxed);
+    const bool old_auto_boost = g_orbis_auto_boost.exchange(auto_boost, std::memory_order_relaxed);
+    if (old_auto_boost && !auto_boost)
+      OrbisAutoBoostResetStage();
   }
   {
     bool bezel = false; // 2026-10-08 (AI-assisted): the overlay picture
@@ -1758,6 +1762,81 @@ static void orbis_usb_kbm_for_mode(SettingsInterface& si)
 // eerec-285: gs.ini re-read while running (GSRenderer.cpp OrbisLiveTune sees the change, StubHost's
 // PumpMessagesOnCPUThread calls this at vsync on the CPU thread).
 static MemorySettingsInterface s_base_pre_gsini; // the base layer as it was before boot applied gs.ini
+
+// Auto-Boost is a session layer over gs.ini and the game's file, not part of the base layer: those files
+// are merged again on every live reload, and a base-layer override would be overwritten by them.
+static MemorySettingsInterface s_auto_post_gsini;
+struct OrbisAutoOverrideBase
+{
+  bool overridden = false;
+  bool present = false;
+  std::string value;
+};
+static constexpr const char* kOrbisAutoOverrideKeys[][2] = {
+  {"EmuCore/GS", "accurate_blending_unit"},
+  {"EmuCore/GS", "upscale_multiplier"},
+  {"EmuCore/Speedhacks", "EECycleRate"},
+  {"EmuCore/Speedhacks", "EECycleSkip"},
+};
+static OrbisAutoOverrideBase s_auto_override_base[std::size(kOrbisAutoOverrideKeys)];
+
+static void orbis_auto_override_set(size_t index, const char* value)
+{
+  const char* const section = kOrbisAutoOverrideKeys[index][0];
+  const char* const key = kOrbisAutoOverrideKeys[index][1];
+  if (!s_auto_override_base[index].overridden)
+  {
+    MemorySettingsInterface effective = s_base_pre_gsini;
+    orbis_apply_gs_ini(effective, true);
+    s_auto_override_base[index].present = effective.GetStringValue(section, key, &s_auto_override_base[index].value);
+    s_auto_override_base[index].overridden = true;
+  }
+  s_auto_post_gsini.SetStringValue(section, key, value);
+}
+
+static void orbis_auto_overrides_clear()
+{
+  s_auto_post_gsini.Clear();
+  for (OrbisAutoOverrideBase& base : s_auto_override_base)
+    base = OrbisAutoOverrideBase();
+}
+
+// A value written under the overrides after they were applied is the user's live choice: drop that
+// override for this session instead of fighting it. Rewriting the identical bytes is indistinguishable
+// from an unrelated save; changing the value, the pause menu's quick settings do, wins immediately.
+static void orbis_apply_auto_overrides(MemorySettingsInterface& trial)
+{
+  bool enabled = false;
+  trial.GetBoolValue("Caliza", "AutoPerfAssist", &enabled);
+  if (!enabled)
+  {
+    orbis_auto_overrides_clear();
+    return;
+  }
+  for (size_t i = 0; i < std::size(kOrbisAutoOverrideKeys); i++)
+  {
+    const char* const section = kOrbisAutoOverrideKeys[i][0];
+    const char* const key = kOrbisAutoOverrideKeys[i][1];
+    if (!s_auto_post_gsini.ContainsValue(section, key))
+      continue;
+    std::string current;
+    const bool present = trial.GetStringValue(section, key, &current);
+    const OrbisAutoOverrideBase& base = s_auto_override_base[i];
+    if (present != base.present || (present && current != base.value))
+    {
+      s_auto_post_gsini.DeleteValue(section, key);
+      s_auto_override_base[i] = OrbisAutoOverrideBase();
+      printf("[autoboost] %s/%s override cleared: the settings changed underneath it\n", section, key);
+      orbis_eventf("auto-boost: its %s/%s override was cleared; the setting you saved wins", section, key);
+    }
+  }
+  for (const auto& key : kOrbisAutoOverrideKeys)
+  {
+    std::string value;
+    if (s_auto_post_gsini.GetStringValue(key[0], key[1], &value))
+      trial.SetStringValue(key[0], key[1], value.c_str());
+  }
+}
 extern std::atomic<int> g_orbis_live_reapply;
 void OrbisOSDLabel(const char* text);
 
@@ -1832,28 +1911,32 @@ void OrbisOSDLabelDuration(const char* text, int frames);
 
 void OrbisAutoBoostApplyCpu(int step)
 {
+  extern std::atomic<bool> g_orbis_auto_boost;
+  if (!g_orbis_auto_boost.load(std::memory_order_relaxed))
+    return; // a request queued before AutoPerfAssist was switched off is stale
   const char* label = nullptr;
   if (step == 1)
   {
-    s_base_pre_gsini.SetIntValue("EmuCore/GS", "accurate_blending_unit", 0);
+    orbis_auto_override_set(0, "0");
     label = "AUTO-BOOST: MIN BLENDING";
   }
   else if (step == 2)
   {
     const float cur = EmuConfig.GS.UpscaleMultiplier;
     const float next = cur > 2.0f ? cur - 1.0f : 1.0f;
-    s_base_pre_gsini.SetFloatValue("EmuCore/GS", "upscale_multiplier", next);
+    const std::string value = std::to_string(next);
+    orbis_auto_override_set(1, value.c_str());
     label = next <= 1.0f ? "AUTO-BOOST: 1x RES" : "AUTO-BOOST: LOWER RES";
   }
   else if (step == 3)
   {
-    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleRate", -1);
+    orbis_auto_override_set(2, "-1");
     label = "AUTO-BOOST: CPU 75%";
   }
   else if (step == 4)
   {
-    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleRate", -1);
-    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleSkip", 1);
+    orbis_auto_override_set(2, "-1");
+    orbis_auto_override_set(3, "1");
     label = "AUTO-BOOST: CPU TURBO";
   }
   if (!label)
@@ -1868,6 +1951,7 @@ void orbis_reload_gs_ini_cpu()
 {
   MemorySettingsInterface trial = s_base_pre_gsini;
   orbis_apply_gs_ini(trial);
+  orbis_apply_auto_overrides(trial);
 #ifdef ORBIS_VULKAN
   orbis_fg_hold(trial); // 2026-10-08
 #endif
@@ -4246,6 +4330,7 @@ int main()
     orbis_exit_quietly(1);
   }
   orbis_wait_for_game_file(params.filename); // vk-285-134
+  OrbisPauseMenuReset();
   ORBIS_PS4_STEP("VMManager::Initialize begin");
   const VMBootResult res = VMManager::Initialize(params, &err);
   init_done = true;

@@ -844,17 +844,14 @@ private:
 			const std::string lower = LowerCopy(command.value);
 			const bool patch = ref.def->compatibility_key == "Patches/Enable";
 			if (lower.rfind(patch ? "patch+ " : "cheat+ ", 0) == 0)
-			{
 				mutation.kind = patch ? settings::Mutation::Kind::PatchOn : settings::Mutation::Kind::CheatOn;
-				mutation.key = command.value.substr(7);
-			}
 			else if (lower.rfind(patch ? "patch- " : "cheat- ", 0) == 0)
-			{
 				mutation.kind = patch ? settings::Mutation::Kind::PatchOff : settings::Mutation::Kind::CheatOff;
-				mutation.key = command.value.substr(7);
-			}
 			else
 				return Failure("group-list values use patch+ name/patch- name or cheat+ name/cheat- name");
+			mutation.key = settings::Trim(command.value.substr(7));
+			if (mutation.key.empty() || mutation.key.size() > 100 || !settings::SafeValue(mutation.key))
+				return Failure("bad patch or cheat group name");
 		}
 		else
 		{

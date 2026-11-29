@@ -64,6 +64,10 @@ struct MigrationOptions
 	MigrationLargeDataStrategy large_data_strategy = MigrationLargeDataStrategy::ReferenceOnly;
 	size_t copy_buffer_bytes = 256u * 1024u;
 	uint32_t maximum_depth = 32;
+	// Diagnostic/host-test seam for platforms whose libc has no hardlink implementation. Production migration
+	// normally detects that failure from link(2); this option exercises the same no-overwrite direct publication
+	// path on hosts where hardlinks exist. It never permits overwriting differing destination data.
+	bool force_direct_publication = false;
 };
 
 enum class MigrationStatus
@@ -148,9 +152,13 @@ using MigrationProgressCallback = std::function<void(const MigrationItem&)>;
 
 // Migrates user data from the retired installation root into the canonical Caliza root. The source is never
 // deleted, moved, renamed or written. Regular payload files are copied through a temporary file, fsynced,
-// and published through atomic no-overwrite hardlink publication. Filesystems that cannot hardlink fail closed
-// rather than using an overwrite-capable rename race. Existing differing destination data is never overwritten.
-// Every publication is journaled after fsync so a power loss can be retried by simply calling this function again.
+// and published through atomic no-overwrite hardlink publication where the platform supports it. OpenOrbis
+// intentionally lacks hardlink publication, so migration then uses O_EXCL direct publication with recovery
+// markers rather than an overwrite-capable rename race; that fallback can make an incomplete destination
+// visible during the copy, but the bound marker lets a retry distinguish it from pre-existing user data.
+// Existing differing destination data is never overwritten. Publication is idempotent, so a power loss can be
+// retried by simply calling this function again; journal and manifest files are diagnostics and their absence
+// must not block user-data migration.
 //
 // INI files are user configuration rather than opaque payload: their retired key namespace and internal-root
 // links are translated to canonical Caliza form in the destination copy only. INI files larger than 64 MiB are

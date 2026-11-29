@@ -131,6 +131,35 @@ std::string CoverPath(CoverFinder& finder, const GameInfo& g)
 	return finder.Best(g).path;
 }
 
+// A cover the web page may serve: a regular-sized file whose bytes really start as PNG or JPEG. The
+// extension alone is not enough here: a link in a covers folder must not turn this endpoint into a way
+// to read an unrelated file over the network, and an unbounded read can stall the one server thread.
+bool ReadCoverFile(const std::string& path, std::string& out, bool& is_png)
+{
+	constexpr size_t kMaxCoverBytes = 32u << 20;
+	FILE* f = std::fopen(path.c_str(), "rb");
+	if (!f)
+		return false;
+	out.clear();
+	char buf[4096]; // small: this runs on the server thread's stack
+	bool too_large = false;
+	size_t n;
+	while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+	{
+		if (out.size() + n > kMaxCoverBytes)
+		{
+			too_large = true;
+			break;
+		}
+		out.append(buf, n);
+	}
+	std::fclose(f);
+	is_png = out.size() >= 8 && std::memcmp(out.data(), "\x89PNG\r\n\x1a\n", 8) == 0;
+	const bool is_jpeg = out.size() >= 3 && static_cast<unsigned char>(out[0]) == 0xff &&
+						 static_cast<unsigned char>(out[1]) == 0xd8 && static_cast<unsigned char>(out[2]) == 0xff;
+	return !too_large && (is_png || is_jpeg);
+}
+
 std::string KvJson(const IniState& st)
 {
 	std::string out = "{";
@@ -904,14 +933,14 @@ void WebServer::ApiCover(const Request& req, Response& res)
 	std::vector<GameInfo> games;
 	const GameInfo* g = FindGame(QueryValue(req.query, "id"), games);
 	const std::string path = g ? CoverPath(Covers(), *g) : std::string();
-	if (path.empty() || !ReadFile(path, res.body))
+	bool is_png = false;
+	if (path.empty() || !ReadCoverFile(path, res.body, is_png))
 	{
 		res.status = 404;
 		res.body = Error("no cover");
 		return;
 	}
-	const std::string low = Lower(path);
-	res.type = low.size() > 4 && low.compare(low.size() - 4, 4, ".png") == 0 ? "image/png" : "image/jpeg";
+	res.type = is_png ? "image/png" : "image/jpeg";
 	res.cache = "private, max-age=600";
 }
 

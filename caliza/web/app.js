@@ -59,12 +59,12 @@ const strengthItem = (name, label) => item(calizaKey("Button" + name + "Pressure
 const comboItem = (key, label, def, pair) => item(calizaKey(key), label, "pick", def, { options: COMBO_BUTTONS, pair });
 
 const GROUPS = [
-  { title: "Library folders", tab: "settings", only: "global", items: [
-    item(calizaKey("GameFolders"), "Additional game folders", "text", "", { restart: true, placeholder: "/mnt/usb0/games;/mnt/ext1/PS2", hint: "Extra folders searched for game images, separated by semicolons. Caliza already checks its own library folders and compatible USB or extended-storage locations. Applies after restart." }),
-    item(calizaKey("BezelDir"), "Overlay image folder", "text", "", { placeholder: "/mnt/usb0/PS2/overlays", hint: "Optional first location for per-game overlay PNG files." }),
-    item(calizaKey("NfsShares"), "Network game shares", "text", "", { restart: true, placeholder: "nfs://192.168.1.10/volume1/PS2", hint: "Read-only NFS shares, separated by semicolons. Mounting happens when Caliza starts; the boot log records the result." }),
-    item(calizaKey("BiosFolder"), "BIOS folder", "text", "", { restart: true, placeholder: "/mnt/usb0/PS2/bios", hint: "Preferred location for a BIOS backup from your own console. Applies after restart." }),
-    item(calizaKey("CoversDir"), "Covers folder", "text", "", { placeholder: "/mnt/usb0/PS2/covers", hint: "Optional first location for custom cover images (<serial>.jpg/.png or <game name>.jpg/.png)." }),
+  { title: "Library folders", tab: "settings", items: [
+    item(calizaKey("GameFolders"), "Additional game folders", "text", "", { restart: true, placeholder: "/mnt/usb0/games;/mnt/ext1/PS2", only: "global", hint: "Extra folders searched for game images, separated by semicolons. Caliza already checks its own library folders and compatible USB or extended-storage locations. Applies after restart." }),
+    item(calizaKey("BezelDir"), "Overlay image folder", "text", "", { placeholder: "/mnt/usb0/PS2/overlays", only: "global", hint: "Optional first location for per-game overlay PNG files." }),
+    item(calizaKey("NfsShares"), "Network game shares", "text", "", { restart: true, placeholder: "nfs://192.168.1.10/volume1/PS2", only: "global", hint: "Read-only NFS shares, separated by semicolons. Mounting happens when Caliza starts; the boot log records the result." }),
+    item(calizaKey("BiosFolder"), "BIOS folder", "text", "", { restart: true, placeholder: "/mnt/usb0/PS2/bios", only: "global", hint: "Preferred location for a BIOS backup from your own console. Applies after restart." }),
+    item(calizaKey("CoversDir"), "Covers folder", "text", "", { placeholder: "/mnt/usb0/PS2/covers", only: "global", hint: "Optional first location for custom cover images (<serial>.jpg/.png or <game name>.jpg/.png)." }),
     item("Filenames/BIOS", "BIOS image", "text", "", { restart: true, placeholder: "Automatic", hint: "Exact BIOS file name from the configured BIOS folder. Leave empty for automatic selection. Applies when the game starts." }),
   ]},
   { title: "Library", tab: "settings", only: "game", items: [
@@ -171,7 +171,7 @@ const GROUPS = [
     item(calizaKey("DeadzoneRight"), "Right stick dead zone", "pick", "0", { options: DEADZONES, hint: "Increase this if the camera moves by itself." }),
   ]},
   { title: "Controller", tab: "controls", items: [
-    item(calizaKey("PauseCombo"), "In-game menu shortcut", "pick", "L3R3", { short: "Menu %", options: [["L3R3","L3 + R3"],["TouchHold","Touchpad (hold)"],["L1R1Options","L1 + R1 + Options"],["L1R1Touch","L1 + R1 + Touchpad"]], hint: "Controller shortcut that opens the in-game pause menu while playing." }),
+    item(calizaKey("PauseCombo"), "In-game menu shortcut", "pick", "L3R3", { only: "global", short: "Menu %", options: [["L3R3","L3 + R3"],["TouchHold","Touchpad (hold)"],["L1R1Options","L1 + R1 + Options"],["L1R1Touch","L1 + R1 + Touchpad"]], hint: "Controller shortcut that opens the in-game pause menu while playing." }),
     item(calizaKey("Rumble"), "Rumble", "toggle", "true", { short: "Rumble %" }),
     item(calizaKey("RumbleStrength"), "Rumble strength", "pick", "1", { options: [["0.25","25%"],["0.5","50%"],["0.75","75%"],["1","100%"],["1.25","125%"],["1.5","150%"],["2","200%"]] }),
     item(calizaKey("Multitap"), "Multitap", "seg", "0", { restart: true, cols: 3, options: [["0","Off"],["1","Port 1"],["2","Port 2"]], hint: "Enables additional local players in games that support a multitap. Applies when the game starts." }),
@@ -235,6 +235,11 @@ function pendingFor(scope) {
 function findGame(id) { return app.games.find((g) => g.id === id); }
 function allSettingsItems() { return GROUPS.flatMap((group) => group.items); }
 function findSettingItem(key) { return allSettingsItems().find((it) => it.key === key); }
+function settingVisibleInScope(it, scope) {
+  if (it.only === "global" && scope !== "@global") return false;
+  if (it.only === "game" && scope === "@global") return false;
+  return true;
+}
 
 function toast(message) {
   const el = $("toast");
@@ -470,7 +475,7 @@ function renderSettingRow(data, group, it, index, scope) {
   } else if (it.type === "pick") {
     control = selectHtml(it, eff, scope);
   } else if (it.type === "text") {
-    control = '<input class="input" type="text" data-action-input="text-setting" data-key="' + esc(it.key) + '" data-focus-id="setting-' + esc(scope + '-' + it.key) + '" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="240" placeholder="' + esc(it.placeholder || "") + '" value="' + esc(eff.from === "default" ? "" : eff.value) + '" aria-label="' + esc(it.label) + '">';
+    control = '<input class="input" type="text" data-action-input="text-setting" data-key="' + esc(it.key) + '" data-focus-id="setting-' + esc(scope + '-' + it.key) + '" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="' + esc(it.placeholder || "") + '" value="' + esc(eff.from === "default" ? "" : eff.value) + '" aria-label="' + esc(it.label) + '">';
   } else {
     const style = it.cols ? ' style="--choice-cols:' + it.cols + '"' : "";
     control = '<div class="choice-grid' + (it.cols ? "" : " wrap") + '"' + style + '>' + (it.options || []).map((option) => {
@@ -546,12 +551,14 @@ function renderSettingsEditor(data, scope, tab) {
     if (group.only === "global" && scope !== "@global") continue;
     if (group.only === "game" && scope === "@global") continue;
     html += '<section class="setting-section"><header><h2>' + esc(group.title) + '</h2>' + (group.hint ? '<p>' + esc(group.hint) + '</p>' : "") + '</header>';
-    group.items.forEach((it, index) => { html += renderSettingRow(data, group, it, index, scope); });
+    group.items.forEach((it, index) => {
+      if (settingVisibleInScope(it, scope)) html += renderSettingRow(data, group, it, index, scope);
+    });
     html += '</section>';
   }
   if (tab === "settings") html += renderPatchList(data);
   if (tab === "controls") {
-    const hasOwn = GROUPS.filter((g) => g.tab === "controls").flatMap((g) => g.items).some((it) => data.values && data.values[it.key] !== undefined);
+    const hasOwn = GROUPS.filter((g) => g.tab === "controls").flatMap((g) => g.items).some((it) => settingVisibleInScope(it, scope) && data.values && data.values[it.key] !== undefined);
     const armed = app.confirmations.get("controls-reset-" + scope) === true;
     html += '<div class="empty-actions"><button class="button ghost" type="button" data-action="reset-controls" data-focus-id="reset-controls" ' + (hasOwn ? "" : "disabled") + '>' + (armed ? "Confirm control reset" : scope === "@global" ? "Reset controls here" : "Follow all-games controls") + '</button></div>';
   }
@@ -559,8 +566,13 @@ function renderSettingsEditor(data, scope, tab) {
   return '<div class="settings-stack">' + html + '</div>';
 }
 
-function ensureSettings(scope) {
-  if (app.settingsCache.has(scope) || app.settingsPromises.has(scope)) return;
+function ensureSettings(scope, force = false) {
+  if (app.settingsPromises.has(scope)) return;
+  if (!force && app.settingsCache.has(scope)) return;
+  if (force) {
+    app.settingsCache.delete(scope);
+    app.settingsErrors.delete(scope);
+  }
   const promise = api("/api/settings?id=" + enc(scope)).then((data) => {
     app.settingsCache.set(scope, data);
     app.settingsErrors.delete(scope);
@@ -820,8 +832,8 @@ function setSetting(scope, key, value, options = {}) {
 }
 function setPatch(data, scope, kind, name, on) {
   const list = kind === "patch" ? data.patches : data.cheats;
-  const entry = (list || []).find((x) => x.name === name);
-  if (entry) entry.enabled = on;
+  for (const entry of list || [])
+    if (entry.name === name) entry.enabled = on;
   pendingFor(scope).set(kind + ":" + name, on);
   if (kind === "cheat") {
     if (on) {
@@ -901,6 +913,7 @@ function resetControls(scope) {
   const data = app.settingsCache.get(scope);
   if (!data) return;
   for (const it of GROUPS.filter((g) => g.tab === "controls").flatMap((g) => g.items)) {
+    if (!settingVisibleInScope(it, scope)) continue;
     if (data.values[it.key] !== undefined) {
       delete data.values[it.key];
       pendingFor(scope).set(it.key, null);
@@ -1050,7 +1063,8 @@ function bindDynamic(root) {
         const scope = settingsInView();
         if (!scope) return;
         const value = el.value.trim();
-        if (action === "text-setting" && value.includes("#")) { toast("A # cannot be used in this path"); render(); return; }
+        if (action === "text-setting" && value.includes("#")) { toast("A # cannot be used in this setting"); render(); return; }
+        if (action === "text-setting" && value.length > 200) { toast("This setting is limited to 200 characters"); render(); return; }
         setSetting(scope, el.dataset.key, action === "text-setting" && value === "" ? null : value);
       } else if (action === "memory-slot") memorySlotChoose(Number(el.dataset.slot), el.value);
       else if (action === "memory-scope") { app.memoryScope = el.value; ensureSettings(el.value); render(); }
@@ -1164,7 +1178,7 @@ function refreshCurrent() {
   else if (app.route.name === "memory") { app.cards = null; ensureCards(true); }
   else if (app.route.name === "discs") { app.discs = null; ensureDiscs(true); }
   else if (app.route.name === "diagnostics") { app.probe = undefined; ensureProbe(true); }
-  else if (settingsInView()) ensureSettings(settingsInView());
+  else if (settingsInView()) ensureSettings(settingsInView(), true);
 }
 function activateFocused() {
   const el = document.activeElement;

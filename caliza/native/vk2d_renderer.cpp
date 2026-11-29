@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace caliza
 {
@@ -21,6 +22,20 @@ struct PushBlock
 VkFormat TextureFormat(Texture2D::Format format)
 {
 	return format == Texture2D::Format::R8 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+uint64_t ExpectedTextureBytes(const Texture2D& texture)
+{
+	if (texture.width <= 0 || texture.height <= 0)
+		return 0;
+	return static_cast<uint64_t>(texture.width) * static_cast<uint64_t>(texture.height) *
+		(texture.format == Texture2D::Format::R8 ? 1u : 4u);
+}
+
+bool ValidTextureData(const Texture2D& texture)
+{
+	const uint64_t expected = ExpectedTextureBytes(texture);
+	return expected != 0 && expected == texture.pixels.size() && expected <= std::numeric_limits<VkDeviceSize>::max();
 }
 } // namespace
 
@@ -58,15 +73,32 @@ bool Vk2DRenderer::CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Buf
 	allocate.allocationSize = requirements.size;
 	allocate.memoryTypeIndex = MemoryType(requirements.memoryTypeBits,
 		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	constexpr VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	if (allocate.memoryTypeIndex == UINT32_MAX ||
+		(m_memory_properties.memoryTypes[allocate.memoryTypeIndex].propertyFlags & required) != required)
+	{
+		DestroyBuffer(out);
+		m_error = "no host-visible coherent memory type for buffer";
+		return false;
+	}
 	result = m_vk->vkAllocateMemory(m_device, &allocate, nullptr, &out.memory);
 	if (result != VK_SUCCESS)
+	{
+		DestroyBuffer(out);
 		return Fail("vkAllocateMemory(buffer)", result);
+	}
 	result = m_vk->vkBindBufferMemory(m_device, out.buffer, out.memory, 0);
 	if (result != VK_SUCCESS)
+	{
+		DestroyBuffer(out);
 		return Fail("vkBindBufferMemory", result);
+	}
 	result = m_vk->vkMapMemory(m_device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped);
 	if (result != VK_SUCCESS)
+	{
+		DestroyBuffer(out);
 		return Fail("vkMapMemory", result);
+	}
 	out.size = size;
 	return true;
 }
@@ -105,10 +137,16 @@ bool Vk2DRenderer::CreateImage(uint32_t width, uint32_t height, VkFormat format,
 	allocate.memoryTypeIndex = MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 	result = m_vk->vkAllocateMemory(m_device, &allocate, nullptr, &out.memory);
 	if (result != VK_SUCCESS)
+	{
+		DestroyTexture(out);
 		return Fail("vkAllocateMemory(texture)", result);
+	}
 	result = m_vk->vkBindImageMemory(m_device, out.image, out.memory, 0);
 	if (result != VK_SUCCESS)
+	{
+		DestroyTexture(out);
 		return Fail("vkBindImageMemory(texture)", result);
+	}
 	VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	view.image = out.image;
 	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -116,7 +154,10 @@ bool Vk2DRenderer::CreateImage(uint32_t width, uint32_t height, VkFormat format,
 	view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 	result = m_vk->vkCreateImageView(m_device, &view, nullptr, &out.view);
 	if (result != VK_SUCCESS)
+	{
+		DestroyTexture(out);
 		return Fail("vkCreateImageView(texture)", result);
+	}
 	out.width = width;
 	out.height = height;
 	return true;
@@ -184,12 +225,20 @@ bool Vk2DRenderer::OneShotCommands(bool (*record)(void*, VkCommandBuffer), void*
 
 bool Vk2DRenderer::UploadTexture(const Texture2D& source, GpuTexture& out)
 {
+	if (!ValidTextureData(source))
+	{
+		m_error = "texture pixel data does not match its dimensions";
+		return false;
+	}
 	if (!CreateImage(static_cast<uint32_t>(source.width), static_cast<uint32_t>(source.height), TextureFormat(source.format), out))
 		return false;
 	Buffer staging;
 	const VkDeviceSize bytes = static_cast<VkDeviceSize>(source.pixels.size());
 	if (!CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging))
+	{
+		DestroyTexture(out);
 		return false;
+	}
 	std::memcpy(staging.mapped, source.pixels.data(), static_cast<size_t>(bytes));
 	struct Upload
 	{
@@ -213,6 +262,8 @@ bool Vk2DRenderer::UploadTexture(const Texture2D& source, GpuTexture& out)
 	};
 	const bool ok = OneShotCommands(record, &upload);
 	DestroyBuffer(staging);
+	if (!ok)
+		DestroyTexture(out);
 	return ok;
 }
 
@@ -221,23 +272,65 @@ Vk2DRenderer::GpuTexture* Vk2DRenderer::EnsureTexture(const Texture2D* texture)
 	if (!texture)
 		texture = m_neutral;
 	if (!texture)
+	{
+		m_error = "no neutral texture is set";
 		return nullptr;
+	}
 	auto it = m_textures.find(texture);
 	if (it != m_textures.end())
+	{
+		if (it->second.revision == texture->revision)
+		{
+			it->second.last_used = m_frame_index;
+			return &it->second;
+		}
+		WaitIdle();
+		GpuTexture fresh;
+		if (!UploadTexture(*texture, fresh))
+			return nullptr;
+		const VkDescriptorSet reused = it->second.descriptor;
+		m_texture_bytes = it->second.bytes >= m_texture_bytes ? 0 : m_texture_bytes - it->second.bytes;
+		DestroyTexture(it->second);
+		fresh.descriptor = reused;
+		fresh.revision = texture->revision;
+		fresh.last_used = m_frame_index;
+		VkDescriptorImageInfo image = {};
+		image.sampler = m_sampler;
+		image.imageView = fresh.view;
+		image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+		write.dstSet = fresh.descriptor;
+		write.dstBinding = 0;
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		write.pImageInfo = &image;
+		m_vk->vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
+		it->second = fresh;
+		m_texture_bytes += fresh.bytes;
 		return &it->second;
+	}
 	GpuTexture gpu;
 	if (!UploadTexture(*texture, gpu))
 		return nullptr;
-	VkDescriptorSetAllocateInfo allocate = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-	allocate.descriptorPool = m_descriptor_pool;
-	allocate.descriptorSetCount = 1;
-	allocate.pSetLayouts = &m_texture_layout;
-	VkResult result = m_vk->vkAllocateDescriptorSets(m_device, &allocate, &gpu.descriptor);
-	if (result != VK_SUCCESS)
+	gpu.revision = texture->revision;
+	if (!m_free_descriptors.empty())
 	{
-		Fail("vkAllocateDescriptorSets(texture)", result);
-		DestroyTexture(gpu);
-		return nullptr;
+		gpu.descriptor = m_free_descriptors.back();
+		m_free_descriptors.pop_back();
+	}
+	else
+	{
+		VkDescriptorSetAllocateInfo allocate = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+		allocate.descriptorPool = m_descriptor_pool;
+		allocate.descriptorSetCount = 1;
+		allocate.pSetLayouts = &m_texture_layout;
+		VkResult result = m_vk->vkAllocateDescriptorSets(m_device, &allocate, &gpu.descriptor);
+		if (result != VK_SUCCESS)
+		{
+			Fail("vkAllocateDescriptorSets(texture)", result);
+			DestroyTexture(gpu);
+			return nullptr;
+		}
 	}
 	VkDescriptorImageInfo image = {};
 	image.sampler = m_sampler;
@@ -250,9 +343,45 @@ Vk2DRenderer::GpuTexture* Vk2DRenderer::EnsureTexture(const Texture2D* texture)
 	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 	write.pImageInfo = &image;
 	m_vk->vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
+	gpu.bytes = texture->pixels.size();
+	gpu.last_used = m_frame_index;
+	m_texture_bytes += gpu.bytes;
 	const auto [inserted, inserted_ok] = m_textures.emplace(texture, gpu);
 	(void)inserted_ok;
 	return &inserted->second;
+}
+
+void Vk2DRenderer::EvictTextureCache()
+{
+	if (m_texture_bytes <= kMaxTextureCacheBytes && m_textures.size() <= kMaxTextureCacheEntries)
+		return;
+	struct Candidate
+	{
+		const Texture2D* key = nullptr;
+		uint64_t last_used = 0;
+	};
+	std::vector<Candidate> candidates;
+	for (const auto& entry : m_textures)
+	{
+		if (entry.first == m_neutral || entry.second.last_used + 1 >= m_frame_index)
+			continue;
+		candidates.push_back({entry.first, entry.second.last_used});
+	}
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.last_used < b.last_used; });
+	for (const Candidate& candidate : candidates)
+	{
+		if (m_texture_bytes <= kMaxTextureCacheBytes && m_textures.size() <= kMaxTextureCacheEntries)
+			break;
+		auto it = m_textures.find(candidate.key);
+		if (it == m_textures.end())
+			continue;
+		const VkDescriptorSet descriptor = it->second.descriptor;
+		m_texture_bytes = it->second.bytes >= m_texture_bytes ? 0 : m_texture_bytes - it->second.bytes;
+		DestroyTexture(it->second);
+		if (descriptor)
+			m_free_descriptors.push_back(descriptor);
+		m_textures.erase(it);
+	}
 }
 
 bool Vk2DRenderer::CreateRenderResources()
@@ -265,7 +394,7 @@ bool Vk2DRenderer::CreateRenderResources()
 	attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	attachment.initialLayout = m_output_final_layout;
+	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	attachment.finalLayout = m_output_final_layout;
 	VkAttachmentReference color_reference = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
 	VkSubpassDescription subpass = {};
@@ -385,7 +514,10 @@ bool Vk2DRenderer::CreatePipeline()
 		return Fail("vkCreateShaderModule(vertex)", result);
 	result = module(caliza_spv_estratos2d_frag, sizeof(caliza_spv_estratos2d_frag), &fragment_module);
 	if (result != VK_SUCCESS)
+	{
+		m_vk->vkDestroyShaderModule(m_device, vertex_module, nullptr);
 		return Fail("vkCreateShaderModule(fragment)", result);
+	}
 	VkPipelineShaderStageCreateInfo stages[2] = {};
 	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -463,6 +595,12 @@ bool Vk2DRenderer::Init(fe::Vk* vk, VkPhysicalDevice physical_device, VkDevice d
 	VkImageLayout output_final_layout)
 {
 	Shutdown();
+	if (!vk || !physical_device || !device || !queue || width == 0 || height == 0 || output_format == VK_FORMAT_UNDEFINED ||
+		output_final_layout == VK_IMAGE_LAYOUT_UNDEFINED || output_images.empty())
+	{
+		m_error = "invalid renderer initialization parameters";
+		return false;
+	}
 	m_vk = vk;
 	m_physical = physical_device;
 	m_device = device;
@@ -485,6 +623,11 @@ bool Vk2DRenderer::Init(fe::Vk* vk, VkPhysicalDevice physical_device, VkDevice d
 
 bool Vk2DRenderer::SetNeutralTexture(const Texture2D* texture)
 {
+	if (!m_pipeline)
+	{
+		m_error = "renderer is not initialized";
+		return false;
+	}
 	m_neutral = texture;
 	return EnsureTexture(texture) != nullptr;
 }
@@ -544,6 +687,9 @@ void Vk2DRenderer::Shutdown()
 	m_physical = VK_NULL_HANDLE;
 	m_vk = nullptr;
 	m_neutral = nullptr;
+	m_free_descriptors.clear();
+	m_texture_bytes = 0;
+	m_frame_index = 0;
 }
 
 bool Vk2DRenderer::Render(const DrawList& draw, uint32_t output_index, VkSemaphore wait, VkSemaphore signal)
@@ -553,26 +699,66 @@ bool Vk2DRenderer::Render(const DrawList& draw, uint32_t output_index, VkSemapho
 		m_error = draw.Vertices().empty() ? "draw list is empty" : "renderer is not initialized";
 		return false;
 	}
+	const size_t vertex_count = draw.Vertices().size();
+	if (vertex_count > std::numeric_limits<VkDeviceSize>::max() / sizeof(DrawVertex))
+	{
+		m_error = "draw list vertex byte count overflows";
+		return false;
+	}
 	for (const DrawBatch& batch : draw.Batches())
 	{
-		if (!EnsureTexture(batch.texture))
+		if (batch.first > vertex_count || batch.count > vertex_count - batch.first ||
+			batch.count > std::numeric_limits<uint32_t>::max())
+		{
+			m_error = "draw batch is outside the vertex list";
 			return false;
+		}
 	}
+	const VkDeviceSize bytes = static_cast<VkDeviceSize>(vertex_count) * sizeof(DrawVertex);
 	Slot& slot = m_slots[m_slot];
 	m_slot = (m_slot + 1) % kSlots;
+	const auto recreate_fence = [&]() {
+		if (slot.fence)
+			m_vk->vkDestroyFence(m_device, slot.fence, nullptr);
+		slot.fence = VK_NULL_HANDLE;
+		VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+		fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+		if (m_vk->vkCreateFence(m_device, &fence, nullptr, &slot.fence) != VK_SUCCESS)
+			slot.fence = VK_NULL_HANDLE;
+	};
+	if (!slot.fence)
+		recreate_fence();
+	if (!slot.fence)
+	{
+		m_error = "could not recreate the frame fence";
+		return false;
+	}
 	VkResult result = m_vk->vkWaitForFences(m_device, 1, &slot.fence, VK_TRUE, UINT64_MAX);
 	if (result != VK_SUCCESS)
 		return Fail("vkWaitForFences", result);
-	result = m_vk->vkResetFences(m_device, 1, &slot.fence);
-	if (result != VK_SUCCESS)
-		return Fail("vkResetFences", result);
-	const size_t bytes = draw.Vertices().size() * sizeof(DrawVertex);
+	m_frame_index++;
+	for (const DrawBatch& batch : draw.Batches())
+	{
+		const Texture2D* key = batch.texture ? batch.texture : m_neutral;
+		auto existing = key ? m_textures.find(key) : m_textures.end();
+		if (existing != m_textures.end())
+			existing->second.last_used = m_frame_index;
+	}
+	EvictTextureCache();
+	for (const DrawBatch& batch : draw.Batches())
+	{
+		if (batch.count && !EnsureTexture(batch.texture))
+			return false;
+	}
 	if (bytes > slot.vertices.size)
 	{
-		m_error = "draw list exceeds the per-frame vertex buffer";
-		return false;
+		Buffer replacement;
+		if (!CreateBuffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, replacement))
+			return false;
+		DestroyBuffer(slot.vertices);
+		slot.vertices = replacement;
 	}
-	std::memcpy(slot.vertices.mapped, draw.Vertices().data(), bytes);
+	std::memcpy(slot.vertices.mapped, draw.Vertices().data(), static_cast<size_t>(bytes));
 	result = m_vk->vkResetCommandBuffer(slot.command, 0);
 	if (result != VK_SUCCESS)
 		return Fail("vkResetCommandBuffer", result);
@@ -599,20 +785,32 @@ bool Vk2DRenderer::Render(const DrawList& draw, uint32_t output_index, VkSemapho
 	m_vk->vkCmdPushConstants(slot.command, m_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(push), &push);
 	for (const DrawBatch& batch : draw.Batches())
 	{
-		const GpuTexture* texture = EnsureTexture(batch.texture);
-		if (!texture)
+		if (!batch.count)
+			continue;
+		const Texture2D* key = batch.texture ? batch.texture : m_neutral;
+		const auto texture_it = key ? m_textures.find(key) : m_textures.end();
+		if (texture_it == m_textures.end())
+		{
+			m_error = "a texture was evicted while recording";
 			return false;
+		}
 		const VkBuffer buffers[] = {slot.vertices.buffer};
-		const VkDeviceSize offsets[] = {batch.first * sizeof(DrawVertex)};
+		const VkDeviceSize offsets[] = {static_cast<VkDeviceSize>(batch.first) * sizeof(DrawVertex)};
 		m_vk->vkCmdBindVertexBuffers(slot.command, 0, 1, buffers, offsets);
 		m_vk->vkCmdBindDescriptorSets(slot.command, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline_layout, 0, 1,
-			&texture->descriptor, 0, nullptr);
+			&texture_it->second.descriptor, 0, nullptr);
 		m_vk->vkCmdDraw(slot.command, static_cast<uint32_t>(batch.count), 1, 0, 0);
 	}
 	m_vk->vkCmdEndRenderPass(slot.command);
 	result = m_vk->vkEndCommandBuffer(slot.command);
 	if (result != VK_SUCCESS)
 		return Fail("vkEndCommandBuffer", result);
+	result = m_vk->vkResetFences(m_device, 1, &slot.fence);
+	if (result != VK_SUCCESS)
+	{
+		recreate_fence();
+		return Fail("vkResetFences", result);
+	}
 	const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
 	if (wait)
@@ -630,7 +828,10 @@ bool Vk2DRenderer::Render(const DrawList& draw, uint32_t output_index, VkSemapho
 	submit.pCommandBuffers = &slot.command;
 	result = m_vk->vkQueueSubmit(m_queue, 1, &submit, slot.fence);
 	if (result != VK_SUCCESS)
+	{
+		recreate_fence();
 		return Fail("vkQueueSubmit", result);
+	}
 	slot.submitted = true;
 	return true;
 }

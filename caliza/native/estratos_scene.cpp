@@ -124,13 +124,30 @@ std::string Capitalized(std::string text)
 		text[0] = static_cast<char>(text[0] - 'a' + 'A');
 	return text;
 }
+
+constexpr size_t kCoverCacheBytes = 64ull * 1024 * 1024;
+
+bool ValidCoverTexture(const Texture2D& texture)
+{
+	if (texture.width <= 0 || texture.height <= 0)
+		return false;
+	const uint64_t pixels = static_cast<uint64_t>(texture.width) * static_cast<uint64_t>(texture.height) *
+		(texture.format == Texture2D::Format::R8 ? 1u : 4u);
+	return pixels == texture.pixels.size() && pixels <= kCoverCacheBytes;
+}
 } // namespace
 
 struct EstratosScene::CoverWorker
 {
+	struct Request
+	{
+		std::string path;
+		uint64_t generation = 0;
+	};
 	struct Result
 	{
 		std::string path;
+		uint64_t generation = 0;
 		bool ok = false;
 		Texture2D texture;
 	};
@@ -138,7 +155,7 @@ struct EstratosScene::CoverWorker
 	CoverLoader loader;
 	std::mutex mutex;
 	std::condition_variable cv;
-	std::deque<std::string> queue;
+	std::deque<Request> queue;
 	std::deque<Result> done;
 	bool stop = false;
 	std::thread thread;
@@ -159,11 +176,11 @@ struct EstratosScene::CoverWorker
 			thread.join();
 	}
 
-	void Enqueue(const std::string& path)
+	void Enqueue(const std::string& path, uint64_t generation)
 	{
 		{
 			std::lock_guard<std::mutex> lock(mutex);
-			queue.push_back(path);
+			queue.push_back({path, generation});
 		}
 		cv.notify_one();
 	}
@@ -182,19 +199,31 @@ struct EstratosScene::CoverWorker
 	{
 		for (;;)
 		{
-			std::string path;
+			Request request;
 			{
 				std::unique_lock<std::mutex> lock(mutex);
 				cv.wait(lock, [this] { return stop || !queue.empty(); });
 				if (stop)
 					return;
-				path = std::move(queue.front());
+				request = std::move(queue.front());
 				queue.pop_front();
 			}
 			Result result;
-			result.path = path;
-			result.ok = loader && loader(path, result.texture) && result.texture.width > 0 && result.texture.height > 0 &&
-				!result.texture.pixels.empty();
+			result.path = request.path;
+			result.generation = request.generation;
+#if defined(__cpp_exceptions)
+			try
+			{
+				result.ok = loader && loader(request.path, result.texture) && ValidCoverTexture(result.texture);
+			}
+			catch (...)
+			{
+				result.ok = false;
+				result.texture = Texture2D();
+			}
+#else
+			result.ok = loader && loader(request.path, result.texture) && ValidCoverTexture(result.texture);
+#endif
 			std::lock_guard<std::mutex> lock(mutex);
 			done.push_back(std::move(result));
 		}
@@ -214,10 +243,79 @@ void EstratosScene::SetCoverLoader(CoverLoader loader, bool async)
 	m_cover_worker.reset();
 	m_pending_covers.clear();
 	m_failed_covers.clear();
+	m_cover_generation++;
 	m_cover_loader = std::move(loader);
 	m_cover_async = async;
 	if (m_cover_loader && m_cover_async)
 		m_cover_worker = std::make_unique<CoverWorker>(m_cover_loader);
+}
+
+const Texture2D* EstratosScene::StoreLoadedCover(const std::string& key, Texture2D&& texture)
+{
+	const size_t bytes = texture.pixels.size();
+	auto it = m_loaded_covers.find(key);
+	if (it == m_loaded_covers.end())
+	{
+		const auto [inserted, inserted_ok] = m_loaded_covers.emplace(key, std::move(texture));
+		(void)inserted_ok;
+		m_cover_bytes += bytes;
+		return &inserted->second;
+	}
+	if (!it->second.pixels.empty())
+		return &it->second;
+	const uint64_t next_rev = it->second.revision + 1;
+	it->second = std::move(texture);
+	it->second.revision = next_rev;
+	m_cover_bytes += bytes;
+	return &it->second;
+}
+
+void EstratosScene::TouchCover(const Texture2D* texture)
+{
+	if (texture)
+		m_cover_last_used[texture] = m_cover_epoch;
+}
+
+void EstratosScene::ReleaseCoverPixels(Texture2D& texture)
+{
+	if (texture.pixels.empty())
+		return;
+	const size_t bytes = texture.pixels.size();
+	std::vector<uint8_t>().swap(texture.pixels);
+	m_cover_bytes = bytes >= m_cover_bytes ? 0 : m_cover_bytes - bytes;
+}
+
+void EstratosScene::EvictCoverCaches()
+{
+	if (m_cover_bytes <= kCoverCacheBytes)
+		return;
+	struct Candidate
+	{
+		uint64_t last_used = 0;
+		Texture2D* texture = nullptr;
+	};
+	std::vector<Candidate> candidates;
+	const auto collect = [&](std::map<std::string, Texture2D>& textures) {
+		for (auto& entry : textures)
+		{
+			if (entry.second.pixels.empty())
+				continue;
+			const Texture2D* texture = &entry.second;
+			const auto used = m_cover_last_used.find(texture);
+			const uint64_t last_used = used == m_cover_last_used.end() ? 0 : used->second;
+			if (last_used + 1 < m_cover_epoch)
+				candidates.push_back({last_used, &entry.second});
+		}
+	};
+	collect(m_loaded_covers);
+	collect(m_covers);
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.last_used < b.last_used; });
+	for (Candidate& candidate : candidates)
+	{
+		if (m_cover_bytes <= kCoverCacheBytes)
+			break;
+		ReleaseCoverPixels(*candidate.texture);
+	}
 }
 
 void EstratosScene::DrainLoadedCovers()
@@ -230,8 +328,8 @@ void EstratosScene::DrainLoadedCovers()
 	{
 		m_pending_covers.erase(item.path);
 		if (item.ok)
-			m_loaded_covers.emplace(item.path, std::move(item.texture));
-		else
+			StoreLoadedCover(item.path, std::move(item.texture));
+		else if (item.generation == m_cover_generation)
 			m_failed_covers.insert(item.path);
 	}
 }
@@ -239,6 +337,7 @@ void EstratosScene::DrainLoadedCovers()
 void EstratosScene::ClearFailedCovers()
 {
 	m_failed_covers.clear();
+	m_cover_generation++;
 }
 
 bool EstratosScene::InitFonts(const uint8_t* text_font, size_t text_size, const uint8_t* icon_font, size_t icon_size)
@@ -267,34 +366,60 @@ const Texture2D* EstratosScene::CoverFor(const std::string& key, const std::stri
 	{
 		DrainLoadedCovers();
 		auto loaded = m_loaded_covers.find(key);
-		if (loaded != m_loaded_covers.end())
+		if (loaded != m_loaded_covers.end() && !loaded->second.pixels.empty())
+		{
+			TouchCover(&loaded->second);
 			return &loaded->second;
+		}
 		if (m_failed_covers.find(key) == m_failed_covers.end())
 		{
 			if (m_cover_worker)
 			{
 				if (m_pending_covers.insert(key).second)
-					m_cover_worker->Enqueue(key);
+					m_cover_worker->Enqueue(key, m_cover_generation);
 			}
 			else
 			{
 				Texture2D decoded;
-				if (m_cover_loader(key, decoded) && decoded.width > 0 && decoded.height > 0 && !decoded.pixels.empty())
+				bool decoded_ok = false;
+#if defined(__cpp_exceptions)
+				try
 				{
-					const auto [inserted, _] = m_loaded_covers.emplace(key, std::move(decoded));
-					(void)_;
-					return &inserted->second;
+					decoded_ok = m_cover_loader(key, decoded) && ValidCoverTexture(decoded);
+				}
+				catch (...)
+				{
+					decoded_ok = false;
+				}
+#else
+				decoded_ok = m_cover_loader(key, decoded) && ValidCoverTexture(decoded);
+#endif
+				if (decoded_ok)
+				{
+					const Texture2D* stored = StoreLoadedCover(key, std::move(decoded));
+					TouchCover(stored);
+					return stored;
 				}
 				m_failed_covers.insert(key);
 			}
 		}
 	}
-	const std::string cache_key = key + "|" + title;
+	const std::string cache_key = std::to_string(key.size()) + ":" + key + "|" + title;
 	auto it = m_covers.find(cache_key);
 	if (it != m_covers.end())
+	{
+		if (it->second.pixels.empty())
+		{
+			it->second = MakeProceduralCover(key, title);
+			m_cover_bytes += it->second.pixels.size();
+		}
+		TouchCover(&it->second);
 		return &it->second;
-	const auto [inserted, _] = m_covers.emplace(cache_key, MakeProceduralCover(key, title));
-	(void)_;
+	}
+	const auto [inserted, inserted_ok] = m_covers.emplace(cache_key, MakeProceduralCover(key, title));
+	(void)inserted_ok;
+	m_cover_bytes += inserted->second.pixels.size();
+	TouchCover(&inserted->second);
 	return &inserted->second;
 }
 
@@ -470,7 +595,7 @@ public:
 		m_l.width = width;
 		m_l.height = height;
 		m_l.scale = static_cast<float>(height) / 1080.0f;
-		const float requested = std::max(100u, view.accessibility.text_scale_percent) / 100.0f;
+		const float requested = std::min(200u, std::max(50u, view.accessibility.text_scale_percent)) / 100.0f;
 		m_l.text = m_l.scale * requested;
 		m_l.safe_x = width * kSafeFraction;
 		m_l.safe_y = height * kSafeFraction;
@@ -582,7 +707,7 @@ private:
 
 	float S(float value) const { return value * m_l.scale; }
 	// Scales layout that holds text: grows with the accessibility text size, within reason.
-	float T(float value) const { return value * std::min(m_l.text, m_l.scale * 1.6f); }
+	float T(float value) const { return value * std::min(m_l.text, m_l.scale * 2.0f); }
 
 	// ---------------------------------------------------------------------------------------------------------------
 	// Primitives
@@ -591,18 +716,22 @@ private:
 
 	std::string Ellipsize(const std::string& text, float px, float max_width) const
 	{
-		if (max_width <= 0 || Width(text, px) <= max_width)
+		if (max_width < 0.0f || Width(text, px) <= max_width)
 			return text;
+		if (max_width == 0.0f)
+			return {};
 		static const std::string ellipsis = "…";
+		if (Width(ellipsis, px) > max_width)
+			return {};
 		size_t len = text.size();
 		while (len > 0)
 		{
+			len--;
 			while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xc0) == 0x80)
 				len--;
 			const std::string candidate = text.substr(0, len) + ellipsis;
 			if (Width(candidate, px) <= max_width)
 				return candidate;
-			len--;
 		}
 		return ellipsis;
 	}
@@ -618,10 +747,26 @@ private:
 	std::vector<std::string> Wrap(const std::string& text, float px, float max_width, size_t max_lines = 3) const
 	{
 		std::vector<std::string> lines;
-		std::istringstream words(text);
-		std::string word, line;
-		while (words >> word && lines.size() < max_lines)
+		if (max_lines == 0 || max_width <= 0.0f)
+			return lines;
+		std::istringstream stream(text);
+		std::vector<std::string> words;
+		for (std::string word; stream >> word;)
+			words.push_back(word);
+		std::string line;
+		for (size_t i = 0; i < words.size(); i++)
 		{
+			const std::string& word = words[i];
+			if (Width(word, px) > max_width)
+			{
+				if (!line.empty())
+				{
+					lines.push_back(line);
+					line.clear();
+				}
+				lines.push_back(Ellipsize(word, px, max_width));
+				break;
+			}
 			const std::string candidate = line.empty() ? word : line + " " + word;
 			if (!line.empty() && Width(candidate, px) > max_width)
 			{
@@ -631,10 +776,17 @@ private:
 			else
 				line = candidate;
 		}
-		if (!line.empty() && lines.size() < max_lines)
+		if (!line.empty())
 			lines.push_back(line);
-		if (!lines.empty() && words >> word)
+		if (lines.size() > max_lines)
+		{
+			lines.resize(max_lines);
 			lines.back() = Ellipsize(lines.back() + " …", px, max_width);
+		}
+		else if (lines.empty() && !words.empty())
+		{
+			lines.push_back(Ellipsize(words.front(), px, max_width));
+		}
 		return lines;
 	}
 
@@ -977,7 +1129,7 @@ private:
 
 	void ImageCover(const Texture2D* texture, float x, float y, float w, float h, Color tint = {}, bool reflect = false)
 	{
-		if (!texture || texture->width <= 0 || texture->height <= 0)
+		if (!texture || texture->width <= 0 || texture->height <= 0 || w <= 0.0f || h <= 0.0f)
 			return;
 		const float source_aspect = static_cast<float>(texture->width) / static_cast<float>(texture->height);
 		const float target_aspect = w / std::max(1.0f, h);
@@ -1015,6 +1167,8 @@ private:
 	void Row(const UiEntry& entry, float x, float y, float w, float h,
 		DetailMode detail_mode = kDetailAlways, float label_px = 0.0f)
 	{
+		if (w <= 0.0f || h <= 0.0f)
+			return;
 		const float px = label_px > 0.0f ? label_px : m_l.body;
 		if (m_view.high_contrast && !m_list_layer)
 			m_out.AddRoundedRect(x, y, w, h, S(6.0f), HexColor(0x01020A, 0.88f));
@@ -1039,7 +1193,7 @@ private:
 		const float value_natural = value.empty() ? 0.0f : Width(value, value_px);
 		const float value_text = std::min(w * 0.45f, value_natural);
 		const float value_width = value.empty() ? 0.0f : value_text + S(28.0f);
-		const float label_width = w - (tx - x) - value_width - S(24.0f);
+		const float label_width = std::max(0.0f, w - (tx - x) - value_width - S(24.0f));
 		const bool show_detail = !entry.detail.empty() &&
 			(detail_mode == kDetailAlways || (detail_mode == kDetailFocused && entry.focused));
 		const float label_base = show_detail ? y + h * 0.5f - S(2.0f) : y + h * 0.5f + px * 0.36f;
@@ -1515,15 +1669,20 @@ private:
 		if (m_view.library_view == LibraryViewMode::Fan)
 		{
 			// Perspective Cover Fan (Abanico): centered hero cover with stepped flanking covers and glass reflection.
-			const float avail_h = body_bottom - body_top;
+			const float avail_h = std::max(0.0f, body_bottom - body_top);
 			const float center_h = std::min(S(460.0f), avail_h * 0.64f);
 			const float center_w = center_h * 0.72f;
 			const float center_x = left + width * 0.5f;
 			const float center_y = body_top + center_h * 0.5f + S(12.0f);
-			const float smooth_idx = Tween("fan:index", static_cast<float>(focused), 0.18f);
+			constexpr int kSpan = 4;
+			float smooth_idx = Tween("fan:index", static_cast<float>(focused), 0.18f);
+			if (std::fabs(smooth_idx - static_cast<float>(focused)) > static_cast<float>(kSpan + 1))
+			{
+				m_mo.tweens["fan:index"] = {static_cast<float>(focused), static_cast<float>(focused), m_now, 0.18f, m_mo.screen_since, true};
+				smooth_idx = static_cast<float>(focused);
+			}
 
 			const int n = static_cast<int>(m_view.tiles.size());
-			constexpr int kSpan = 4;
 			// Draw back-to-front: farthest offsets first, focused center last.
 			for (int dist = kSpan; dist >= 0; dist--)
 			{
@@ -1557,16 +1716,19 @@ private:
 			// Focused game metadata card below the fan.
 			const UiTile& active = m_view.tiles[static_cast<size_t>(focused)];
 			const float info_y = center_y + center_h * 0.5f + S(64.0f);
-			Text(active.title, center_x, info_y, m_l.body * 1.25f, kText, 0.30f, 1, width * 0.78f);
+			if (info_y <= body_bottom)
+				Text(active.title, center_x, info_y, m_l.body * 1.25f, kText, 0.30f, 1, width * 0.78f);
 			const std::string sub = !active.meta.empty() ? active.meta : active.subtitle;
-			if (!sub.empty())
-				Text(sub, center_x, info_y + m_l.small * 1.65f, m_l.small, kIce, 0.05f, 1, width * 0.75f);
-			if (!active.badges.empty())
+			const float sub_y = info_y + m_l.small * 1.65f;
+			if (!sub.empty() && sub_y <= body_bottom)
+				Text(sub, center_x, sub_y, m_l.small, kIce, 0.05f, 1, width * 0.75f);
+			const float badges_y = info_y + m_l.small * 3.1f;
+			if (!active.badges.empty() && badges_y <= body_bottom)
 			{
 				std::string joined;
 				for (const std::string& b : active.badges)
 					joined += (joined.empty() ? "" : "  ·  ") + b;
-				Text(joined, center_x, info_y + m_l.small * 3.1f, m_l.small * 0.90f, kTextDim, 0.0f, 1, width * 0.75f);
+				Text(joined, center_x, badges_y, m_l.small * 0.90f, kTextDim, 0.0f, 1, width * 0.75f);
 			}
 			return;
 		}
@@ -1593,25 +1755,34 @@ private:
 
 			const UiTile& active = m_view.tiles[static_cast<size_t>(focused)];
 			const float rx = left + list_w + S(64.0f);
-			const float rw = m_l.right - rx;
-			const float cover_h = std::min(S(460.0f), (body_bottom - body_top) * 0.66f);
-			const float cover_w = cover_h * 0.72f;
+			const float rw = std::max(0.0f, m_l.right - rx);
+			float cover_h = std::min(S(460.0f), std::max(0.0f, body_bottom - body_top) * 0.66f);
+			float cover_w = cover_h * 0.72f;
+			if (cover_w > rw)
+			{
+				cover_w = rw;
+				cover_h = cover_w / 0.72f;
+			}
 			const float cover_x = rx + (rw - cover_w) * 0.5f;
 			const float cover_y = body_top + S(6.0f);
 			const Texture2D* cover = m_scene.CoverFor(active.cover_key, active.title);
 			ImageCover(cover, cover_x, cover_y, cover_w, cover_h, Color{}, true);
-			TileFocus(cover_x, cover_y, cover_w, cover_h);
+			if (cover_w > 0.0f && cover_h > 0.0f)
+				TileFocus(cover_x, cover_y, cover_w, cover_h);
 			const float ty = cover_y + cover_h + S(58.0f);
-			Text(active.title, rx + rw * 0.5f, ty, m_l.body * 1.15f, kText, 0.25f, 1, rw);
+			if (ty <= body_bottom)
+				Text(active.title, rx + rw * 0.5f, ty, m_l.body * 1.15f, kText, 0.25f, 1, rw);
 			const std::string sub = !active.meta.empty() ? active.meta : active.subtitle;
-			if (!sub.empty())
-				Text(sub, rx + rw * 0.5f, ty + m_l.small * 1.6f, m_l.small, kIce, 0.05f, 1, rw);
-			if (!active.badges.empty())
+			const float sub_y = ty + m_l.small * 1.6f;
+			if (!sub.empty() && sub_y <= body_bottom)
+				Text(sub, rx + rw * 0.5f, sub_y, m_l.small, kIce, 0.05f, 1, rw);
+			const float badges_y = ty + m_l.small * 3.0f;
+			if (!active.badges.empty() && badges_y <= body_bottom)
 			{
 				std::string joined;
 				for (const std::string& b : active.badges)
 					joined += (joined.empty() ? "" : "  ·  ") + b;
-				Text(joined, rx + rw * 0.5f, ty + m_l.small * 3.0f, m_l.small * 0.90f, kTextDim, 0.0f, 1, rw);
+				Text(joined, rx + rw * 0.5f, badges_y, m_l.small * 0.90f, kTextDim, 0.0f, 1, rw);
 			}
 			return;
 		}
@@ -1674,16 +1845,27 @@ private:
 
 	void PaintGameDetail()
 	{
-		const float cover_h = std::min(S(560.0f), ContentBottom() - ContentTop() - S(150.0f));
-		const float cover_w = cover_h * 0.75f;
+		const float top = ContentTop();
+		const float bottom = ContentBottom();
+		const float content_h = std::max(0.0f, bottom - top);
+		float cover_h = std::min(S(560.0f), std::max(0.0f, content_h - S(30.0f)) / 1.30f);
+		float cover_w = cover_h * 0.75f;
 		const float cx = m_l.safe_x + S(20.0f);
-		const float cy = ContentTop() + S(10.0f);
-		const std::string key = m_view.hero_cover_key.empty() ? "proc:" + m_view.title : m_view.hero_cover_key;
-		const Texture2D* cover = m_scene.CoverFor(key, m_view.hero_title.empty() ? m_view.title : m_view.hero_title);
-		ImageCover(cover, cx, cy, cover_w, cover_h, Color{}, true);
-		const float x = cx + cover_w + S(90.0f);
-		const float w = std::min(S(820.0f), m_l.right - x);
-		List(m_view.items, x, ContentTop() + S(10.0f), w, T(88.0f), S(8.0f), ContentBottom(), kDetailAlways);
+		const float cy = top + S(10.0f);
+		const float narrow_cover_limit = m_l.right - m_l.safe_x - S(110.0f) - S(360.0f);
+		const bool draw_cover = narrow_cover_limit >= S(120.0f) && cover_w > 0.0f;
+		float x = cx;
+		if (draw_cover)
+		{
+			cover_w = std::min(cover_w, narrow_cover_limit);
+			cover_h = cover_w / 0.75f;
+			const std::string key = m_view.hero_cover_key.empty() ? "proc:" + m_view.title : m_view.hero_cover_key;
+			const Texture2D* cover = m_scene.CoverFor(key, m_view.hero_title.empty() ? m_view.title : m_view.hero_title);
+			ImageCover(cover, cx, cy, cover_w, cover_h, Color{}, true);
+			x += cover_w + S(90.0f);
+		}
+		const float w = std::min(S(820.0f), std::max(0.0f, m_l.right - x));
+		List(m_view.items, x, top + S(10.0f), w, T(88.0f), S(8.0f), bottom, kDetailAlways);
 	}
 
 	void PaintTexturePacks()
@@ -1692,7 +1874,10 @@ private:
 		const float bottom = ContentBottom() - (m_view.status.empty() ? 0.0f : m_l.small * 2.0f);
 		List(m_view.items, m_l.safe_x - S(10.0f), ContentTop(), w, T(76.0f), S(4.0f), bottom, kDetailAlways);
 		if (!m_view.status.empty())
+		{
+			m_status_shown = true;
 			Text(m_view.status, m_l.safe_x, ContentBottom() - S(6.0f), m_l.small, kTextDim, 0, 0, w);
+		}
 	}
 
 	void PaintPause()
@@ -2170,9 +2355,11 @@ DrawList EstratosScene::Build(const UiView& view, uint32_t width, uint32_t heigh
 	out.Reserve(65536);
 	if (!m_ready)
 		return out;
+	m_cover_epoch++;
 	DrainLoadedCovers();
 	Painter painter(*this, out, view, width, height, seconds);
 	painter.Paint();
+	EvictCoverCaches();
 	return out;
 }
 } // namespace caliza

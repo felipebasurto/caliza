@@ -4,12 +4,16 @@
 // FXAA anti-aliasing, clean deinterlacing (Auto) and VSync.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -31,6 +35,8 @@ namespace
 {
 std::atomic<bool> g_tune_running{false};
 std::atomic<bool> g_tune_cancel{false};
+std::mutex g_tune_thread_mtx;
+std::thread g_tune_thread;
 
 constexpr float kPassAvgSpeed = 98.0f;
 constexpr float kDipSpeed = 94.0f;
@@ -56,6 +62,16 @@ bool WriteRaw(const char* path, const std::string& out)
 	const std::string tmp = std::string(path) + ".smarttune.tmp";
 	FILE* f = std::fopen(tmp.c_str(), "w");
 	if (!f)
+	{
+		const std::string parent(path);
+		const size_t slash = parent.rfind('/');
+		if (slash != std::string::npos && slash > 0)
+		{
+			mkdir(parent.substr(0, slash).c_str(), 0777);
+			f = std::fopen(tmp.c_str(), "w");
+		}
+	}
+	if (!f)
 		return false;
 	const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size() && std::fflush(f) == 0;
 	std::fclose(f);
@@ -67,8 +83,18 @@ bool WriteRaw(const char* path, const std::string& out)
 	return std::rename(tmp.c_str(), path) == 0;
 }
 
+std::string TrimIniToken(std::string token)
+{
+	while (!token.empty() && (token.back() == ' ' || token.back() == '\t' || token.back() == '\r'))
+		token.pop_back();
+	size_t begin = 0;
+	while (begin < token.size() && (token[begin] == ' ' || token[begin] == '\t'))
+		begin++;
+	return token.substr(begin);
+}
+
 bool WriteIniKeyMap(const char* path, const std::string& original,
-	const std::vector<std::pair<std::string, std::string>>& updates)
+	const std::vector<std::pair<std::string, std::string>>& updates, const std::vector<std::string>& removals = {})
 {
 	auto canonical_line_key = [](const std::string& raw) {
 		if (raw.find('/') != std::string::npos)
@@ -86,41 +112,49 @@ bool WriteIniKeyMap(const char* path, const std::string& original,
 			eol = original.size();
 		const std::string line = original.substr(pos, eol - pos);
 		int matched = -1;
+		bool removed = false;
 		const size_t eq = line.find('=');
 		if (eq != std::string::npos)
 		{
-			std::string key = line.substr(0, eq);
-			while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
-				key.pop_back();
-			size_t b = 0;
-			while (b < key.size() && (key[b] == ' ' || key[b] == '\t'))
-				b++;
-			key = key.substr(b);
+			const std::string key = TrimIniToken(line.substr(0, eq));
 			std::string stripped = key;
 			if (stripped.compare(0, 11, "EmuCore/GS/") == 0)
 				stripped.erase(0, 11);
-			for (size_t i = 0; i < updates.size(); ++i)
-			{
-				if (key == updates[i].first || stripped == updates[i].first || key == canonical_line_key(updates[i].first))
+			auto key_matches = [&](const std::string& target) {
+				return key == target || stripped == target || key == canonical_line_key(target);
+			};
+			for (const std::string& target : removals)
+				if (key_matches(target))
 				{
-					matched = static_cast<int>(i);
+					removed = true;
 					break;
 				}
-			}
+			if (!removed)
+				for (size_t i = 0; i < updates.size(); ++i)
+				{
+					if (key_matches(updates[i].first))
+					{
+						matched = static_cast<int>(i);
+						break;
+					}
+				}
 		}
-		if (matched >= 0)
+		if (!removed)
 		{
-			if (!written[static_cast<size_t>(matched)])
+			if (matched >= 0)
 			{
-				out += canonical_line_key(updates[static_cast<size_t>(matched)].first) + " = " +
-					updates[static_cast<size_t>(matched)].second + "\n";
-				written[static_cast<size_t>(matched)] = true;
+				if (!written[static_cast<size_t>(matched)])
+				{
+					out += canonical_line_key(updates[static_cast<size_t>(matched)].first) + " = " +
+						updates[static_cast<size_t>(matched)].second + "\n";
+					written[static_cast<size_t>(matched)] = true;
+				}
 			}
-		}
-		else
-		{
-			out += line;
-			out += '\n';
+			else
+			{
+				out += line;
+				out += '\n';
+			}
 		}
 		pos = eol + 1;
 	}
@@ -128,6 +162,23 @@ bool WriteIniKeyMap(const char* path, const std::string& original,
 		if (!written[i])
 			out += canonical_line_key(updates[i].first) + " = " + updates[i].second + "\n";
 	return WriteRaw(path, out);
+}
+
+std::optional<std::string> ReadIniValue(const std::string& text, const std::string& wanted_key)
+{
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		const std::string line = text.substr(pos, eol - pos);
+		const size_t eq = line.find('=');
+		if (eq != std::string::npos && TrimIniToken(line.substr(0, eq)) == wanted_key)
+			return TrimIniToken(line.substr(eq + 1));
+		pos = eol + 1;
+	}
+	return std::nullopt;
 }
 
 void TuneStatus(const char* line1, const char* line2)
@@ -194,6 +245,46 @@ struct Candidate
 	bool vsync = true;
 };
 
+class AutoPerfAssistGuard
+{
+public:
+	AutoPerfAssistGuard(const char* path, const std::string& original)
+		: m_path(path), m_original_value(ReadIniValue(original, kKey))
+	{
+	}
+	~AutoPerfAssistGuard() { Restore(); }
+
+	void MarkOverridden() { m_active = true; }
+
+private:
+	static constexpr const char* kKey = "Caliza/AutoPerfAssist";
+
+	void Restore()
+	{
+		if (!m_active)
+			return;
+		m_active = false;
+		const std::string cur = ReadFile(m_path.c_str());
+		const std::optional<std::string> current = ReadIniValue(cur, kKey);
+		bool changed = false;
+		if (m_original_value.has_value())
+		{
+			if (!current.has_value() || *current != *m_original_value)
+				changed = WriteIniKeyMap(m_path.c_str(), cur, {{kKey, *m_original_value}});
+		}
+		else if (current.has_value())
+		{
+			changed = WriteIniKeyMap(m_path.c_str(), cur, {}, {kKey});
+		}
+		if (changed)
+			g_orbis_gsini_reload.store(1, std::memory_order_release);
+	}
+
+	std::string m_path;
+	std::optional<std::string> m_original_value;
+	bool m_active = false;
+};
+
 bool WaitApplied(const Candidate& c)
 {
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
@@ -236,6 +327,7 @@ void TuneThread(int lead_in_seconds)
 		return;
 	}
 	const std::string original = ReadFile(ini);
+	AutoPerfAssistGuard auto_perf_guard(ini, original);
 
 	auto restore_original = [&](const char* l1, const char* l2) {
 		WriteRaw(ini, original);
@@ -269,10 +361,12 @@ void TuneThread(int lead_in_seconds)
 			{"fxaa", c.fxaa ? "true" : "false"},
 			{"deinterlace_mode", std::to_string(c.deinterlace)},
 			{"VsyncEnable", c.vsync ? "true" : "false"},
+			{"Caliza/AutoPerfAssist", "false"},
 		};
 		const std::string cur = ReadFile(ini);
 		if (!WriteIniKeyMap(ini, cur.empty() ? original : cur, updates))
 			return false;
+		auto_perf_guard.MarkOverridden();
 		g_orbis_gsini_reload.store(1, std::memory_order_release);
 		return WaitApplied(c);
 	};
@@ -470,6 +564,18 @@ void TuneThread(int lead_in_seconds)
 	SleepCancelableMs(6000);
 	TuneStatusOff();
 }
+
+void StartTuneThread()
+{
+	bool expected = false;
+	if (!g_tune_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		return;
+	g_tune_cancel.store(false, std::memory_order_release);
+	std::lock_guard<std::mutex> lock(g_tune_thread_mtx);
+	if (g_tune_thread.joinable())
+		g_tune_thread.join();
+	g_tune_thread = std::thread([] { TuneThread(3); });
+}
 } // namespace
 
 bool OrbisSmartTuneIsRunning()
@@ -483,21 +589,30 @@ void OrbisSmartTuneCancel()
 		g_tune_cancel.store(true, std::memory_order_release);
 }
 
+bool OrbisSmartTuneCancelAndWait(int timeout_ms)
+{
+	if (g_tune_running.load(std::memory_order_acquire))
+		g_tune_cancel.store(true, std::memory_order_release);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
+	while (g_tune_running.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+		usleep(20000);
+	const bool running = g_tune_running.load(std::memory_order_acquire);
+	if (!running)
+	{
+		std::lock_guard<std::mutex> lock(g_tune_thread_mtx);
+		if (g_tune_thread.joinable())
+			g_tune_thread.join();
+	}
+	return !running;
+}
+
 void OrbisSmartTuneStartFromMenu()
 {
-	bool expected = false;
-	if (!g_tune_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
-		return;
-	g_tune_cancel.store(false, std::memory_order_release);
-	std::thread([] { TuneThread(3); }).detach();
+	StartTuneThread();
 }
 
 // Legacy boot-flag entry point kept for compatibility.
 void OrbisSmartTuneStart()
 {
-	bool expected = false;
-	if (!g_tune_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
-		return;
-	g_tune_cancel.store(false, std::memory_order_release);
-	std::thread([] { TuneThread(3); }).detach();
+	StartTuneThread();
 }

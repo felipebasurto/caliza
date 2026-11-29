@@ -140,7 +140,7 @@ bool PauseMenu::SlotOccupied(int slot) const
 {
 	if (const PauseSlotInfo* info = FindSlot(slot))
 		return info->occupied;
-	return slot == kSlot && m_vm.can_load;
+	return false;
 }
 
 bool PauseMenu::SlotLocked(int slot) const
@@ -158,8 +158,6 @@ std::string PauseMenu::SlotSummary(int slot) const
 			return "Empty";
 		return info->timestamp.empty() ? "Saved" : info->timestamp;
 	}
-	if (slot == kSlot && m_vm.can_load)
-		return "Saved";
 	return "Empty";
 }
 
@@ -191,11 +189,38 @@ void PauseMenu::Close(bool resume)
 {
 	if (!m_open)
 		return;
-	if (resume && m_vm.state == VmState::Paused)
+	if (resume && (m_vm.state == VmState::Paused || m_pause_posted))
 		PostCommand(CommandType::ResumeVm);
 	m_open = false;
 	m_page = Page::Main;
 	m_dialog_kind = DialogKind::None;
+	m_revision++;
+}
+
+void PauseMenu::ResetSession()
+{
+	m_open = false;
+	m_wait_release = false;
+	m_page = Page::Main;
+	m_index = 0;
+	m_quick_index = 0;
+	m_slot_index = 0;
+	m_active_slot = kSlot;
+	m_quick = PauseQuickSettings();
+	m_slots.clear();
+	m_dialog_kind = DialogKind::None;
+	m_dialog_slot = kSlot;
+	m_dialog_focus = 0;
+	m_title.clear();
+	m_vm = VmStatus();
+	m_previous_input = Input();
+	for (RepeatState& st : m_repeat)
+		st = RepeatState();
+	m_toast.clear();
+	m_toast_seconds = 0.0;
+	m_unpaused_seconds = 0.0;
+	m_return_posted = false;
+	m_pause_posted = false;
 	m_revision++;
 }
 

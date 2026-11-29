@@ -58,6 +58,15 @@ VmStatus PausedVm()
 	return vm;
 }
 
+std::vector<PauseSlotInfo> SlotOneOccupied()
+{
+	std::vector<PauseSlotInfo> slots;
+	for (int s = 1; s <= PauseMenu::kMaxSlots; s++)
+		slots.push_back({s, s == 1, false, false, s == 1 ? "Saved" : "", ""});
+	slots.push_back({-1, false, false, false, "", ""});
+	return slots;
+}
+
 CommandEvent Event(CommandType type, CommandStatus status, const std::string& message = "")
 {
 	CommandEvent event;
@@ -114,7 +123,7 @@ int main()
 		CHECK(view.rows.size() == 9);
 		CHECK(view.rows[0].id == "resume" && view.rows[0].focused);
 		CHECK(view.rows[1].id == "save" && !view.rows[1].disabled);
-		CHECK(view.rows[2].id == "load" && !view.rows[2].disabled);
+		CHECK(view.rows[2].id == "load" && view.rows[2].disabled);
 		CHECK(view.rows[3].id == "slots");
 		CHECK(view.rows[4].id == "quick_settings");
 		CHECK(view.rows[5].id == "smart_tune");
@@ -173,10 +182,25 @@ int main()
 		CHECK(menu.BuildView().rows[1].detail == "Unavailable right now");
 	}
 
+	// Without scanned slot metadata, slot 1 is not optimistically treated as occupied.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::down);
+		const size_t before = sink.posted.size();
+		Press(menu, vm, &Input::cross);
+		CHECK(sink.posted.size() == before);
+		CHECK(menu.BuildView().rows[2].disabled);
+	}
+
 	// Load posts slot 1; success closes the overlay and resumes, failure stays open.
 	{
 		FakeSink sink;
 		PauseMenu menu(&sink);
+		menu.SetSlots(SlotOneOccupied());
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
 		Press(menu, vm, &Input::down);
@@ -390,6 +414,51 @@ int main()
 		Tick(menu, vm, Input());
 		CHECK(!menu.IsOpen());
 		CHECK(sink.posted.size() == before);
+	}
+
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		const VmStatus vm = RunningVm();
+		CHECK(Opened(menu, sink, vm));
+		Press(menu, vm, &Input::circle);
+		CHECK(!menu.IsOpen());
+		CHECK(sink.LastIs(CommandType::ResumeVm));
+	}
+
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		menu.SetSlots(SlotOneOccupied());
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::right);
+		CHECK(menu.ActiveSlotForTest() == 2);
+		Press(menu, vm, &Input::circle);
+		CHECK(!menu.IsOpen());
+		menu.Open(vm.title);
+		CHECK(menu.ActiveSlotForTest() == 2);
+		menu.ResetSession();
+		CHECK(menu.ActiveSlotForTest() == 1);
+		menu.Open(vm.title);
+		Tick(menu, vm, Input());
+		CHECK(menu.BuildView().rows[2].disabled);
+	}
+
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		std::vector<PauseSlotInfo> slots = SlotOneOccupied();
+		slots[0].locked = true;
+		menu.SetSlots(slots);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		Press(menu, vm, &Input::down);
+		const size_t before = sink.posted.size();
+		Press(menu, vm, &Input::cross);
+		CHECK(sink.posted.size() == before);
+		CHECK(menu.BuildView().toast.find("locked") != std::string::npos);
 	}
 
 	// Direction repeat: held down eventually moves again, but not on the first repeat interval.

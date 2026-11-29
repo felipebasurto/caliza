@@ -1849,10 +1849,15 @@ struct OrbisOsdPrepared
 };
 static OrbisOsdPrepared s_osd_prep;
 
+static std::atomic<int> s_auto_boost_stage{0};
+void OrbisAutoBoostResetStage()
+{
+	s_auto_boost_stage.store(0, std::memory_order_release);
+}
+
 static void OrbisAutoBoostSecond(float speed, float ee)
 {
 	static int s_slow_streak = 0;
-	static int s_stage = 0;
 	if (!g_orbis_auto_boost.load(std::memory_order_relaxed) || g_orbis_tune_active.load(std::memory_order_relaxed) != 0)
 	{
 		s_slow_streak = 0;
@@ -1867,24 +1872,25 @@ static void OrbisAutoBoostSecond(float speed, float ee)
 		return;
 	s_slow_streak = 0;
 	int next_req = 0;
-	if (s_stage < 1 && static_cast<int>(GSConfig.AccurateBlendingUnit) > 0)
+	const int stage = s_auto_boost_stage.load(std::memory_order_acquire);
+	if (stage < 1 && static_cast<int>(GSConfig.AccurateBlendingUnit) > 0)
 	{
-		s_stage = 1;
+		s_auto_boost_stage.store(1, std::memory_order_release);
 		next_req = 1;
 	}
-	else if (s_stage < 2 && GSConfig.UpscaleMultiplier > 1.0f)
+	else if (stage < 2 && GSConfig.UpscaleMultiplier > 1.0f)
 	{
-		s_stage = 2;
+		s_auto_boost_stage.store(2, std::memory_order_release);
 		next_req = 2;
 	}
-	else if (s_stage < 3 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleRate) >= 0)
+	else if (stage < 3 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleRate) >= 0)
 	{
-		s_stage = 3;
+		s_auto_boost_stage.store(3, std::memory_order_release);
 		next_req = 3;
 	}
-	else if (s_stage < 4 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == 0)
+	else if (stage < 4 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == 0)
 	{
-		s_stage = 4;
+		s_auto_boost_stage.store(4, std::memory_order_release);
 		next_req = 4;
 	}
 	if (next_req > 0)
@@ -1897,11 +1903,35 @@ static void OrbisOsdSampleTick(bool generated)
 	static auto s_t0 = std::chrono::steady_clock::now();
 	static u64 s_q_count = 0;
 	static auto s_q_t0 = s_t0;
+	const auto now = std::chrono::steady_clock::now();
+#ifdef ORBIS_PS4
+	// Pin EE+VU1 on dedicated cores sharing one Jaguar L2 cluster and GS on the other cluster once threads are up.
+	// A late-registering thread asks again from OrbisCpuSample, so VU1 need not have run yet at this first request.
+	static bool s_ps4_auto_pinned = false;
+	if (!s_ps4_auto_pinned)
+	{
+		s_ps4_auto_pinned = true;
+		if (!OrbisFlag("nopin") && s_orbis_pin_mode == 0 && g_orbis_pin_request.load(std::memory_order_relaxed) < 0)
+			g_orbis_pin_request.store(1, std::memory_order_release);
+	}
+#endif
+	// MTGS re-presents the last frame about once a refresh while the VM is paused. Those presents are display
+	// refreshes, not emulation frames: leaving them in the FPS windows makes Auto-Boost, readback tuning and the
+	// graph measure the pause menu's heartbeat instead of the game. Start a clean window at every pause edge.
+	const bool running = VMManager::GetState() == VMState::Running;
+	if (!running)
+	{
+		s_count = 0;
+		s_generated = 0;
+		s_t0 = now;
+		s_q_count = 0;
+		s_q_t0 = now;
+		return;
+	}
 	if (!generated)
 		s_count++;
 	else
 		s_generated++;
-	const auto now = std::chrono::steady_clock::now();
 	const double dt = std::chrono::duration<double>(now - s_t0).count();
 	if (dt >= 1.0)
 	{
@@ -1917,16 +1947,6 @@ static void OrbisOsdSampleTick(bool generated)
 		OrbisAutoProfSecond(PerformanceMetrics::GetSpeed(), ee, gs, vu);
 		OrbisReadbackAutoSecond(PerformanceMetrics::GetSpeed(), s_osd_prep.fps);
 		OrbisAutoBoostSecond(PerformanceMetrics::GetSpeed(), ee);
-#ifdef ORBIS_PS4
-		// Pin EE+VU1 on dedicated cores sharing one Jaguar L2 cluster and GS on the other cluster once threads are up.
-		static bool s_ps4_auto_pinned = false;
-		if (!s_ps4_auto_pinned)
-		{
-			s_ps4_auto_pinned = true;
-			if (!OrbisFlag("nopin") && s_orbis_pin_mode == 0 && g_orbis_pin_request.load(std::memory_order_relaxed) < 0)
-				g_orbis_pin_request.store(1, std::memory_order_release);
-		}
-#endif
 		if (print)
 		{
 			printf("[perf] fps=%u out=%u vfreq=%.2f speed=%.0f ee=%.0f gs=%.0f vu=%.0f ft=%.1f/%.1f/%.1f sw=",

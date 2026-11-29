@@ -87,6 +87,14 @@ std::string LowerAscii(std::string s)
 	return s;
 }
 
+// Cover names are file names, not paths. A game title comes from data outside the covers folder; with a
+// slash in it, the manual folder's direct concatenation could leave that folder.
+bool SafeCoverBaseName(const std::string& name)
+{
+	return name.find('/') == std::string::npos && name.find('\\') == std::string::npos &&
+		   name.find('\0') == std::string::npos;
+}
+
 // A file with something in it (not a folder, not an empty file from a copy that failed).
 bool IsCoverFile(const std::string& path)
 {
@@ -348,7 +356,7 @@ std::vector<CoverFile> CoverFinder::Search(const GameInfo& g, bool first_only)
 	// The names a cover may have in a covers folder: the serial, the image's name, the title.
 	std::vector<std::string> names;
 	for (const std::string& n : {g.serial, g.stem, g.title})
-		if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end())
+		if (!n.empty() && SafeCoverBaseName(n) && std::find(names.begin(), names.end(), n) == names.end())
 			names.push_back(n);
 	// 1. The covers folder, exact names (as before vk-285-110).
 	if (!m_manual_dir.empty())

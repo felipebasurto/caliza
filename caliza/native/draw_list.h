@@ -44,6 +44,7 @@ struct Texture2D
 	int height = 0;
 	Format format = Format::RGBA8;
 	std::vector<uint8_t> pixels;
+	uint64_t revision = 1;
 };
 
 // p0..p3 are shader parameters. The Estratos shader uses p3 as the primitive mode:

@@ -304,6 +304,13 @@ void TestLaunchHandoffAndRuntimeHonesty()
 	CHECK_EQ(request.title, std::string("Valid Game"));
 	CHECK_FALSE(backend.ConsumeLaunchRequest(&request));
 
+	const std::string state_path = "/data/caliza/savestates/Valid Game.resume.p2s";
+	const CommandEvent state_launch = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::LaunchGame, scanned_snapshot.games.front().id, {}, "state=" + state_path)));
+	CHECK_EQ(static_cast<int>(state_launch.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_EQ(request.save_state_path, state_path);
+
 	const CommandEvent pause = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::PauseVm)));
 	CHECK_EQ(static_cast<int>(pause.status), static_cast<int>(CommandStatus::Failed));
 	CHECK_TRUE(pause.message.find("not supported") != std::string::npos);
@@ -412,6 +419,98 @@ void TestProductionServiceCommandHooks()
 	}
 }
 
+
+void TestGameCheatNamesNormalizeAndMasterCheatsCoordination()
+{
+	TempDir root;
+	ConsoleBackend backend(TestOptions(root));
+	EventLog log;
+	MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+	const CommandEvent scanned = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	CHECK_EQ(static_cast<int>(scanned.status), static_cast<int>(CommandStatus::Succeeded));
+	const Snapshot snapshot = backend.GetSnapshot();
+	CHECK_EQ(snapshot.games.size(), 1u);
+	if (snapshot.games.empty())
+		return;
+	const std::string game_id = snapshot.games.front().id;
+	const std::string cheat_id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "Cheats/Enable", game_id);
+
+	const CommandEvent enabled = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat+  Infinite Health  ")));
+	CHECK_EQ(static_cast<int>(enabled.status), static_cast<int>(CommandStatus::Succeeded));
+	std::string written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	CHECK_TRUE(written.find("Cheats/Enable=Infinite Health\n") != std::string::npos);
+	CHECK_TRUE(written.find("EmuCore/EnableCheats=true") != std::string::npos);
+
+	const CommandEvent duplicate = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat+ Infinite Health")));
+	CHECK_EQ(static_cast<int>(duplicate.status), static_cast<int>(CommandStatus::Succeeded));
+	written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	CHECK_EQ(std::count(written.begin(), written.end(), '\n'), 2);
+
+	const CommandEvent disabled = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat- Infinite Health")));
+	CHECK_EQ(static_cast<int>(disabled.status), static_cast<int>(CommandStatus::Succeeded));
+	written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	CHECK_TRUE(written.find("Cheats/Enable=") == std::string::npos);
+	CHECK_TRUE(written.find("EmuCore/EnableCheats") == std::string::npos);
+}
+
+
+void TestTextureReplacementEnabledProjectionLayers()
+{
+	TempDir root;
+	CHECK_TRUE(WriteFile(root.path + "/settings/gs.ini", "LoadTextureReplacements=true\n"));
+	ConsoleBackendOptions options = TestOptions(root);
+	options.hooks.texture_packs = [](const GameEntry&) {
+		TexturePacks packs;
+		packs.catalog = TexturePacks::Catalog::Ready;
+		packs.installed = true;
+		packs.installed_name = "HD pack";
+		return packs;
+	};
+	ConsoleBackend backend(options);
+	EventLog log;
+	MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+	CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll))).status), static_cast<int>(CommandStatus::Succeeded));
+	const Snapshot scanned = backend.GetSnapshot();
+	CHECK_EQ(scanned.games.size(), 1u);
+	if (scanned.games.empty())
+		return;
+	const std::string game_id = scanned.games.front().id;
+	CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, game_id))).status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(backend.GetSnapshot().texture_packs.enabled);
+
+	const std::string scoped = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "graphics.load-texture-replacements", game_id);
+	const CommandEvent off = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, scoped, {}, "false")));
+	CHECK_EQ(static_cast<int>(off.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_FALSE(backend.GetSnapshot().texture_packs.enabled);
+	const CommandEvent reset = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::ResetSetting, scoped)));
+	CHECK_EQ(static_cast<int>(reset.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(backend.GetSnapshot().texture_packs.enabled);
+}
+
+
+void TestWebPanelSettingsScopeRegression()
+{
+	const std::string js = ReadFile("caliza/web/app.js");
+	CHECK_FALSE(js.empty());
+	const auto line_for = [&js](const std::string& key) {
+		const size_t at = js.find(key);
+		if (at == std::string::npos)
+			return std::string();
+		const size_t begin = js.rfind('\n', at);
+		const size_t end = js.find('\n', at);
+		return js.substr(begin == std::string::npos ? 0 : begin + 1, end == std::string::npos ? end : end - begin - 1);
+	};
+	CHECK_TRUE(line_for("calizaKey(\"PauseCombo\")").find("only: \"global\"") != std::string::npos);
+	CHECK_TRUE(line_for("calizaKey(\"CoversDir\")").find("only: \"global\"") != std::string::npos);
+	CHECK_TRUE(line_for("item(\"Filenames/BIOS\"").find("only: \"global\"") == std::string::npos);
+	CHECK_TRUE(js.find("maxlength=\"200\"") != std::string::npos);
+	CHECK_TRUE(js.find("ensureSettings(settingsInView(), true)") != std::string::npos);
+	CHECK_TRUE(js.find("for (const entry of list || [])") != std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -423,6 +522,9 @@ int main()
 	TestExternalPs2FolderDiscoveredAfterStartup();
 	TestLaunchHandoffAndRuntimeHonesty();
 	TestProductionServiceCommandHooks();
+	TestGameCheatNamesNormalizeAndMasterCheatsCoordination();
+	TestTextureReplacementEnabledProjectionLayers();
+	TestWebPanelSettingsScopeRegression();
 	if (Failures() == 0)
 	{
 		std::printf("test_console_backend: PASS\n");

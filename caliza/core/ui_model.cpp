@@ -507,11 +507,14 @@ void UiModel::SyncAfterSnapshot()
 	m_first_run_index = ClampIndex(m_first_run_index, static_cast<int>(FirstRunActions(m_snapshot).size()));
 	m_filter_index = ClampIndex(m_filter_index, static_cast<int>(Filters().size()));
 	SyncLibraryFocus();
-	m_detail_index = ClampIndex(m_detail_index, static_cast<int>(DetailActions(FindGame(m_detail_game_id), m_snapshot.bios, m_snapshot.operations).size()));
+	SyncDetailFocus();
 	m_pause_index = ClampIndex(m_pause_index, 5);
 	m_memory_slot = std::max(0, std::min(1, m_memory_slot));
 	m_memory_index = std::max(0, m_memory_index);
 	SyncSettingsFocus();
+	m_patch_index = ClampIndex(m_patch_index, 1 + static_cast<int>(m_snapshot.game_patches.size()));
+	if (const GameEntry* detail_game = FindGame(m_detail_game_id))
+		m_texture_index = ClampIndex(m_texture_index, static_cast<int>(TextureActions(m_snapshot.texture_packs, !detail_game->serial.empty()).size()));
 	m_controls_index = ClampIndex(m_controls_index, static_cast<int>(m_snapshot.controls.size()));
 	m_accessibility_index = ClampIndex(m_accessibility_index, 4);
 	m_diagnostics_index = ClampIndex(m_diagnostics_index, 1);
@@ -701,7 +704,6 @@ void UiModel::SyncLibraryFocus()
 	if (games.empty())
 	{
 		m_grid_index = 0;
-		m_library_focus_game_id.clear();
 		m_empty_index = ClampIndex(m_empty_index, static_cast<int>(EmptyLibraryActions(m_library_search).size()));
 		return;
 	}
@@ -716,6 +718,28 @@ void UiModel::SyncLibraryFocus()
 	}
 	m_grid_index = ClampIndex(m_grid_index, static_cast<int>(games.size()));
 	m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
+}
+
+void UiModel::SyncDetailFocus()
+{
+	const std::vector<NamedAction> actions = DetailActions(FindGame(m_detail_game_id), m_snapshot.bios, m_snapshot.operations);
+	if (actions.empty())
+	{
+		m_detail_index = 0;
+		m_detail_focus_action_id.clear();
+		return;
+	}
+	if (!m_detail_focus_action_id.empty())
+	{
+		for (size_t i = 0; i < actions.size(); i++)
+			if (actions[i].id == m_detail_focus_action_id)
+			{
+				m_detail_index = static_cast<int>(i);
+				return;
+			}
+	}
+	m_detail_index = ClampIndex(m_detail_index, static_cast<int>(actions.size()));
+	m_detail_focus_action_id = actions[static_cast<size_t>(m_detail_index)].id;
 }
 
 std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
@@ -740,15 +764,24 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 		{
 			if (!game_scope)
 			{
-				out.push_back(category);
+				SettingCategory global_filtered;
+				global_filtered.id = category.id;
+				global_filtered.label = category.label;
+				for (const SettingItem& item : category.items)
+					if (item.id != "Patches/Enable" && item.id != "Cheats/Enable")
+						global_filtered.items.push_back(item);
+				if (!global_filtered.items.empty())
+					out.push_back(std::move(global_filtered));
 				continue;
 			}
 			SettingCategory filtered;
 			filtered.id = category.id;
 			filtered.label = category.label;
 			for (const SettingItem& item : category.items)
-				if (item.game_scoped)
+			{
+				if (item.game_scoped && item.id != "Patches/Enable" && item.id != "Cheats/Enable")
 					filtered.items.push_back(item);
+			}
 			if (!filtered.items.empty())
 				out.push_back(std::move(filtered));
 		}
@@ -869,6 +902,7 @@ void UiModel::OpenGameDetail(const std::string& game_id)
 {
 	m_detail_game_id = game_id;
 	m_detail_index = 0;
+	m_detail_focus_action_id.clear();
 	m_screen = Screen::GameDetail;
 }
 
@@ -1104,10 +1138,14 @@ void UiModel::HandleGameDetail(const LogicalInput& in)
 	}
 	const std::vector<NamedAction> actions = DetailActions(game, m_snapshot.bios, m_snapshot.operations);
 	const int count = static_cast<int>(actions.size());
+	SyncDetailFocus();
 	if (in.up)
 		m_detail_index = MoveClamped(m_detail_index, -1, count);
 	if (in.down)
 		m_detail_index = MoveClamped(m_detail_index, 1, count);
+	m_detail_index = ClampIndex(m_detail_index, count);
+	if (count > 0)
+		m_detail_focus_action_id = actions[static_cast<size_t>(m_detail_index)].id;
 	if (in.circle)
 	{
 		OpenLibrary();
@@ -1172,6 +1210,7 @@ void UiModel::HandlePatches(const LogicalInput& in)
 	if (m_snapshot.selected_game_id != game->id)
 		return;
 	const int count = 1 + static_cast<int>(m_snapshot.game_patches.size());
+	m_patch_index = ClampIndex(m_patch_index, count);
 	if (in.up)
 		m_patch_index = MoveClamped(m_patch_index, -1, count);
 	if (in.down)
@@ -1182,7 +1221,14 @@ void UiModel::HandlePatches(const LogicalInput& in)
 	if (idx == 0)
 	{
 		if (in.cross)
-			Post(CommandType::FetchOnlinePatches, game->id);
+		{
+			const OperationStatus* operation = FindOperation(m_snapshot.operations, "online-patches:", game);
+			const bool busy = operation && (operation->state == OperationState::Running || operation->state == OperationState::Queued);
+			if (busy)
+				SetToast("Patch download is already running");
+			else
+				Post(CommandType::FetchOnlinePatches, game->id);
+		}
 		return;
 	}
 	const GamePatchEntry& entry = m_snapshot.game_patches[static_cast<size_t>(idx - 1)];
@@ -1842,6 +1888,12 @@ void UiModel::ActivatePickerRow()
 			m_picker.at_root = true;
 			m_picker.current_path.clear();
 			RebuildPickerRows();
+			for (size_t i = 0; i < m_picker.rows.size(); i++)
+				if (m_picker.rows[i].path == child)
+				{
+					m_picker.row_index = static_cast<int>(i);
+					break;
+				}
 		}
 		else
 			BrowsePickerPath(row.path, child);
@@ -2048,8 +2100,11 @@ void UiModel::CloseKeyboard(bool apply)
 	if (closing.target == KeyboardTarget::LibrarySearch)
 	{
 		m_library_search = closing.text;
-		m_library_focus_game_id.clear();
-		m_grid_index = 0;
+		if (!VisibleGames().empty())
+		{
+			m_library_focus_game_id.clear();
+			m_grid_index = 0;
+		}
 		SyncLibraryFocus();
 	}
 	else if (closing.target == KeyboardTarget::FolderFilter)

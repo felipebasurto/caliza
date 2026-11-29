@@ -137,6 +137,10 @@ void TestSavedSourceStore()
 	CHECK_TRUE(storage::fs::MakeDirs(usb1 + "/games", &error));
 	const std::string fingerprint = storage::VolumeFingerprint(usb0);
 	CHECK_FALSE(fingerprint.empty());
+	CHECK_TRUE(WriteFile(usb0 + "/root-level-change.tmp", "must not alter volume evidence"));
+	CHECK_EQ(storage::VolumeFingerprint(usb0), fingerprint);
+	unlink((usb0 + "/root-level-change.tmp").c_str());
+	CHECK_EQ(storage::VolumeFingerprint(usb0), fingerprint);
 	VolumeInfo usb = MakeVolume(usb0, VolumeKind::USB, 0, "", fingerprint);
 	const std::string store_path = temp.path + "/data/library/sources.ini";
 
@@ -150,6 +154,10 @@ void TestSavedSourceStore()
 	CHECK_EQ(symlink("games", (usb0 + "/linked-games").c_str()), 0);
 	const storage::AddSavedSourceResult symlinked = store.Add(usb0 + "/linked-games", usb, "symlink");
 	CHECK_EQ(static_cast<int>(symlinked.status), static_cast<int>(storage::AddSavedSourceStatus::InvalidPath));
+	CHECK_TRUE(storage::fs::MakeDirs(temp.path + "/outside-volume/games", &error));
+	CHECK_EQ(symlink((temp.path + "/outside-volume").c_str(), (usb0 + "/escape-link").c_str()), 0);
+	const storage::AddSavedSourceResult escaped = store.Add(usb0 + "/escape-link/games", usb, "escape");
+	CHECK_EQ(static_cast<int>(escaped.status), static_cast<int>(storage::AddSavedSourceStatus::InvalidPath));
 	CHECK_TRUE(store.UpdateScan(added.source_id, 7, 12345).status == storage::SavedSourceMutationStatus::Changed);
 
 	storage::SavedSourceStore reloaded(store_path);
@@ -298,6 +306,28 @@ void TestRealScanCancellationAndDisconnect()
 		CHECK_EQ(static_cast<int>(snapshot.scan.state), static_cast<int>(ScanState::Failed));
 		CHECK_TRUE(snapshot.scan.error.find("disappeared") != std::string::npos);
 		CHECK_FALSE(snapshot.games.empty());
+		CHECK_EQ(rename(offline.c_str(), usb0.c_str()), 0);
+	}
+
+	{
+		StorageBackend backend(HostBackendOptions(data, usb0, 5000));
+		EventLog log;
+		const CommandId scan_id = backend.Post(ScanCommand("volume:usb0"));
+		CHECK_TRUE(WaitUntil([&backend] {
+			const Snapshot snapshot = backend.GetSnapshot();
+			return snapshot.scan.state == ScanState::Scanning && snapshot.scan.files_seen > 0;
+		}));
+		const std::string offline = temp.path + "/usb0-replaced-offline";
+		CHECK_EQ(rename(usb0.c_str(), offline.c_str()), 0);
+		CHECK_TRUE(storage::fs::MakeDirs(usb0, &error));
+		const CommandEvent* scan_done = log.WaitTerminal(backend, scan_id);
+		CHECK_TRUE(scan_done != nullptr);
+		if (scan_done)
+			CHECK_EQ(static_cast<int>(scan_done->status), static_cast<int>(CommandStatus::Failed));
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_EQ(static_cast<int>(snapshot.scan.state), static_cast<int>(ScanState::Failed));
+		CHECK_TRUE(snapshot.scan.error.find("changed") != std::string::npos);
+		rmdir(usb0.c_str());
 		CHECK_EQ(rename(offline.c_str(), usb0.c_str()), 0);
 	}
 }

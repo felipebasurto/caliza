@@ -214,6 +214,108 @@ void TestVerifiedHardlinkLargeData()
 	CHECK_EQ(result.large_data_exceptions.size(), 2u);
 }
 
+
+std::string PartialMarkerPathForTest(const std::string& destination, const std::string& relative)
+{
+	uint64_t hash = 14695981039346656037ull;
+	for (const unsigned char c : relative)
+	{
+		hash ^= c;
+		hash *= 1099511628211ull;
+	}
+	std::ostringstream hex;
+	hex << std::hex;
+	hex.width(16);
+	hex.fill('0');
+	hex << hash;
+	return destination + "/.caliza-migration/tmp/.partial-" + hex.str();
+}
+
+void WritePartialMarkerForTest(const std::string& destination, const std::string& relative, const struct stat& st)
+{
+	std::ostringstream marker;
+	marker << "caliza-migration-partial-v1\n" << relative << '\n' << static_cast<unsigned long long>(st.st_dev) << ' ' <<
+		static_cast<unsigned long long>(st.st_ino) << '\n';
+	CHECK_TRUE(WriteFile(PartialMarkerPathForTest(destination, relative), marker.str()));
+}
+
+void TestDirectNoOverwriteFallbackAndRecovery()
+{
+	TempDir temp;
+	const std::string source = temp.path + "/legacy";
+	const std::string destination = temp.path + "/caliza";
+	CHECK_TRUE(WriteFile(source + "/settings/emu.ini", "complete-settings"));
+	CHECK_TRUE(WriteFile(source + "/memcards/card.ps2", "memory-card"));
+	MigrationOptions options = OptionsFor(source, destination);
+	options.force_direct_publication = true;
+	const MigrationResult direct = MigrateDataRoot(options);
+	CHECK_EQ(static_cast<int>(direct.status), static_cast<int>(MigrationStatus::Completed));
+	CHECK_EQ(ReadFile(destination + "/settings/emu.ini"), std::string("complete-settings"));
+	CHECK_EQ(ReadFile(destination + "/memcards/card.ps2"), std::string("memory-card"));
+	CHECK_TRUE(storage::fs::Exists(source + "/settings/emu.ini"));
+
+	// A power loss in the direct publication fallback can leave a partial destination. The recovery marker binds
+	// that exact device/inode as migration-owned, so retrying may remove only that partial file and finish the copy.
+	const std::string recovery_source = temp.path + "/legacy-recovery";
+	const std::string recovery_destination = temp.path + "/caliza-recovery";
+	CHECK_TRUE(WriteFile(recovery_source + "/settings/emu.ini", "complete-settings"));
+	CHECK_TRUE(WriteFile(recovery_destination + "/settings/emu.ini", "comp"));
+	struct stat partial_stat = {};
+	CHECK_EQ(lstat((recovery_destination + "/settings/emu.ini").c_str(), &partial_stat), 0);
+	WritePartialMarkerForTest(recovery_destination, "settings/emu.ini", partial_stat);
+	MigrationOptions recovery_options = OptionsFor(recovery_source, recovery_destination);
+	recovery_options.force_direct_publication = true;
+	const MigrationResult recovered = MigrateDataRoot(recovery_options);
+	CHECK_EQ(static_cast<int>(recovered.status), static_cast<int>(MigrationStatus::Completed));
+	CHECK_EQ(ReadFile(recovery_destination + "/settings/emu.ini"), std::string("complete-settings"));
+	CHECK_FALSE(storage::fs::Exists(PartialMarkerPathForTest(recovery_destination, "settings/emu.ini")));
+
+	// Without ownership evidence, the same differing bytes remain a collision and are never overwritten.
+	const std::string collision_source = temp.path + "/legacy-collision";
+	const std::string collision_destination = temp.path + "/caliza-collision";
+	CHECK_TRUE(WriteFile(collision_source + "/settings/emu.ini", "complete-settings"));
+	CHECK_TRUE(WriteFile(collision_destination + "/settings/emu.ini", "pre-existing-user-data"));
+	MigrationOptions collision_options = OptionsFor(collision_source, collision_destination);
+	collision_options.force_direct_publication = true;
+	const MigrationResult collision = MigrateDataRoot(collision_options);
+	CHECK_EQ(static_cast<int>(collision.status), static_cast<int>(MigrationStatus::CompletedWithIssues));
+	CHECK_EQ(ReadFile(collision_destination + "/settings/emu.ini"), std::string("pre-existing-user-data"));
+}
+
+void TestDiagnosticMetadataFailureDoesNotBlockMigration()
+{
+	TempDir temp;
+	const std::string source = temp.path + "/legacy";
+	const std::string destination = temp.path + "/caliza";
+	CHECK_TRUE(WriteFile(source + "/settings/emu.ini", "settings"));
+	std::string error;
+	CHECK_TRUE(storage::fs::MakeDirs(destination + "/.caliza-migration/journal.ndjson", &error));
+	CHECK_TRUE(storage::fs::MakeDirs(destination + "/.caliza-migration/manifest.txt", &error));
+	const MigrationResult result = MigrateDataRoot(OptionsFor(source, destination));
+	CHECK_EQ(static_cast<int>(result.status), static_cast<int>(MigrationStatus::CompletedWithIssues));
+	CHECK_EQ(ReadFile(destination + "/settings/emu.ini"), std::string("settings"));
+	CHECK_TRUE(result.files_copied >= 1);
+	CHECK_TRUE(result.message.find("diagnostic") != std::string::npos);
+}
+
+void TestEmptyDirectoriesAndSpecialFilesAreNotFatal()
+{
+	TempDir temp;
+	const std::string source = temp.path + "/legacy";
+	const std::string destination = temp.path + "/caliza";
+	std::string error;
+	CHECK_TRUE(storage::fs::MakeDirs(source + "/bios/empty/nested", &error));
+	CHECK_TRUE(storage::fs::MakeDirs(source + "/settings", &error));
+	const MigrationResult empty = MigrateDataRoot(OptionsFor(source, destination));
+	CHECK_EQ(static_cast<int>(empty.status), static_cast<int>(MigrationStatus::Completed));
+	CHECK_TRUE(storage::fs::IsDirectory(destination + "/bios/empty/nested"));
+
+	CHECK_EQ(mkfifo((source + "/settings/device.pipe").c_str(), 0600), 0);
+	const MigrationResult with_fifo = MigrateDataRoot(OptionsFor(source, temp.path + "/caliza-fifo"));
+	CHECK_EQ(static_cast<int>(with_fifo.status), static_cast<int>(MigrationStatus::CompletedWithIssues));
+	CHECK_TRUE(with_fifo.rejected >= 1);
+}
+
 void TestNoSourceAndInvalidOverlap()
 {
 	TempDir temp;
@@ -234,6 +336,9 @@ int main()
 	TestDestinationSymlinkParentIsNotFollowed();
 	TestInterruptionAndRetry();
 	TestVerifiedHardlinkLargeData();
+	TestDirectNoOverwriteFallbackAndRecovery();
+	TestDiagnosticMetadataFailureDoesNotBlockMigration();
+	TestEmptyDirectoriesAndSpecialFilesAreNotFatal();
 	TestNoSourceAndInvalidOverlap();
 	if (Failures() == 0)
 	{

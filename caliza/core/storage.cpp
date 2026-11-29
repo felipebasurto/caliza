@@ -40,11 +40,6 @@ uint64_t Fnv1a64(uint64_t hash, const void* data, size_t size)
 	return hash;
 }
 
-uint64_t Fnv1a64(uint64_t hash, const std::string& text)
-{
-	return Fnv1a64(hash, text.data(), text.size());
-}
-
 template <typename T>
 uint64_t Fnv1a64Value(uint64_t hash, const T& value)
 {
@@ -322,7 +317,10 @@ std::string MakeSourceId(uint64_t order)
 
 bool PathInsideVolume(const std::string& path, const VolumeInfo& volume)
 {
-	return fs::IsPathWithin(fs::NormalizePath(path), fs::NormalizePath(volume.root_path));
+	// Containment is security-relevant evidence, not merely a lexical prefix: an intermediate symlink inside a
+	// volume can otherwise make a saved scan source escape onto the internal filesystem while still spelling
+	// itself as /mnt/usbN/... . Canonicalize both sides; this also keeps host-test /tmp aliases consistent.
+	return fs::IsPathWithin(fs::CanonicalPath(path), fs::CanonicalPath(volume.root_path));
 }
 
 std::string RelativeToVolume(const std::string& path, const VolumeInfo& volume)
@@ -336,7 +334,7 @@ std::string RelativeToVolume(const std::string& path, const VolumeInfo& volume)
 	return normalized.substr(root.size() + 1);
 }
 
-bool ValidateSourcePath(const std::string& path, const VolumeInfo& volume, std::string* message)
+bool ValidateSourcePath(const std::string& path, const VolumeInfo& volume, std::string* message, bool* volume_fault)
 {
 	if (path.empty() || path[0] != '/')
 	{
@@ -346,11 +344,13 @@ bool ValidateSourcePath(const std::string& path, const VolumeInfo& volume, std::
 	if (!volume.present)
 	{
 		*message = "the volume is not present";
+		*volume_fault = true;
 		return false;
 	}
 	if (!volume.readable)
 	{
 		*message = "the volume is not readable by this process";
+		*volume_fault = true;
 		return false;
 	}
 	if (!PathInsideVolume(path, volume))
@@ -814,6 +814,10 @@ std::string VolumeFingerprint(const std::string& root_path)
 	if (lstat(root_path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
 		return std::string();
 	uint64_t hash = 14695981039346656037ull;
+	// A root directory listing changes when the user merely adds or removes top-level files, so it must not
+	// invalidate saved-source evidence. Device numbers can still be reassigned across mounts, but keeping the
+	// current device in this non-authoritative evidence avoids merging two identical filesystems that are both
+	// mounted; mismatches remain safe because fingerprints never cause silent reassociation by themselves.
 	const uint64_t dev = static_cast<uint64_t>(st.st_dev);
 	const uint64_t ino = static_cast<uint64_t>(st.st_ino);
 	const uint64_t mode = static_cast<uint64_t>(st.st_mode);
@@ -829,25 +833,6 @@ std::string VolumeFingerprint(const std::string& root_path)
 		hash = Fnv1a64Value(hash, frsize);
 	}
 
-	std::vector<std::string> names;
-	if (DIR* dir = opendir(root_path.c_str()))
-	{
-		while (const dirent* entry = readdir(dir))
-		{
-			if (entry->d_name[0] == '.')
-				continue;
-			names.emplace_back(entry->d_name);
-			if (names.size() >= 64)
-				break;
-		}
-		closedir(dir);
-	}
-	std::sort(names.begin(), names.end());
-	for (const std::string& name : names)
-	{
-		hash = Fnv1a64(hash, name);
-		hash = Fnv1a64(hash, "\xff", 1);
-	}
 	return "fnv1a:" + Hex64(hash);
 }
 
@@ -1159,10 +1144,10 @@ AddSavedSourceResult SavedSourceStore::Add(const std::string& path, const Volume
 	}
 	const std::string normalized = fs::NormalizePath(path);
 	std::string validation;
-	if (!ValidateSourcePath(normalized, volume, &validation))
+	bool volume_fault = false;
+	if (!ValidateSourcePath(normalized, volume, &validation, &volume_fault))
 	{
-		result.status = validation.find("volume") != std::string::npos ? AddSavedSourceStatus::UnavailableVolume :
-			AddSavedSourceStatus::InvalidPath;
+		result.status = volume_fault ? AddSavedSourceStatus::UnavailableVolume : AddSavedSourceStatus::InvalidPath;
 		result.message = validation;
 		return result;
 	}
@@ -1249,10 +1234,10 @@ SavedSourceMutationResult SavedSourceStore::Relocate(const std::string& source_i
 	const size_t index = static_cast<size_t>(it - m_records.begin());
 	const std::string normalized = fs::NormalizePath(new_path);
 	std::string validation;
-	if (!ValidateSourcePath(normalized, volume, &validation))
+	bool volume_fault = false;
+	if (!ValidateSourcePath(normalized, volume, &validation, &volume_fault))
 	{
-		result.status = validation.find("volume") != std::string::npos ? SavedSourceMutationStatus::UnavailableVolume :
-			SavedSourceMutationStatus::InvalidPath;
+		result.status = volume_fault ? SavedSourceMutationStatus::UnavailableVolume : SavedSourceMutationStatus::InvalidPath;
 		result.message = validation;
 		return result;
 	}

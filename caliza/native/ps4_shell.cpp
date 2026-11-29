@@ -377,42 +377,42 @@ std::map<std::string, uint32_t> ReadPlaytimeMinutes(const OrbisFrontendPaths& pa
 	return out;
 }
 
-void InspectSaveStatesForSerial(const OrbisFrontendPaths& paths, const std::string& serial,
-	std::string& out_autosave, uint32_t& out_count)
+struct FileStateFingerprint
 {
-	out_autosave.clear();
-	out_count = 0;
-	if (serial.empty())
-		return;
-	const std::string dir_path = paths.top_dir + "/savestates";
-	DIR* d = opendir(dir_path.c_str());
-	if (!d)
-		return;
-	const std::string prefix = serial + " (";
-	time_t newest_auto = 0;
-	while (dirent* e = readdir(d))
-	{
-		const std::string name = e->d_name;
-		if (name.rfind(prefix, 0) != 0)
-			continue;
-		if (name.size() >= 11 && name.compare(name.size() - 11, 11, ".resume.p2s") == 0)
-		{
-			const std::string full = dir_path + "/" + name;
-			struct stat st{};
-			if (stat(full.c_str(), &st) == 0 && st.st_mtime >= newest_auto)
-			{
-				newest_auto = st.st_mtime;
-				out_autosave = full;
-			}
-			out_count++;
-		}
-		else if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".p2s") == 0)
-		{
-			out_count++;
-		}
-	}
-	closedir(d);
+	bool exists = false;
+	dev_t device = 0;
+	ino_t inode = 0;
+	off_t size = 0;
+	time_t mtime = 0;
+	time_t ctime = 0;
+};
+
+FileStateFingerprint FingerprintFile(const std::string& path)
+{
+	FileStateFingerprint out;
+	struct stat st = {};
+	if (stat(path.c_str(), &st) != 0)
+		return out;
+	out.exists = true;
+	out.device = st.st_dev;
+	out.inode = st.st_ino;
+	out.size = st.st_size;
+	out.mtime = st.st_mtime;
+	out.ctime = st.st_ctime;
+	return out;
 }
+
+bool SameFingerprint(const FileStateFingerprint& a, const FileStateFingerprint& b)
+{
+	return a.exists == b.exists && a.device == b.device && a.inode == b.inode && a.size == b.size && a.mtime == b.mtime &&
+		a.ctime == b.ctime;
+}
+
+struct SaveStateSummary
+{
+	std::string autosave;
+	uint32_t count = 0;
+};
 
 class FrontendImageInspector final : public caliza::ImageInspector
 {
@@ -446,12 +446,19 @@ public:
 		entry.badges = info.badges;
 		entry.hidden = info.hidden;
 		entry.cover_path = ResolveCoverPath(m_paths, info);
-		const std::set<std::string> favs = ReadFavorites(m_paths);
-		entry.favorite = favs.count(FavoriteKey(entry)) != 0;
-		const std::map<std::string, uint32_t> playtimes = ReadPlaytimeMinutes(m_paths);
-		auto pt_it = playtimes.find(entry.serial);
-		entry.playtime_minutes = pt_it != playtimes.end() ? pt_it->second : 0;
-		InspectSaveStatesForSerial(m_paths, entry.serial, entry.autosave_path, entry.save_state_count);
+		RefreshMetadataCaches();
+		{
+			std::lock_guard<std::mutex> lock(m_cache_mutex);
+			entry.favorite = m_favorites.count(FavoriteKey(entry)) != 0;
+			const auto pt_it = m_playtimes.find(entry.serial);
+			entry.playtime_minutes = pt_it != m_playtimes.end() ? pt_it->second : 0;
+			const auto ss_it = m_save_states.find(entry.serial);
+			if (ss_it != m_save_states.end())
+			{
+				entry.autosave_path = ss_it->second.autosave;
+				entry.save_state_count = ss_it->second.count;
+			}
+		}
 		if (!info.damaged.empty())
 		{
 			entry.damaged = true;
@@ -460,8 +467,79 @@ public:
 		}
 		return true;
 	}
+
 private:
+	void RefreshMetadataCaches()
+	{
+		std::lock_guard<std::mutex> lock(m_cache_mutex);
+		const std::string favorites_path = m_paths.top_dir + "/library/favorites.txt";
+		const FileStateFingerprint favorites_now = FingerprintFile(favorites_path);
+		if (!SameFingerprint(favorites_now, m_favorites_fingerprint))
+		{
+			m_favorites = ReadFavorites(m_paths);
+			m_favorites_fingerprint = FingerprintFile(favorites_path);
+		}
+		const std::string playtime_path = m_paths.top_dir + "/library/playtime.txt";
+		const FileStateFingerprint playtime_now = FingerprintFile(playtime_path);
+		if (!SameFingerprint(playtime_now, m_playtime_fingerprint))
+		{
+			m_playtimes = ReadPlaytimeMinutes(m_paths);
+			m_playtime_fingerprint = FingerprintFile(playtime_path);
+		}
+
+		// Save states are ordinary files created directly in savestates/. Directory metadata catches normal creation
+		// and deletion; the short TTL additionally bounds same-second metadata granularity without restoring the old
+		// O(games x savestates) directory walk for every image.
+		const std::string dir_path = m_paths.top_dir + "/savestates";
+		const FileStateFingerprint savestates_now = FingerprintFile(dir_path);
+		const double now = NowSeconds();
+		if (SameFingerprint(savestates_now, m_savestates_fingerprint) && now - m_savestates_refreshed_at < 1.0)
+			return;
+		m_save_states.clear();
+		m_savestate_mtimes.clear();
+		if (DIR* dir = opendir(dir_path.c_str()))
+		{
+			while (dirent* dirent = readdir(dir))
+			{
+				const std::string name = dirent->d_name;
+				const size_t serial_end = name.find(" (");
+				if (serial_end == std::string::npos || serial_end == 0)
+					continue;
+				if (name.size() < 4 || name.compare(name.size() - 4, 4, ".p2s") != 0)
+					continue;
+				SaveStateSummary& summary = m_save_states[name.substr(0, serial_end)];
+				summary.count++;
+				if (name.size() >= 11 && name.compare(name.size() - 11, 11, ".resume.p2s") == 0)
+				{
+					const std::string full = dir_path + "/" + name;
+					struct stat st = {};
+					if (stat(full.c_str(), &st) == 0)
+					{
+						const auto existing = m_savestate_mtimes.find(summary.autosave);
+						if (summary.autosave.empty() || existing == m_savestate_mtimes.end() || st.st_mtime >= existing->second)
+						{
+							summary.autosave = full;
+							m_savestate_mtimes[full] = st.st_mtime;
+						}
+					}
+				}
+			}
+			closedir(dir);
+		}
+		m_savestates_fingerprint = FingerprintFile(dir_path);
+		m_savestates_refreshed_at = now;
+	}
+
 	OrbisFrontendPaths m_paths;
+	std::mutex m_cache_mutex;
+	std::set<std::string> m_favorites;
+	std::map<std::string, uint32_t> m_playtimes;
+	std::map<std::string, SaveStateSummary> m_save_states;
+	std::map<std::string, time_t> m_savestate_mtimes;
+	FileStateFingerprint m_favorites_fingerprint;
+	FileStateFingerprint m_playtime_fingerprint;
+	FileStateFingerprint m_savestates_fingerprint;
+	double m_savestates_refreshed_at = -1.0;
 };
 
 std::string ConfiguredBiosDir(const OrbisFrontendPaths& paths)
@@ -733,18 +811,7 @@ void MakeDirsRecursive(const std::string& path)
 
 bool WriteBytesAtomic(const std::string& path, const std::vector<uint8_t>& data)
 {
-	const std::string tmp = path + ".part";
-	FILE* file = std::fopen(tmp.c_str(), "wb");
-	if (!file)
-		return false;
-	const bool ok = std::fwrite(data.data(), 1, data.size(), file) == data.size();
-	std::fclose(file);
-	if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0)
-	{
-		unlink(tmp.c_str());
-		return false;
-	}
-	return true;
+	return fe::settings::WriteFileAtomic(path, std::string(reinterpret_cast<const char*>(data.data()), data.size()));
 }
 
 class CoverDownloadWorker
@@ -771,15 +838,24 @@ public:
 				*error = "cover downloads are disabled in settings";
 			return false;
 		}
-		std::lock_guard<std::mutex> lock(m_mutex);
-		if (m_running)
+		// A finished worker can be between its final status write and thread exit. Joining that thread while
+		// m_mutex is held deadlocks because the worker needs the same mutex for its terminal status update.
+		std::lock_guard<std::mutex> start_lock(m_start_mutex);
+		std::thread finished;
 		{
-			if (error)
-				*error = "a cover download is already running";
-			return false;
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (m_running)
+			{
+				if (error)
+					*error = "a cover download is already running";
+				return false;
+			}
+			if (m_thread.joinable())
+				finished = std::move(m_thread);
 		}
-		if (m_thread.joinable())
-			m_thread.join();
+		if (finished.joinable())
+			finished.join();
+		std::lock_guard<std::mutex> lock(m_mutex);
 		m_stop.store(false, std::memory_order_release);
 		m_running = true;
 		const bool single = explicit_request && games.size() == 1;
@@ -798,6 +874,7 @@ public:
 	{
 		m_stop.store(true, std::memory_order_release);
 		orbis_frontend_abort_cover_downloads();
+		std::lock_guard<std::mutex> start_lock(m_start_mutex);
 		if (m_thread.joinable())
 			m_thread.join();
 	}
@@ -910,6 +987,7 @@ private:
 
 	OrbisFrontendPaths m_paths;
 	mutable std::mutex m_mutex;
+	std::mutex m_start_mutex;
 	std::thread m_thread;
 	std::atomic<bool> m_stop{false};
 	std::atomic<bool> m_rescan_needed{false};
@@ -1077,6 +1155,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		return out;
 	};
 	options.hooks.toggle_favorite = [&paths](const caliza::GameEntry& game, bool* now_favorite, std::string* error) {
+		std::lock_guard<std::recursive_mutex> mutation_lock(fe::settings::MutationMutex());
 		std::set<std::string> favs = ReadFavorites(paths);
 		const std::string key = FavoriteKey(game);
 		bool added = false;
@@ -1152,7 +1231,9 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	double last = NowSeconds();
 	unsigned slot = 0;
 	bool first_frame = true;
-	bool auto_covers_checked = false;
+	caliza::ScanState previous_scan_state = caliza::ScanState::Idle;
+	bool suppress_cover_check_for_rescan = false;
+	bool pad_connected_byte_seen = false;
 	caliza::ConsoleLaunchRequest launch;
 	while (!backend.ConsumeLaunchRequest(&launch))
 	{
@@ -1164,6 +1245,16 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		caliza::Input input;
 		if (scePadReadState(pad, &pad_data) == 0)
 		{
+			// Same fail-open form as the emulator pad thread: the connected-byte offset is PS5-derived,
+			// so it only gates input after the byte has been observed nonzero on this hardware.
+			const bool connected_byte = pad_data.rest[76 - 12] != 0;
+			if (connected_byte)
+				pad_connected_byte_seen = true;
+			if (pad_connected_byte_seen && !connected_byte)
+			{
+				pad_data = PadData{};
+				pad_data.lx = pad_data.ly = 128;
+			}
 			input.left = (pad_data.buttons & kPadLeft) || pad_data.lx < 48;
 			input.right = (pad_data.buttons & kPadRight) || pad_data.lx > 208;
 			input.up = (pad_data.buttons & kPadUp) || pad_data.ly < 48;
@@ -1180,17 +1271,21 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		}
 		if (cover_worker->ConsumeRescanNeeded())
 		{
+			suppress_cover_check_for_rescan = true;
 			scene.ClearFailedCovers();
 			caliza::Command rescan;
 			rescan.type = caliza::CommandType::RescanAll;
 			backend.Post(rescan);
 		}
 		const caliza::Snapshot snapshot = backend.GetSnapshot();
-		if (!auto_covers_checked && snapshot.scan.state == caliza::ScanState::Complete && !snapshot.games.empty())
+		const bool scan_just_completed = snapshot.scan.state == caliza::ScanState::Complete &&
+			previous_scan_state != caliza::ScanState::Complete;
+		if (scan_just_completed)
 		{
-			auto_covers_checked = true;
 			WriteUsbGameList(paths.usb_list, snapshot.games);
-			if (CoverDownloadsEnabled(paths))
+			const bool check_covers = !suppress_cover_check_for_rescan;
+			suppress_cover_check_for_rescan = false;
+			if (check_covers && CoverDownloadsEnabled(paths))
 			{
 				std::vector<caliza::GameEntry> missing;
 				for (const caliza::GameEntry& game : snapshot.games)
@@ -1203,6 +1298,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 				}
 			}
 		}
+		previous_scan_state = snapshot.scan.state;
 		model.Tick(snapshot, backend.PollEvents(), input, dt);
 		const caliza::DrawList draw = scene.Build(model.BuildView(), display.extent.width, display.extent.height, now);
 		uint32_t image_index = 0;
@@ -1251,6 +1347,8 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		mkdir(flags.c_str(), 0777);
 		if (launch.smart_tune)
 			fe::settings::WriteFileAtomic(flags + "/smarttune", "one-shot\n");
+		else
+			std::remove((flags + "/smarttune").c_str());
 		if (!launch.save_state_path.empty())
 			fe::settings::WriteFileAtomic(flags + "/bootstate", launch.save_state_path + "\n");
 		else

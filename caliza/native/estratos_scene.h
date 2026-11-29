@@ -84,6 +84,11 @@ public:
 private:
 	struct CoverWorker;
 
+	const Texture2D* StoreLoadedCover(const std::string& key, Texture2D&& texture);
+	void TouchCover(const Texture2D* texture);
+	void ReleaseCoverPixels(Texture2D& texture);
+	void EvictCoverCaches();
+
 	std::vector<uint8_t> m_text_font;
 	std::vector<uint8_t> m_icon_font;
 	fe::Fonts* m_fonts = nullptr;
@@ -92,6 +97,10 @@ private:
 	Texture2D m_fog;
 	std::map<std::string, Texture2D> m_covers;
 	std::map<std::string, Texture2D> m_loaded_covers;
+	std::map<const Texture2D*, uint64_t> m_cover_last_used;
+	size_t m_cover_bytes = 0;
+	uint64_t m_cover_epoch = 0;
+	uint64_t m_cover_generation = 0;
 	std::set<std::string> m_failed_covers;
 	std::set<std::string> m_pending_covers;
 	CoverLoader m_cover_loader;

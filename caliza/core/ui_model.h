@@ -394,6 +394,7 @@ private:
 	const GameEntry* FindGame(const std::string& id) const;
 	bool GameLaunchable(const GameEntry& game) const;
 	void SyncLibraryFocus();
+	void SyncDetailFocus();
 	void SyncSettingsFocus();
 	void RebuildPickerRows();
 	void BrowsePickerPath(const std::string& path, const std::string& focus_path = std::string());
@@ -428,6 +429,7 @@ private:
 	std::string m_pending_scan_added_path;
 	std::string m_detail_game_id;
 	int m_detail_index = 0;
+	std::string m_detail_focus_action_id;
 	int m_patch_index = 0;
 	int m_texture_index = 0;
 	int m_pause_index = 0;

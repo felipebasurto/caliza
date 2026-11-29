@@ -573,7 +573,7 @@ void TestUsbLibraryShowsGamesAfterAddingFolder()
 	CHECK(ctx.model.BuildView().tiles.size() == 6);
 	CHECK(ctx.model.FocusIdForTest() == "game:usb0");
 
-	Tap(ctx, &Input::r2); // Favorites
+	Tap(ctx, &Input::r2);
 	Tap(ctx, &Input::r2); // Recent
 	Tap(ctx, &Input::r2); // Internal
 	CHECK(ctx.model.BuildView().tiles.empty());
@@ -825,6 +825,12 @@ void TestPatchesScreenAndSimpleAdvancedSettings()
 		{"hardware-fixes", "Hardware fixes", {
 			{"UserHacks", "Manual hardware fixes", "false", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
 		}},
+		{"patches", "Patches", {
+			{"Patches/Enable", "Enabled patch group", "", "", SettingKind::Choice, {}, false, false, false, true},
+		}},
+		{"cheats", "Cheats", {
+			{"Cheats/Enable", "Enabled cheat group", "", "", SettingKind::Choice, {}, false, false, false, true},
+		}},
 	};
 	ctx.backend.Bump();
 	Step(ctx);
@@ -845,6 +851,8 @@ void TestPatchesScreenAndSimpleAdvancedSettings()
 	const UiView adv_view = ctx.model.BuildView();
 	CHECK(adv_view.rail.size() == 3); // __simple + display + hardware-fixes
 	CHECK(adv_view.rail.front().id == "__simple");
+	for (const UiEntry& item : adv_view.items)
+		CHECK(item.id != "setting:Patches/Enable" && item.id != "setting:Cheats/Enable");
 }
 
 void TestResumeAutosaveAndFavorites()
@@ -879,6 +887,166 @@ void TestResumeAutosaveAndFavorites()
 	CHECK(ctx.model.BuildView().tiles.size() == 1);
 }
 
+
+void TestLibraryFocusSurvivesTransientEmptyStates()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(8, true);
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	for (int i = 0; i < 4; i++)
+		Tap(ctx, &Input::right);
+	const std::string focused_game = ctx.model.FocusIdForTest().substr(std::string("game:").size());
+	for (GameEntry& game : ctx.backend.snap.games)
+		if (game.id == focused_game)
+			game.favorite = true;
+	ctx.backend.Bump();
+	Step(ctx);
+	Tap(ctx, &Input::r2);
+	CHECK(ctx.model.FocusIdForTest() == "game:" + focused_game);
+	for (GameEntry& game : ctx.backend.snap.games)
+		game.favorite = false;
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.BuildView().tiles.empty());
+	for (GameEntry& game : ctx.backend.snap.games)
+		if (game.id == focused_game)
+			game.favorite = true;
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.BuildView().tiles.size() == 1);
+	CHECK(ctx.model.FocusIdForTest() == "game:" + focused_game);
+
+	Tap(ctx, &Input::l2);
+	Tap(ctx, &Input::right);
+	Tap(ctx, &Input::right);
+	const std::string search_focus = ctx.model.FocusIdForTest();
+	CHECK(search_focus != "game:" + ctx.model.BuildView().tiles.front().id);
+	Tap(ctx, &Input::triangle);
+	TypeKeyboardText(ctx, "zz");
+	Tap(ctx, &Input::triangle);
+	CHECK(ctx.model.BuildView().tiles.empty());
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "empty:clear-search");
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.FocusIdForTest() == search_focus);
+}
+
+void TestGameDetailFocusTracksActionWhenAutosaveAppears()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(2, true);
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	Tap(ctx, &Input::square);
+	CHECK(ctx.model.FocusIdForTest() == "detail:play");
+	ctx.backend.snap.games[0].autosave_path = "/data/caliza/savestates/auto.resume.p2s";
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.FocusIdForTest() == "detail:play");
+
+	for (int i = 0; i < 6; i++)
+		Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "detail:favorite");
+	ctx.backend.snap.games[0].autosave_path.clear();
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.FocusIdForTest() == "detail:favorite");
+	ctx.backend.snap.games[0].autosave_path = "/data/caliza/savestates/auto.resume.p2s";
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.FocusIdForTest() == "detail:favorite");
+}
+
+void TestPatchesDoNotRedownloadWhileBusyAndClampFocus()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(1, true);
+	ctx.backend.snap.games[0].serial = "SLUS-20776";
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	Tap(ctx, &Input::square);
+	for (int i = 0; i < 3; i++)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Patches);
+	ctx.backend.PumpAll();
+	Step(ctx);
+	OperationStatus operation;
+	operation.id = "online-patches:SLUS-20776";
+	operation.game_id = "SLUS-20776";
+	operation.state = OperationState::Running;
+	operation.progress = 0.25f;
+	ctx.backend.snap.operations.push_back(operation);
+	ctx.backend.Bump();
+	Step(ctx);
+	const size_t posts_before = ctx.backend.posted.size();
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.backend.posted.size() == posts_before);
+
+	ctx.backend.snap.game_patches = {
+		{"Wide screen", "", "a.pnach", false, false},
+		{"Infinite health", "", "a.pnach", true, false},
+	};
+	ctx.backend.Bump();
+	Step(ctx);
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "patch:cheat:Infinite health");
+	ctx.backend.snap.game_patches.clear();
+	ctx.backend.Bump();
+	Step(ctx);
+	CHECK(ctx.model.FocusIdForTest() == "patch:fetch");
+	Tap(ctx, &Input::up);
+	CHECK(ctx.model.FocusIdForTest() == "patch:fetch");
+}
+
+void TestPickerParentRestoresVolumeFocusAtRoot()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(0, true);
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::FolderPicker);
+	Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "picker:volume:usb0");
+	Tap(ctx, &Input::cross);
+	CHECK(!ctx.backend.browsed.empty() && ctx.backend.browsed.back().find("/mnt/usb0|") == 0);
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.FocusIdForTest() == "picker:volume:usb0");
+}
+
+void TestSimpleSettingsAddFolderReturnsToSameSettingsRow()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(1, true);
+	ctx.backend.snap.settings = {
+		{"display", "Display", {
+			{"upscale_multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
+		}},
+		{"folders", "Folders", {
+			{"Caliza/GameFolders", "More game folders", "", "", SettingKind::Text, {}, false, true, false, false},
+			{"Caliza/CoversDir", "Covers folder", "", "", SettingKind::Text, {}, false, false, false, false},
+		}},
+	};
+	SkipBoot(ctx);
+	for (int i = 0; i < 2; i++)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Settings);
+	Tap(ctx, &Input::down);
+	Tap(ctx, &Input::right);
+	CHECK(ctx.model.FocusIdForTest() == "setting:folders.add-folder");
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::FolderPicker);
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::Settings);
+	CHECK(ctx.model.FocusIdForTest() == "setting:folders.add-folder");
+}
+
 } // namespace
 
 int main()
@@ -898,6 +1066,11 @@ int main()
 	TestCoverActionsPostDownloadCovers();
 	TestPatchesScreenAndSimpleAdvancedSettings();
 	TestResumeAutosaveAndFavorites();
+	TestLibraryFocusSurvivesTransientEmptyStates();
+	TestGameDetailFocusTracksActionWhenAutosaveAppears();
+	TestPatchesDoNotRedownloadWhileBusyAndClampFocus();
+	TestPickerParentRestoresVolumeFocusAtRoot();
+	TestSimpleSettingsAddFolderReturnsToSameSettingsRow();
 	if (g_failures)
 	{
 		std::fprintf(stderr, "%d UI model test failure(s)\n", g_failures);

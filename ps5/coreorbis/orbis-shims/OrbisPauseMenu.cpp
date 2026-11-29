@@ -44,6 +44,7 @@ void OrbisOSDLabelDuration(const char* text, int frames);
 bool OrbisSmartTuneIsRunning();
 void OrbisSmartTuneStartFromMenu();
 void OrbisSmartTuneCancel();
+bool OrbisSmartTuneCancelAndWait(int timeout_ms);
 
 namespace
 {
@@ -67,6 +68,7 @@ std::deque<QueuedCommand> s_commands;
 std::mutex s_evt_mtx;
 std::deque<caliza::CommandEvent> s_events;
 std::atomic<caliza::CommandId> s_next_id{1};
+std::atomic<bool> s_reset_requested{false};
 
 class RuntimeSink : public caliza::PauseMenuBackend
 {
@@ -351,6 +353,14 @@ void ExecuteCommand(const QueuedCommand& qc)
 		case caliza::CommandType::SaveState:
 		{
 			const int slot = qc.command.number != 0 ? qc.command.number : 1;
+			const std::string lock_path = LockPathFor(VMManager::GetSaveStateFileName(
+				VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), slot, false));
+			if (!lock_path.empty() && FileSystem::FileExists(lock_path.c_str()))
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed,
+					slot == -1 ? "Auto-save is locked" : ("Slot " + std::to_string(slot) + " is locked"));
+				return;
+			}
 			bool failed = false;
 			std::string error;
 			VMManager::SaveStateToSlot(slot, false, [&](const std::string& err) {
@@ -445,6 +455,13 @@ void ExecuteCommand(const QueuedCommand& qc)
 				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Slot unavailable");
 				return;
 			}
+			const std::string bak_p = VMManager::GetSaveStateFileName(
+				VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), slot, true);
+			if (!FileSystem::FileExists(main_p.c_str()) && (bak_p.empty() || !FileSystem::FileExists(bak_p.c_str())))
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Slot is empty");
+				return;
+			}
 			bool now_locked = false;
 			if (FileSystem::FileExists(lock_p.c_str()))
 			{
@@ -532,6 +549,12 @@ void ExecuteCommand(const QueuedCommand& qc)
 		}
 		case caliza::CommandType::ReturnToLibrary:
 		{
+			const bool tune_settled = OrbisSmartTuneCancelAndWait(5000);
+			if (!tune_settled)
+			{
+				std::printf("[pause] auto-tune did not settle before returning to the library\n");
+				std::fflush(stdout);
+			}
 			if (VMManager::HasValidVM())
 			{
 				const std::string serial = VMManager::GetDiscSerial();
@@ -553,7 +576,6 @@ void ExecuteCommand(const QueuedCommand& qc)
 			}
 			if (MTGS::IsOpen())
 				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(false); });
-			OrbisSmartTuneCancel();
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Returning");
 			OrbisBackToMenuCpu();
 			return;
@@ -619,11 +641,17 @@ void OrbisPauseMenuPumpCpu()
 	const u32 crc = valid ? VMManager::GetDiscCRC() : 0;
 	if (serial != s_serial || crc != s_crc)
 	{
+		if (!s_serial.empty() && s_unflushed_play_seconds >= 5.0)
+			FlushPlaytimeSeconds(s_serial, static_cast<uint64_t>(s_unflushed_play_seconds));
+		s_active_play_seconds = 0.0;
+		s_since_autosave_seconds = 0.0;
+		s_unflushed_play_seconds = 0.0;
 		s_serial = serial;
 		s_crc = crc;
 		s_title = valid ? VMManager::GetTitle(true) : std::string();
 		if (s_title.empty())
 			s_title = serial;
+		s_slots_dirty.store(true, std::memory_order_release);
 	}
 	vm.title = s_title;
 
@@ -659,18 +687,22 @@ void OrbisPauseMenuPumpCpu()
 		}
 	}
 
-	static int s_load_refresh_countdown = 0;
 	static std::vector<caliza::PauseSlotInfo> s_cached_slots;
+	static bool s_slots_view_was_visible = false;
+	static std::chrono::steady_clock::time_point s_next_slot_scan{};
+	const bool slots_view_visible = s_view_visible.load(std::memory_order_acquire);
+	const bool slots_open_transition = slots_view_visible && !s_slots_view_was_visible;
+	s_slots_view_was_visible = slots_view_visible;
 	if (!valid)
 	{
 		s_cached_slots.clear();
 		s_slots_dirty.store(true, std::memory_order_release);
 	}
-	else if (s_slots_dirty.exchange(false, std::memory_order_acq_rel) ||
-		--s_load_refresh_countdown <= 0 || s_view_visible.load(std::memory_order_acquire))
+	else if (s_slots_dirty.exchange(false, std::memory_order_acq_rel) || slots_open_transition ||
+		(slots_view_visible && now >= s_next_slot_scan))
 	{
 		s_cached_slots = ScanSlots(serial, crc);
-		s_load_refresh_countdown = 60;
+		s_next_slot_scan = now + std::chrono::seconds(2);
 	}
 	bool any_loadable = false;
 	for (const caliza::PauseSlotInfo& info : s_cached_slots)
@@ -709,10 +741,27 @@ constexpr uint32_t kBitTouch = 0x00100000u;
 constexpr uint8_t kStickLo = 80;
 constexpr uint8_t kStickHi = 176;
 constexpr double kTouchHoldSeconds = 0.60;
+
+bool s_pad_prev_combo = false;
+double s_pad_touch_held = 0.0;
+bool s_pad_touch_fired = false;
+bool s_pad_close_capture = false;
+uint64_t s_published_revision = 0;
+bool s_published_open = false;
 } // namespace
 
 bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 {
+	if (s_reset_requested.exchange(false, std::memory_order_acq_rel))
+	{
+		s_menu.ResetSession();
+		s_pad_prev_combo = false;
+		s_pad_touch_held = 0.0;
+		s_pad_touch_fired = false;
+		s_pad_close_capture = false;
+		s_published_revision = 0;
+		s_published_open = false;
+	}
 	caliza::VmStatus vm;
 	caliza::PauseQuickSettings quick;
 	std::vector<caliza::PauseSlotInfo> slots;
@@ -736,9 +785,6 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 	}
 
 	const PauseShortcut mode = static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_acquire));
-	static bool s_prev_combo = false;
-	static double s_touch_held = 0.0;
-	static bool s_touch_fired = false;
 
 	bool combo_now = false;
 	bool combo_edge = false;
@@ -749,36 +795,36 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 			const bool touch_only = (pad.buttons & kBitTouch) != 0 && (pad.buttons & ~kBitTouch) == 0;
 			if (touch_only)
 			{
-				s_touch_held += dt;
-				if (!s_touch_fired && s_touch_held >= kTouchHoldSeconds)
+				s_pad_touch_held += dt;
+				if (!s_pad_touch_fired && s_pad_touch_held >= kTouchHoldSeconds)
 				{
-					s_touch_fired = true;
+					s_pad_touch_fired = true;
 					combo_edge = true;
 				}
 			}
 			else
 			{
-				s_touch_held = 0.0;
-				s_touch_fired = false;
+				s_pad_touch_held = 0.0;
+				s_pad_touch_fired = false;
 			}
-			combo_now = s_touch_fired;
+			combo_now = s_pad_touch_fired;
 			break;
 		}
 		case PauseShortcut::L1R1Options:
 			combo_now = (pad.buttons & (kBitL1 | kBitR1 | kBitOptions)) == (kBitL1 | kBitR1 | kBitOptions);
-			combo_edge = combo_now && !s_prev_combo;
+			combo_edge = combo_now && !s_pad_prev_combo;
 			break;
 		case PauseShortcut::L1R1Touch:
 			combo_now = (pad.buttons & (kBitL1 | kBitR1 | kBitTouch)) == (kBitL1 | kBitR1 | kBitTouch);
-			combo_edge = combo_now && !s_prev_combo;
+			combo_edge = combo_now && !s_pad_prev_combo;
 			break;
 		case PauseShortcut::L3R3:
 		default:
 			combo_now = (pad.buttons & (kBitL3 | kBitR3)) == (kBitL3 | kBitR3);
-			combo_edge = combo_now && !s_prev_combo;
+			combo_edge = combo_now && !s_pad_prev_combo;
 			break;
 	}
-	s_prev_combo = combo_now;
+	s_pad_prev_combo = combo_now;
 
 	caliza::Input in;
 	in.up = (pad.buttons & kBitUp) != 0 || pad.ly < kStickLo;
@@ -807,8 +853,6 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 
 	// Publish the view when anything visible changed.
 	const caliza::PauseMenuView view = s_menu.BuildView();
-	static uint64_t s_published_revision = 0;
-	static bool s_published_open = false;
 	if (view.revision != s_published_revision || view.open != s_published_open)
 	{
 		s_published_revision = view.revision;
@@ -824,25 +868,37 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 	// Input capture: while the menu is open everything is the menu's. After it closes, the buttons
 	// still held (the cross/circle/Create press that closed it) must not reach the game either;
 	// capture ends when every button is up, so the game only ever sees a clean release.
-	static bool s_close_capture = false;
 	if (!open && was_open)
-		s_close_capture = true;
-	if (s_close_capture && pad.buttons == 0)
-		s_close_capture = false;
-	return open || s_close_capture;
+		s_pad_close_capture = true;
+	if (s_pad_close_capture && pad.buttons == 0)
+		s_pad_close_capture = false;
+	return open || s_pad_close_capture;
 }
 
 void OrbisPauseMenuReset()
 {
-	s_menu.Close(false);
+	s_reset_requested.store(true, std::memory_order_release);
 	s_hint_shown.store(false, std::memory_order_release);
 	s_active_play_seconds = 0.0;
 	s_since_autosave_seconds = 0.0;
 	s_unflushed_play_seconds = 0.0;
 	s_last_pump_time = std::chrono::steady_clock::now();
 	s_slots_dirty.store(true, std::memory_order_release);
-	std::lock_guard<std::mutex> lock(s_state_mtx);
-	s_view = caliza::PauseMenuView();
+	{
+		std::lock_guard<std::mutex> lock(s_cmd_mtx);
+		s_commands.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(s_evt_mtx);
+		s_events.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(s_state_mtx);
+		s_vm = caliza::VmStatus();
+		s_quick_settings = caliza::PauseQuickSettings();
+		s_slots.clear();
+		s_view = caliza::PauseMenuView();
+	}
 	s_view_visible.store(false, std::memory_order_release);
 }
 
@@ -1159,6 +1215,38 @@ bool LoadSlotThumbnail(const std::string& path, int& out_w, int& out_h, std::vec
 	return true;
 }
 
+struct CachedThumb
+{
+	std::string path;
+	time_t mtime = 0;
+	off_t bytes = 0;
+	int w = 0;
+	int h = 0;
+	std::vector<uint32_t> px;
+};
+
+const CachedThumb* LoadSlotThumbnailCached(const std::string& path)
+{
+	if (path.empty())
+		return nullptr;
+	struct stat st{};
+	if (stat(path.c_str(), &st) != 0)
+		return nullptr;
+	static std::map<std::string, CachedThumb> s_cache;
+	auto it = s_cache.find(path);
+	if (it != s_cache.end() && it->second.mtime == st.st_mtime && it->second.bytes == st.st_size)
+		return &it->second;
+	CachedThumb entry;
+	entry.path = path;
+	entry.mtime = st.st_mtime;
+	entry.bytes = st.st_size;
+	if (!LoadSlotThumbnail(path, entry.w, entry.h, entry.px))
+		return nullptr;
+	if (s_cache.size() >= 16)
+		s_cache.erase(s_cache.begin());
+	return &s_cache.insert_or_assign(path, std::move(entry)).first->second;
+}
+
 void BlitThumbRounded(Bitmap& bmp, float dx0, float dy0, float dw, float dh, float radius,
 	int sw, int sh, const uint32_t* spx)
 {
@@ -1295,12 +1383,20 @@ void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 		const float th = tw * 9.0f / 16.0f;
 		FillRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), WithAlpha(kVoidTop, 0.92f));
 
-		int img_w = 0, img_h = 0;
-		std::vector<uint32_t> img_px;
-		if (view.preview_occupied && LoadSlotThumbnail(view.preview_thumb_path, img_w, img_h, img_px))
+		if (view.preview_occupied)
 		{
-			BlitThumbRounded(bmp, tx, ty, tw, th, L.S(14.0f), img_w, img_h, img_px.data());
-			StrokeRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), L.S(2.0f), WithAlpha(kFocus, 0.72f));
+			if (const CachedThumb* thumb = LoadSlotThumbnailCached(view.preview_thumb_path))
+			{
+				BlitThumbRounded(bmp, tx, ty, tw, th, L.S(14.0f), thumb->w, thumb->h, thumb->px.data());
+				StrokeRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), L.S(2.0f), WithAlpha(kFocus, 0.72f));
+			}
+			else
+			{
+				StrokeRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), L.S(1.5f), WithAlpha(kLine, 0.8f));
+				const char* ph = "Saved state (no preview yet)";
+				const float phw = MeasureText(s_text_font, ph, L.S(22.0f));
+				DrawText(bmp, s_text_font, ph, tx + (tw - phw) * 0.5f, ty + th * 0.5f + L.S(8.0f), L.S(22.0f), kTextDim);
+			}
 		}
 		else
 		{

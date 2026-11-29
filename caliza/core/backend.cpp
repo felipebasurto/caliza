@@ -484,6 +484,16 @@ private:
 			outcome.error = "scan root is missing or unreadable";
 			return outcome;
 		}
+		struct stat initial_root = {};
+		if (lstat(job.root_path.c_str(), &initial_root) != 0)
+		{
+			outcome.state = ScanState::Failed;
+			outcome.error = "scan root is missing or unreadable";
+			return outcome;
+		}
+		const auto root_changed = [&initial_root](const struct stat& live) {
+			return live.st_dev != initial_root.st_dev || live.st_ino != initial_root.st_ino;
+		};
 
 		std::vector<std::pair<std::string, uint32_t>> stack;
 		stack.emplace_back(job.root_path, 0);
@@ -501,6 +511,12 @@ private:
 			{
 				outcome.state = ScanState::Failed;
 				outcome.error = "scan root disappeared during the scan";
+				break;
+			}
+			if (root_changed(root_st))
+			{
+				outcome.state = ScanState::Failed;
+				outcome.error = "scan root changed during the scan; removable media may have been unplugged";
 				break;
 			}
 
@@ -548,6 +564,12 @@ private:
 				{
 					outcome.state = ScanState::Failed;
 					outcome.error = "scan root disappeared during the scan";
+					break;
+				}
+				if (root_changed(live_root_before_entry))
+				{
+					outcome.state = ScanState::Failed;
+					outcome.error = "scan root changed during the scan; removable media may have been unplugged";
 					break;
 				}
 				const std::string child = storage::fs::JoinPath(current.first, name);
