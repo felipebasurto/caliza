@@ -26,15 +26,18 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 // main-boot.cpp & ProsperoSmartTune.cpp
 void OrbisBackToMenuCpu();
 void orbis_reload_gs_ini_cpu();
 const char* OrbisGameIniPath();
+void OrbisOSDLabel(const char* text);
 void OrbisOSDLabelDuration(const char* text, int frames);
 bool OrbisSmartTuneIsRunning();
 void OrbisSmartTuneStartFromMenu();
@@ -115,7 +118,89 @@ enum class PauseShortcut : int
 
 std::atomic<int> s_shortcut{static_cast<int>(PauseShortcut::L3R3)};
 caliza::PauseQuickSettings s_quick_settings;
+std::vector<caliza::PauseSlotInfo> s_slots;
+std::atomic<bool> s_slots_dirty{true};
 std::atomic<bool> s_hint_shown{false};
+
+std::string ThumbPathFor(const std::string& p2s_path)
+{
+	return p2s_path.empty() ? std::string() : (p2s_path + ".thumb");
+}
+
+std::string FormatSlotTimestamp(const std::string& path)
+{
+	struct stat st{};
+	if (path.empty() || stat(path.c_str(), &st) != 0)
+		return {};
+	struct tm tm_buf{};
+	localtime_r(&st.st_mtime, &tm_buf);
+	char buf[32];
+	if (std::strftime(buf, sizeof(buf), "%b %d · %H:%M", &tm_buf) == 0)
+		return "Saved";
+	return buf;
+}
+
+void CaptureSlotThumbnail(const std::string& p2s_path)
+{
+	if (p2s_path.empty() || !MTGS::IsOpen())
+		return;
+	u32 w = 0, h = 0;
+	std::vector<u32> pixels;
+	if (!MTGS::SaveMemorySnapshot(320, 180, true, false, &w, &h, &pixels) || w == 0 || h == 0 ||
+		w > 1024 || h > 1024 || pixels.size() < static_cast<size_t>(w) * h)
+		return;
+	for (u32& px : pixels)
+		px |= 0xFF000000u;
+	const std::string thumb = ThumbPathFor(p2s_path);
+	const std::string tmp = thumb + ".tmp";
+	FILE* f = std::fopen(tmp.c_str(), "wb");
+	if (!f)
+		return;
+	const uint8_t hdr[8] = {
+		'C', 'A', 'L', 'T',
+		static_cast<uint8_t>(w & 0xFFu), static_cast<uint8_t>((w >> 8) & 0xFFu),
+		static_cast<uint8_t>(h & 0xFFu), static_cast<uint8_t>((h >> 8) & 0xFFu),
+	};
+	const size_t bytes = static_cast<size_t>(w) * h * 4;
+	const bool ok = std::fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+		std::fwrite(pixels.data(), 1, bytes, f) == bytes && std::fflush(f) == 0;
+	std::fclose(f);
+	if (!ok)
+	{
+		std::remove(tmp.c_str());
+		return;
+	}
+	std::rename(tmp.c_str(), thumb.c_str());
+}
+
+std::vector<caliza::PauseSlotInfo> ScanSlots(const std::string& serial, u32 crc)
+{
+	std::vector<caliza::PauseSlotInfo> out;
+	if (serial.empty())
+		return out;
+	out.reserve(caliza::PauseMenu::kMaxSlots + 1);
+	auto probe = [&](int slot) {
+		caliza::PauseSlotInfo info;
+		info.slot = slot;
+		const std::string main_path = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, false);
+		const std::string bak_path = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, true);
+		const bool has_main = !main_path.empty() && FileSystem::FileExists(main_path.c_str());
+		const bool has_bak = !bak_path.empty() && FileSystem::FileExists(bak_path.c_str());
+		info.occupied = has_main || has_bak;
+		if (info.occupied)
+		{
+			info.timestamp = FormatSlotTimestamp(has_main ? main_path : bak_path);
+			const std::string thumb = ThumbPathFor(main_path);
+			if (!thumb.empty() && FileSystem::FileExists(thumb.c_str()))
+				info.thumb_path = thumb;
+		}
+		out.push_back(std::move(info));
+	};
+	for (int s = 1; s <= caliza::PauseMenu::kMaxSlots; s++)
+		probe(s);
+	probe(-1); // Auto-save slot
+	return out;
+}
 
 const char* ShortcutDisplayLabel(PauseShortcut mode)
 {
@@ -167,6 +252,7 @@ caliza::PauseQuickSettings ReadCurrentQuickSettings()
 		q.cpu_mode = "fast";
 	else
 		q.cpu_mode = "normal";
+	q.fast_forward = VMManager::GetLimiterMode() == LimiterModeType::Turbo;
 	q.smart_tune_running = OrbisSmartTuneIsRunning();
 	q.shortcut_label = ShortcutDisplayLabel(static_cast<PauseShortcut>(s_shortcut.load(std::memory_order_relaxed)));
 	return q;
@@ -208,42 +294,102 @@ void ExecuteCommand(const QueuedCommand& qc)
 		}
 		case caliza::CommandType::SaveState:
 		{
-			// The hotkey path's own call (StubHost.cpp): same slot policy, same synchronous write.
+			const int slot = qc.command.number != 0 ? qc.command.number : 1;
 			bool failed = false;
 			std::string error;
-			VMManager::SaveStateToSlot(qc.command.number, false, [&](const std::string& err) {
+			VMManager::SaveStateToSlot(slot, false, [&](const std::string& err) {
 				failed = true;
 				error = err;
 			});
-			std::printf("[pause] save slot %d: %s\n", qc.command.number, failed ? error.c_str() : "saved");
+			if (!failed)
+			{
+				const std::string p2s = VMManager::GetSaveStateFileName(
+					VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), slot, false);
+				CaptureSlotThumbnail(p2s);
+				s_slots_dirty.store(true, std::memory_order_release);
+				char pill[40];
+				std::snprintf(pill, sizeof(pill), "SAVED SLOT %d", slot);
+				OrbisOSDLabel(pill);
+			}
+			std::printf("[pause] save slot %d: %s\n", slot, failed ? error.c_str() : "saved");
 			std::fflush(stdout);
 			PushEvent(qc.id, qc.command.type, failed ? caliza::CommandStatus::Failed : caliza::CommandStatus::Succeeded,
-				failed ? (error.empty() ? "Save failed" : error) : "State saved");
+				failed ? (error.empty() ? "Save failed" : error) : ("Saved to Slot " + std::to_string(slot)));
 			return;
 		}
 		case caliza::CommandType::LoadState:
 		{
+			const int slot = qc.command.number != 0 ? qc.command.number : 1;
 			Error err;
-			if (VMManager::LoadStateFromSlot(qc.command.number, false, &err))
+			const auto ok_msg = [&]() {
+				return slot == -1 ? std::string("Loaded Auto-save") : ("Loaded Slot " + std::to_string(slot));
+			};
+			if (VMManager::LoadStateFromSlot(slot, false, &err))
 			{
-				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "State loaded");
+				OrbisOSDLabel(slot == -1 ? "LOADED AUTO-SAVE" : ("LOADED SLOT " + std::to_string(slot)).c_str());
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, ok_msg());
 				return;
 			}
-			// A power loss between the writer's two renames can leave only .backup, which is the
-			// surviving consistent state (as the hotkey path handles it).
 			Error backup_err;
-			if (VMManager::LoadStateFromSlot(qc.command.number, true, &backup_err))
+			if (VMManager::LoadStateFromSlot(slot, true, &backup_err))
 			{
-				std::printf("[pause] slot %d unusable (%s); loaded its backup\n", qc.command.number,
+				std::printf("[pause] slot %d unusable (%s); loaded its backup\n", slot,
 					err.GetDescription().c_str());
 				std::fflush(stdout);
-				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "State loaded");
+				OrbisOSDLabel(slot == -1 ? "LOADED AUTO-SAVE" : ("LOADED SLOT " + std::to_string(slot)).c_str());
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, ok_msg());
 				return;
 			}
 			std::printf("[pause] load failed: %s (backup: %s)\n", err.GetDescription().c_str(),
 				backup_err.GetDescription().c_str());
 			std::fflush(stdout);
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Load failed");
+			return;
+		}
+		case caliza::CommandType::DeleteSaveState:
+		{
+			const int slot = qc.command.number != 0 ? qc.command.number : 1;
+			const std::string serial = VMManager::GetDiscSerial();
+			const u32 crc = VMManager::GetDiscCRC();
+			const std::string main_p = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, false);
+			const std::string bak_p = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, true);
+			const std::string thumb_p = ThumbPathFor(main_p);
+			bool removed = false;
+			if (!main_p.empty() && FileSystem::FileExists(main_p.c_str()))
+				removed |= FileSystem::DeleteFilePath(main_p.c_str());
+			if (!bak_p.empty() && FileSystem::FileExists(bak_p.c_str()))
+				removed |= FileSystem::DeleteFilePath(bak_p.c_str());
+			if (!thumb_p.empty() && FileSystem::FileExists(thumb_p.c_str()))
+				FileSystem::DeleteFilePath(thumb_p.c_str());
+			s_slots_dirty.store(true, std::memory_order_release);
+			std::printf("[pause] delete slot %d: %s\n", slot, removed ? "deleted" : "not found");
+			std::fflush(stdout);
+			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded,
+				slot == -1 ? "Auto-save deleted" : ("Slot " + std::to_string(slot) + " deleted"));
+			return;
+		}
+		case caliza::CommandType::ToggleFastForward:
+		{
+			const bool now_turbo = VMManager::GetLimiterMode() != LimiterModeType::Turbo;
+			VMManager::SetLimiterMode(now_turbo ? LimiterModeType::Turbo : LimiterModeType::Nominal);
+			OrbisOSDLabel(now_turbo ? "FAST FORWARD ON" : "FAST FORWARD OFF");
+			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded,
+				now_turbo ? "Fast forward enabled" : "Fast forward disabled");
+			return;
+		}
+		case caliza::CommandType::ResetVm:
+		{
+			if (!VMManager::HasValidVM())
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "No game is running");
+				return;
+			}
+			if (MTGS::IsOpen())
+				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(false); });
+			VMManager::SetPaused(false);
+			VMManager::Reset();
+			OrbisOSDLabel("GAME RESTARTED");
+			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, "Restarted");
 			return;
 		}
 		case caliza::CommandType::SetSetting:
@@ -293,6 +439,18 @@ void ExecuteCommand(const QueuedCommand& qc)
 		}
 		case caliza::CommandType::ReturnToLibrary:
 		{
+			if (VMManager::HasValidVM())
+			{
+				// Save an automatic resume snapshot before leaving the game so progress isn't lost.
+				bool auto_failed = false;
+				VMManager::SaveStateToSlot(-1, false, [&](const std::string&) { auto_failed = true; });
+				if (!auto_failed)
+				{
+					const std::string p2s = VMManager::GetSaveStateFileName(
+						VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), -1, false);
+					CaptureSlotThumbnail(p2s);
+				}
+			}
 			if (MTGS::IsOpen())
 				MTGS::RunOnGSThread([] { MTGS::SetRunIdle(false); });
 			OrbisSmartTuneCancel();
@@ -369,27 +527,30 @@ void OrbisPauseMenuPumpCpu()
 	}
 	vm.title = s_title;
 
-	// The slot's presence is a file check: refresh it throttled, and at once when the overlay is
-	// open so a state saved in this session appears without delay.
 	static int s_load_refresh_countdown = 0;
-	static bool s_can_load = false;
+	static std::vector<caliza::PauseSlotInfo> s_cached_slots;
 	if (!valid)
-		s_can_load = false;
-	else if (--s_load_refresh_countdown <= 0 || s_view_visible.load(std::memory_order_acquire))
 	{
-		// The backup of slot 1 is loadable too (the load path falls back to it), so it counts.
-		const std::string backup = VMManager::GetSaveStateFileName(serial.c_str(), crc, 1, true);
-		s_can_load = VMManager::HasSaveStateInSlot(serial.c_str(), crc, 1) ||
-			(!backup.empty() && FileSystem::FileExists(backup.c_str()));
+		s_cached_slots.clear();
+		s_slots_dirty.store(true, std::memory_order_release);
+	}
+	else if (s_slots_dirty.exchange(false, std::memory_order_acq_rel) ||
+		--s_load_refresh_countdown <= 0 || s_view_visible.load(std::memory_order_acquire))
+	{
+		s_cached_slots = ScanSlots(serial, crc);
 		s_load_refresh_countdown = 60;
 	}
-	vm.can_load = valid && s_can_load;
+	bool any_loadable = false;
+	for (const caliza::PauseSlotInfo& info : s_cached_slots)
+		if (info.occupied) { any_loadable = true; break; }
+	vm.can_load = valid && any_loadable;
 
 	const caliza::PauseQuickSettings quick = ReadCurrentQuickSettings();
 	{
 		std::lock_guard<std::mutex> lock(s_state_mtx);
 		s_vm = vm;
 		s_quick_settings = quick;
+		s_slots = s_cached_slots;
 	}
 }
 
@@ -408,8 +569,10 @@ constexpr uint32_t kBitDown = 0x00000040u;
 constexpr uint32_t kBitLeft = 0x00000080u;
 constexpr uint32_t kBitL1 = 0x00000400u;
 constexpr uint32_t kBitR1 = 0x00000800u;
+constexpr uint32_t kBitTriangle = 0x00001000u;
 constexpr uint32_t kBitCircle = 0x00002000u;
 constexpr uint32_t kBitCross = 0x00004000u;
+constexpr uint32_t kBitSquare = 0x00008000u;
 constexpr uint32_t kBitTouch = 0x00100000u;
 constexpr uint8_t kStickLo = 80;
 constexpr uint8_t kStickHi = 176;
@@ -420,12 +583,15 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 {
 	caliza::VmStatus vm;
 	caliza::PauseQuickSettings quick;
+	std::vector<caliza::PauseSlotInfo> slots;
 	{
 		std::lock_guard<std::mutex> lock(s_state_mtx);
 		vm = s_vm;
 		quick = s_quick_settings;
+		slots = s_slots;
 	}
 	s_menu.SetQuickSettings(quick);
+	s_menu.SetSlots(slots);
 
 	std::vector<caliza::CommandEvent> events;
 	{
@@ -489,6 +655,8 @@ bool OrbisPauseMenuPadTick(const OrbisPausePadState& pad, double dt)
 	in.right = (pad.buttons & kBitRight) != 0 || pad.lx > kStickHi;
 	in.cross = (pad.buttons & kBitCross) != 0;
 	in.circle = (pad.buttons & kBitCircle) != 0;
+	in.square = (pad.buttons & kBitSquare) != 0;
+	in.triangle = (pad.buttons & kBitTriangle) != 0;
 	in.l1 = (pad.buttons & kBitL1) != 0;
 	in.r1 = (pad.buttons & kBitR1) != 0;
 	in.options = combo_now;
@@ -818,22 +986,84 @@ struct PanelLayout
 // The whole panel, recomposed on a view revision change. Layout follows the Estratos pause scene:
 // anchored left, the game visible to the right, rows with a glass focus plate, the prompts in a
 // stable strip at the bottom.
+bool LoadSlotThumbnail(const std::string& path, int& out_w, int& out_h, std::vector<uint32_t>& out_px)
+{
+	out_w = out_h = 0;
+	out_px.clear();
+	if (path.empty())
+		return false;
+	FILE* f = std::fopen(path.c_str(), "rb");
+	if (!f)
+		return false;
+	uint8_t hdr[8];
+	if (std::fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || std::memcmp(hdr, "CALT", 4) != 0)
+	{
+		std::fclose(f);
+		return false;
+	}
+	const int w = static_cast<int>(hdr[4]) | (static_cast<int>(hdr[5]) << 8);
+	const int h = static_cast<int>(hdr[6]) | (static_cast<int>(hdr[7]) << 8);
+	if (w <= 0 || h <= 0 || w > 1024 || h > 1024)
+	{
+		std::fclose(f);
+		return false;
+	}
+	out_px.resize(static_cast<size_t>(w) * h);
+	const size_t bytes = out_px.size() * 4;
+	const bool ok = std::fread(out_px.data(), 1, bytes, f) == bytes;
+	std::fclose(f);
+	if (!ok)
+	{
+		out_px.clear();
+		return false;
+	}
+	out_w = w;
+	out_h = h;
+	return true;
+}
+
+void BlitThumbRounded(Bitmap& bmp, float dx0, float dy0, float dw, float dh, float radius,
+	int sw, int sh, const uint32_t* spx)
+{
+	const int x0 = std::max(0, static_cast<int>(std::floor(dx0)));
+	const int y0 = std::max(0, static_cast<int>(std::floor(dy0)));
+	const int x1 = std::min(bmp.w, static_cast<int>(std::ceil(dx0 + dw)));
+	const int y1 = std::min(bmp.h, static_cast<int>(std::ceil(dy0 + dh)));
+	const float cx = dx0 + dw * 0.5f;
+	const float cy = dy0 + dh * 0.5f;
+	for (int y = y0; y < y1; y++)
+	{
+		const float fy = std::clamp((static_cast<float>(y) + 0.5f - dy0) / std::max(1.0f, dh), 0.0f, 1.0f);
+		const int sy = std::min(sh - 1, static_cast<int>(fy * sh));
+		for (int x = x0; x < x1; x++)
+		{
+			const float sd = RoundRectSd(x + 0.5f, y + 0.5f, cx, cy, dw * 0.5f, dh * 0.5f, radius);
+			const float cover = std::min(1.0f, std::max(0.0f, 0.5f - sd));
+			if (cover <= 0.0f)
+				continue;
+			const float fx = std::clamp((static_cast<float>(x) + 0.5f - dx0) / std::max(1.0f, dw), 0.0f, 1.0f);
+			const int sx = std::min(sw - 1, static_cast<int>(fx * sw));
+			BlendPixel(bmp, x, y, spx[sy * sw + sx], cover);
+		}
+	}
+}
+
 void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 {
 	EnsureFonts();
 	const float scale = static_cast<float>(height) / 1080.0f;
 	PanelLayout L;
 	L.scale = scale;
-	const int w = static_cast<int>(std::lround(800.0f * scale));
+	const bool wide = view.in_save_states;
+	const int w = static_cast<int>(std::lround((wide ? 1360.0f : 800.0f) * scale));
 	bmp.Resize(w, height);
 
-	// The backing: near-opaque void at the left edge, fading out before the texture's right edge,
-	// so the composed panel's end is not a hard vertical line over the game.
-	const float solid = 470.0f * scale, fade_end = 780.0f * scale;
+	// The backing: near-opaque void at the left edge, fading out before the texture's right edge.
+	const float solid = (wide ? 1160.0f : 470.0f) * scale;
+	const float fade_end = (wide ? 1340.0f : 780.0f) * scale;
 	for (int y = 0; y < bmp.h; y++)
 	{
 		const float t = static_cast<float>(y) / std::max(1, bmp.h - 1);
-		// Vertical gradient void top -> void (both barely translucent: 0.95 at the solid edge).
 		const auto mixc = [](uint32_t a, uint32_t b, float f) {
 			const uint32_t r = static_cast<uint32_t>(std::lround((a & 0xffu) * (1.0f - f) + (b & 0xffu) * f));
 			const uint32_t g = static_cast<uint32_t>(
@@ -858,15 +1088,27 @@ void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 	const float pad = L.S(L.pad);
 	// Eyebrow, title, status.
 	DrawText(bmp, s_text_font, "CALIZA", pad, L.S(92.0f), L.S(20.0f), WithAlpha(kIce, 0.8f), L.S(7.0f));
-	const std::string title = FitText(s_text_font, view.title.empty() ? "Game" : view.title, L.S(46.0f), L.S(L.content_w));
-	DrawText(bmp, s_text_font, title.c_str(), pad, L.S(168.0f), L.S(46.0f), kText);
-	DrawText(bmp, s_text_font, view.subtitle.c_str(), pad, L.S(212.0f), L.S(23.0f), kTextDim);
+	const std::string title = FitText(s_text_font, view.title.empty() ? "Game" : view.title, L.S(44.0f), L.S(wide ? 1050.0f : L.content_w));
+	DrawText(bmp, s_text_font, title.c_str(), pad, L.S(164.0f), L.S(44.0f), kText);
+	DrawText(bmp, s_text_font, view.subtitle.c_str(), pad, L.S(208.0f), L.S(22.0f), kTextDim);
 
-	// The rows.
+	// Scrollable rows viewport (up to 7 rows visible at a time so labels stay crisp and never clip).
+	constexpr int kVisibleRows = 7;
+	const int total_rows = static_cast<int>(view.rows.size());
+	int focused_idx = 0;
+	for (int i = 0; i < total_rows; i++)
+		if (view.rows[static_cast<size_t>(i)].focused)
+			focused_idx = i;
+	int first_row = 0;
+	if (total_rows > kVisibleRows)
+		first_row = std::clamp(focused_idx - kVisibleRows / 2, 0, total_rows - kVisibleRows);
+	const int last_row = std::min(total_rows, first_row + kVisibleRows);
+
 	const float row_x = L.S(L.row_x), row_w = L.S(L.row_w), row_h = L.S(L.row_h);
 	float y = L.S(L.rows_y);
-	for (const caliza::PauseMenuRow& row : view.rows)
+	for (int i = first_row; i < last_row; i++)
 	{
+		const caliza::PauseMenuRow& row = view.rows[static_cast<size_t>(i)];
 		const float ry = y + L.S(4.0f);
 		if (row.focused)
 		{
@@ -880,27 +1122,76 @@ void ComposePanel(Bitmap& bmp, const caliza::PauseMenuView& view, int height)
 		else if (row.destructive)
 			label_color = kDanger;
 		const float text_x = row_x + L.S(32.0f);
-		DrawText(bmp, s_text_font, row.label.c_str(), text_x, ry + L.S(42.0f), L.S(29.0f), label_color);
+		DrawText(bmp, s_text_font, row.label.c_str(), text_x, ry + L.S(38.0f), L.S(28.0f), label_color);
 		if (!row.value.empty())
 		{
-			const float vw = MeasureText(s_text_font, row.value.c_str(), L.S(26.0f));
-			DrawText(bmp, s_text_font, row.value.c_str(), row_x + row_w - L.S(28.0f) - vw, ry + L.S(42.0f), L.S(26.0f),
+			const float vw = MeasureText(s_text_font, row.value.c_str(), L.S(24.0f));
+			DrawText(bmp, s_text_font, row.value.c_str(), row_x + row_w - L.S(26.0f) - vw, ry + L.S(38.0f), L.S(24.0f),
 				row.focused ? kIce : kText);
 		}
 		if (!row.detail.empty())
-			DrawText(bmp, s_text_font, row.detail.c_str(), text_x, ry + L.S(72.0f), L.S(19.0f),
-				row.disabled ? kTextFaint : kTextDim);
+			DrawText(bmp, s_text_font, FitText(s_text_font, row.detail, L.S(18.0f), row_w - L.S(56.0f)).c_str(),
+				text_x, ry + L.S(66.0f), L.S(18.0f), row.disabled ? kTextFaint : kTextDim);
 		y += row_h;
+	}
+	if (total_rows > kVisibleRows)
+	{
+		char pager[32];
+		std::snprintf(pager, sizeof(pager), "%d / %d", focused_idx + 1, total_rows);
+		const float pw = MeasureText(s_text_font, pager, L.S(18.0f));
+		DrawText(bmp, s_text_font, pager, row_x + row_w - pw - L.S(12.0f), L.S(L.rows_y) - L.S(12.0f), L.S(18.0f), kTextDim);
+	}
+
+	// Estratos Preview Card on the right when browsing Save States (Slots 1-10 + Auto-save).
+	if (view.in_save_states)
+	{
+		const float cx = L.S(692.0f);
+		const float cy = L.S(274.0f);
+		const float cw = L.S(548.0f);
+		const float ch = L.S(480.0f);
+		FillRoundRect(bmp, cx, cy, cw, ch, L.S(20.0f), WithAlpha(kGlass, 0.42f));
+		StrokeRoundRect(bmp, cx, cy, cw, ch, L.S(20.0f), L.S(1.5f), WithAlpha(kIce, 0.42f));
+
+		const float tx = cx + L.S(24.0f);
+		const float ty = cy + L.S(24.0f);
+		const float tw = cw - L.S(48.0f);
+		const float th = tw * 9.0f / 16.0f;
+		FillRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), WithAlpha(kVoidTop, 0.92f));
+
+		int img_w = 0, img_h = 0;
+		std::vector<uint32_t> img_px;
+		if (view.preview_occupied && LoadSlotThumbnail(view.preview_thumb_path, img_w, img_h, img_px))
+		{
+			BlitThumbRounded(bmp, tx, ty, tw, th, L.S(14.0f), img_w, img_h, img_px.data());
+			StrokeRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), L.S(2.0f), WithAlpha(kFocus, 0.72f));
+		}
+		else
+		{
+			StrokeRoundRect(bmp, tx, ty, tw, th, L.S(14.0f), L.S(1.5f), WithAlpha(kLine, 0.8f));
+			const char* ph = view.preview_occupied ? "Saved state (no preview yet)" : "Empty save slot";
+			const float phw = MeasureText(s_text_font, ph, L.S(22.0f));
+			DrawText(bmp, s_text_font, ph, tx + (tw - phw) * 0.5f, ty + th * 0.5f + L.S(8.0f), L.S(22.0f), kTextDim);
+		}
+
+		const float meta_y = ty + th + L.S(44.0f);
+		DrawText(bmp, s_text_font, view.preview_title.c_str(), tx, meta_y, L.S(30.0f), kText);
+		const std::string stamp = view.preview_occupied ? view.preview_timestamp : "Available for quick save";
+		DrawText(bmp, s_text_font, stamp.c_str(), tx, meta_y + L.S(34.0f), L.S(20.0f), view.preview_occupied ? kIce : kTextDim);
+		const char* sub = view.preview_slot == -1
+			? "Auto-updated whenever you return to library"
+			: (view.preview_occupied ? "Press Square to load  ·  X to overwrite  ·  Triangle to delete"
+				: "Press X to save your current progress here");
+		DrawText(bmp, s_text_font, FitText(s_text_font, sub, L.S(18.0f), tw).c_str(), tx, meta_y + L.S(72.0f), L.S(18.0f), kTextDim);
 	}
 
 	// The toast, then the prompts strip at the bottom.
 	if (!view.toast.empty())
-		DrawText(bmp, s_text_font, FitText(s_text_font, view.toast, L.S(22.0f), L.S(L.content_w)).c_str(), pad,
+		DrawText(bmp, s_text_font, FitText(s_text_font, view.toast, L.S(22.0f), L.S(wide ? 1050.0f : L.content_w)).c_str(), pad,
 			L.S(948.0f), L.S(22.0f), kAmber);
 	const float prompts_base = L.S(1018.0f);
 	if (!view.hint.empty())
 	{
-		DrawText(bmp, s_text_font, FitText(s_text_font, view.hint, L.S(20.0f), L.S(L.content_w)).c_str(), pad,
+		DrawText(bmp, s_text_font, FitText(s_text_font, view.hint, L.S(20.0f), L.S(wide ? 1100.0f : L.content_w)).c_str(), pad,
 			prompts_base, L.S(20.0f), kTextDim);
 	}
 	else

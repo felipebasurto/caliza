@@ -807,6 +807,8 @@ private:
 		case CommandType::CancelAchievementLoad: return ExecuteCancelAchievementLoad();
 		case CommandType::SaveState: return ExecuteSaveState(command);
 		case CommandType::LoadState: return ExecuteLoadState(command);
+		case CommandType::DeleteSaveState: return {CommandStatus::Succeeded, "save state deleted", false};
+		case CommandType::ResetVm: return {CommandStatus::Succeeded, "game restarted", false};
 		case CommandType::ToggleFastForward: return ExecuteToggleFastForward();
 		case CommandType::PauseVm: return ExecutePauseVm();
 		case CommandType::ResumeVm: return ExecuteResumeVm();

@@ -1,8 +1,6 @@
 // Caliza runtime pause menu: deterministic controller-first model for the in-game overlay.
-// The model owns no VM, save or boot logic: it navigates a small status surface and posts
-// contract commands (SaveState/LoadState slot 1, PauseVm, ResumeVm, ReturnToLibrary) through
-// the narrow backend the platform runtime implements. Host tests drive it exactly as the
-// console pad thread does: raw input levels, vm status snapshots and command events.
+// Supports multi-slot quick save/load (Slots 1-10 + Auto-save), visual Save States gallery
+// with thumbnail previews, Quick Settings, In-Game Auto-Tune, Fast Forward, Restart and Return.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -14,13 +12,19 @@
 
 namespace caliza
 {
-// The runtime command sink the pause menu posts to. The platform implementation queues the
-// command for the CPU thread that owns the VM; Post never blocks the input thread.
 class PauseMenuBackend
 {
 public:
 	virtual ~PauseMenuBackend() = default;
 	virtual CommandId Post(const Command& command) = 0;
+};
+
+struct PauseSlotInfo
+{
+	int slot = 1; // 1..10, or -1 for Auto-save
+	bool occupied = false;
+	std::string timestamp;  // e.g. "Nov 29 · 20:41"
+	std::string thumb_path; // optional screenshot thumbnail file beside .p2s
 };
 
 struct PauseQuickSettings
@@ -32,13 +36,14 @@ struct PauseQuickSettings
 	bool vsync = true;
 	std::string readbacks = "0";
 	std::string cpu_mode = "normal"; // normal, fast, turbo, max
+	bool fast_forward = false;
 	bool smart_tune_running = false;
 	std::string shortcut_label = "L3 + R3";
 };
 
 struct PauseMenuRow
 {
-	std::string id; // resume, save, load, quick_settings, smart_tune, return, or setting keys
+	std::string id;
 	std::string label;
 	std::string value;
 	std::string detail;
@@ -51,23 +56,27 @@ struct PauseMenuView
 {
 	bool open = false;
 	bool in_quick_settings = false;
+	bool in_save_states = false;
 	std::string title;    // the running game's title
-	std::string subtitle; // "Paused", or why an action is unavailable
+	std::string subtitle; // "Paused", or sub-screen title
 	std::string hint;     // footer prompt hint
 	std::vector<PauseMenuRow> rows;
+	// Preview card data when in_save_states is true.
+	int preview_slot = 1;
+	bool preview_occupied = false;
+	std::string preview_title;
+	std::string preview_timestamp;
+	std::string preview_thumb_path;
 	bool dialog_open = false;
 	std::string dialog_title;
 	std::string dialog_body;
 	std::string cancel_label;
 	std::string confirm_label;
-	int dialog_focus = 0; // 0 cancel, 1 confirm; the destructive dialog always starts on cancel
+	int dialog_focus = 0; // 0 cancel, 1 confirm; destructive dialogs always start on cancel
 	std::string toast;
 	uint64_t revision = 0; // bumped on every visible change, for the renderer's recomposition
 };
 
-// Deterministic: identical vm/event/input/dt sequences produce identical views and posted
-// commands. Input is consumed as levels; edges and direction repeat are generated inside,
-// with the same semantics as the shell's UI model.
 class PauseMenu
 {
 public:
@@ -75,24 +84,39 @@ public:
 
 	void SetBackend(PauseMenuBackend* backend) { m_backend = backend; }
 	void SetQuickSettings(const PauseQuickSettings& settings);
+	void SetSlots(const std::vector<PauseSlotInfo>& slots);
 
-	// Opens the overlay and posts PauseVm when the vm is running. Safe to call when already open.
 	void Open(const std::string& title);
-	// Closes the overlay, posting ResumeVm when the vm is paused. Used by the platform when the
-	// session ends externally (vm stopped, shutdown) with resume = false.
 	void Close(bool resume);
 
 	void Tick(const VmStatus& vm, const std::vector<CommandEvent>& events, const Input& input, double dt);
 	PauseMenuView BuildView() const;
 
 	bool IsOpen() const { return m_open; }
-	bool InQuickSettingsForTest() const { return m_quick_settings_open; }
-	int FocusIndexForTest() const { return m_quick_settings_open ? m_quick_index : m_index; }
+	bool InQuickSettingsForTest() const { return m_page == Page::QuickSettings; }
+	bool InSaveStatesForTest() const { return m_page == Page::SaveStates; }
+	int ActiveSlotForTest() const { return m_active_slot; }
+	int FocusIndexForTest() const;
 
-	// The state slot every save/load command targets, as the schema and the legacy combos use.
 	static constexpr int kSlot = 1;
+	static constexpr int kMaxSlots = 10;
 
 private:
+	enum class Page
+	{
+		Main,
+		SaveStates,
+		QuickSettings,
+	};
+
+	enum class DialogKind
+	{
+		None,
+		ReturnToLibrary,
+		RestartGame,
+		DeleteSlot,
+	};
+
 	struct RepeatState
 	{
 		bool held = false;
@@ -103,35 +127,43 @@ private:
 	struct LogicalInput
 	{
 		bool up = false, down = false, left = false, right = false;
-		bool cross = false, circle = false, options = false;
+		bool cross = false, circle = false, square = false, triangle = false, options = false;
 	};
 
 	LogicalInput EvaluateInput(const Input& input, double dt);
-	void ActivateRow();
+	void ActivateMainRow();
 	void ChangeQuickSetting(int direction);
 	void ExecuteDialog();
-	void PostCommand(CommandType type, const std::string& id = {}, const std::string& value = {});
+	void PostCommand(CommandType type, const std::string& id = {}, const std::string& value = {}, int number = 0);
 	void SetToast(std::string text);
+	const PauseSlotInfo* FindSlot(int slot) const;
+	bool SlotOccupied(int slot) const;
+	std::string SlotSummary(int slot) const;
 	static int MoveClamped(int index, int delta, int count);
+	static int SlotForGalleryIndex(int idx);
 
 	PauseMenuBackend* m_backend = nullptr;
 	bool m_open = false;
-	bool m_wait_release = false; // no edges until every button is up: the opening press is not an action
+	bool m_wait_release = false;
+	Page m_page = Page::Main;
 	int m_index = 0;
-	bool m_quick_settings_open = false;
 	int m_quick_index = 0;
+	int m_slot_index = 0;
+	int m_active_slot = 1; // 1..kMaxSlots for Quick Save / Quick Load
 	PauseQuickSettings m_quick;
-	bool m_dialog_open = false;
+	std::vector<PauseSlotInfo> m_slots;
+	DialogKind m_dialog_kind = DialogKind::None;
+	int m_dialog_slot = 1;
 	int m_dialog_focus = 0; // 0 cancel, 1 confirm
 	std::string m_title;
 	VmStatus m_vm;
 	Input m_previous_input;
-	RepeatState m_repeat[4]; // left, right, up, down
+	RepeatState m_repeat[4];
 	std::string m_toast;
 	double m_toast_seconds = 0.0;
-	double m_unpaused_seconds = 0.0; // time open while the vm is still running: a pause that never lands closes the overlay
+	double m_unpaused_seconds = 0.0;
 	uint64_t m_revision = 0;
 	bool m_return_posted = false;
-	bool m_pause_posted = false; // PauseVm is posted on the first tick that sees the vm running
+	bool m_pause_posted = false;
 };
 } // namespace caliza

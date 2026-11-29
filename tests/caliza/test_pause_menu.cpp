@@ -111,13 +111,16 @@ int main()
 		CHECK(menu.IsOpen());
 		PauseMenuView view = menu.BuildView();
 		CHECK(view.open);
-		CHECK(view.rows.size() == 6);
+		CHECK(view.rows.size() == 9);
 		CHECK(view.rows[0].id == "resume" && view.rows[0].focused);
 		CHECK(view.rows[1].id == "save" && !view.rows[1].disabled);
 		CHECK(view.rows[2].id == "load" && !view.rows[2].disabled);
-		CHECK(view.rows[3].id == "quick_settings");
-		CHECK(view.rows[4].id == "smart_tune");
-		CHECK(view.rows[5].id == "return" && view.rows[5].destructive);
+		CHECK(view.rows[3].id == "slots");
+		CHECK(view.rows[4].id == "quick_settings");
+		CHECK(view.rows[5].id == "smart_tune");
+		CHECK(view.rows[6].id == "fast_forward");
+		CHECK(view.rows[7].id == "restart" && view.rows[7].destructive);
+		CHECK(view.rows[8].id == "return" && view.rows[8].destructive);
 		CHECK(view.subtitle == "Pausing");
 		vm = PausedVm();
 		Tick(menu, vm, Input());
@@ -135,9 +138,9 @@ int main()
 		CHECK(menu.FocusIndexForTest() == 0);
 		Press(menu, vm, &Input::down);
 		CHECK(menu.FocusIndexForTest() == 1);
-		for (int i = 0; i < 6; i++)
+		for (int i = 0; i < 10; i++)
 			Press(menu, vm, &Input::down);
-		CHECK(menu.FocusIndexForTest() == 5);
+		CHECK(menu.FocusIndexForTest() == 8);
 	}
 
 	// Save posts slot 1 and keeps the overlay open; its completion event becomes a toast.
@@ -209,13 +212,51 @@ int main()
 		CHECK(sink.LastIs(CommandType::ResumeVm));
 	}
 
+	// Inline Left/Right switches active slot 1..10 on Quick Save, and Save States gallery supports Save/Load/Delete.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		std::vector<PauseSlotInfo> slots;
+		for (int s = 1; s <= PauseMenu::kMaxSlots; s++)
+			slots.push_back({s, s == 2, s == 2 ? "Nov 29 · 20:10" : "", s == 2 ? "/tmp/s2.thumb" : ""});
+		slots.push_back({-1, true, "Nov 29 · 20:05", ""});
+		menu.SetSlots(slots);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		Press(menu, vm, &Input::down); // Quick save
+		Press(menu, vm, &Input::right); // Slot 2
+		CHECK(menu.ActiveSlotForTest() == 2);
+		Press(menu, vm, &Input::cross);
+		CHECK(sink.LastIs(CommandType::SaveState));
+		CHECK(sink.posted.back().number == 2);
+		Press(menu, vm, &Input::down); // Quick load (Slot 2)
+		Press(menu, vm, &Input::down); // Save states gallery
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.InSaveStatesForTest());
+		const PauseMenuView gview = menu.BuildView();
+		CHECK(gview.in_save_states);
+		CHECK(gview.rows.size() == 11);
+		CHECK(gview.preview_slot == 2 && gview.preview_occupied && gview.preview_thumb_path == "/tmp/s2.thumb");
+		// Triangle opens Cancel-first delete confirmation for Slot 2.
+		Press(menu, vm, &Input::triangle);
+		CHECK(menu.BuildView().dialog_open && menu.BuildView().dialog_focus == 0);
+		Press(menu, vm, &Input::right);
+		Press(menu, vm, &Input::cross);
+		CHECK(sink.LastIs(CommandType::DeleteSaveState) && sink.posted.back().number == 2);
+		// Square loads Slot 2.
+		Press(menu, vm, &Input::square);
+		CHECK(sink.LastIs(CommandType::LoadState) && sink.posted.back().number == 2);
+		Press(menu, vm, &Input::circle);
+		CHECK(!menu.InSaveStatesForTest());
+	}
+
 	// Quick settings sub-page cycles live settings and returns cleanly to main pause menu.
 	{
 		FakeSink sink;
 		PauseMenu menu(&sink);
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
-		for (int i = 0; i < 3; i++)
+		for (int i = 0; i < 4; i++)
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::cross);
 		CHECK(menu.InQuickSettingsForTest());
@@ -240,7 +281,7 @@ int main()
 		PauseMenu menu(&sink);
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < 5; i++)
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::cross);
 		CHECK(!menu.IsOpen());
@@ -253,13 +294,34 @@ int main()
 		CHECK(saw_tune && saw_resume);
 	}
 
+	// Fast forward toggles live; Restart game requires Cancel-first confirmation.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 6; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(sink.LastIs(CommandType::ToggleFastForward));
+		Press(menu, vm, &Input::down); // Restart game
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.BuildView().dialog_open && menu.BuildView().dialog_focus == 0);
+		Press(menu, vm, &Input::right);
+		Press(menu, vm, &Input::cross);
+		bool saw_reset = false;
+		for (const Command& c : sink.posted)
+			if (c.type == CommandType::ResetVm) saw_reset = true;
+		CHECK(saw_reset && !menu.IsOpen());
+	}
+
 	// Return to library: the dialog opens on cancel, cross there only cancels.
 	{
 		FakeSink sink;
 		PauseMenu menu(&sink);
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
-		for (int i = 0; i < 5; i++)
+		for (int i = 0; i < 8; i++)
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::cross);
 		PauseMenuView view = menu.BuildView();

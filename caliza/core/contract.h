@@ -100,6 +100,8 @@ enum class CommandType
 	CancelAchievementLoad,
 	SaveState,
 	LoadState,
+	DeleteSaveState,
+	ResetVm,
 	ToggleFastForward,
 	PauseVm,
 	ResumeVm,

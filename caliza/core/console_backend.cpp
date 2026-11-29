@@ -525,6 +525,8 @@ private:
 			}
 			case CommandType::SaveState:
 			case CommandType::LoadState:
+			case CommandType::DeleteSaveState:
+			case CommandType::ResetVm:
 			case CommandType::ToggleFastForward:
 			case CommandType::PauseVm:
 			case CommandType::ResumeVm:

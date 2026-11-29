@@ -11,12 +11,11 @@ namespace
 {
 constexpr double kRepeatDelay = 0.42;
 constexpr double kRepeatInterval = 0.085;
-// A pause command that never lands (the vm keeps running) must not hold the game's input
-// captured forever: the overlay closes and the game keeps control.
 constexpr double kPauseTimeoutSeconds = 2.5;
 constexpr double kToastSeconds = 4.0;
-constexpr int kMainRowCount = 6;
+constexpr int kMainRowCount = 9;
 constexpr int kQuickRowCount = 7;
+constexpr int kGalleryRowCount = PauseMenu::kMaxSlots + 1; // Slots 1..10 + Auto-save (-1)
 
 bool DirectionButton(const Input& in, int index)
 {
@@ -78,11 +77,40 @@ void PauseMenu::SetQuickSettings(const PauseQuickSettings& settings)
 	const bool changed = m_quick.upscale != settings.upscale || m_quick.aspect != settings.aspect ||
 		m_quick.deinterlace != settings.deinterlace || m_quick.fxaa != settings.fxaa || m_quick.vsync != settings.vsync ||
 		m_quick.readbacks != settings.readbacks || m_quick.cpu_mode != settings.cpu_mode ||
-		m_quick.smart_tune_running != settings.smart_tune_running ||
+		m_quick.fast_forward != settings.fast_forward || m_quick.smart_tune_running != settings.smart_tune_running ||
 		m_quick.shortcut_label != settings.shortcut_label;
 	m_quick = settings;
 	if (changed && m_open)
 		m_revision++;
+}
+
+void PauseMenu::SetSlots(const std::vector<PauseSlotInfo>& slots)
+{
+	bool changed = slots.size() != m_slots.size();
+	if (!changed)
+	{
+		for (size_t i = 0; i < slots.size(); i++)
+		{
+			if (slots[i].slot != m_slots[i].slot || slots[i].occupied != m_slots[i].occupied ||
+				slots[i].timestamp != m_slots[i].timestamp || slots[i].thumb_path != m_slots[i].thumb_path)
+			{
+				changed = true;
+				break;
+			}
+		}
+	}
+	m_slots = slots;
+	if (changed && m_open)
+		m_revision++;
+}
+
+int PauseMenu::FocusIndexForTest() const
+{
+	if (m_page == Page::QuickSettings)
+		return m_quick_index;
+	if (m_page == Page::SaveStates)
+		return m_slot_index;
+	return m_index;
 }
 
 int PauseMenu::MoveClamped(int index, int delta, int count)
@@ -92,15 +120,51 @@ int PauseMenu::MoveClamped(int index, int delta, int count)
 	return std::max(0, std::min(count - 1, index + delta));
 }
 
+int PauseMenu::SlotForGalleryIndex(int idx)
+{
+	if (idx >= 0 && idx < kMaxSlots)
+		return idx + 1;
+	return -1; // Auto-save slot
+}
+
+const PauseSlotInfo* PauseMenu::FindSlot(int slot) const
+{
+	for (const PauseSlotInfo& info : m_slots)
+		if (info.slot == slot)
+			return &info;
+	return nullptr;
+}
+
+bool PauseMenu::SlotOccupied(int slot) const
+{
+	if (const PauseSlotInfo* info = FindSlot(slot))
+		return info->occupied;
+	return slot == kSlot && m_vm.can_load;
+}
+
+std::string PauseMenu::SlotSummary(int slot) const
+{
+	if (const PauseSlotInfo* info = FindSlot(slot))
+	{
+		if (!info->occupied)
+			return "Empty";
+		return info->timestamp.empty() ? "Saved" : info->timestamp;
+	}
+	if (slot == kSlot && m_vm.can_load)
+		return "Saved";
+	return "Empty";
+}
+
 void PauseMenu::Open(const std::string& title)
 {
 	if (m_open)
 		return;
 	m_open = true;
+	m_page = Page::Main;
 	m_index = 0;
-	m_quick_settings_open = false;
 	m_quick_index = 0;
-	m_dialog_open = false;
+	m_slot_index = std::max(0, std::min(kMaxSlots - 1, m_active_slot - 1));
+	m_dialog_kind = DialogKind::None;
 	m_dialog_focus = 0;
 	m_return_posted = false;
 	m_pause_posted = false;
@@ -108,7 +172,7 @@ void PauseMenu::Open(const std::string& title)
 	m_toast.clear();
 	m_toast_seconds = 0.0;
 	m_title = title;
-	m_wait_release = true; // the press that opened the menu is not an action
+	m_wait_release = true;
 	m_previous_input = Input();
 	for (RepeatState& st : m_repeat)
 		st = RepeatState();
@@ -122,12 +186,12 @@ void PauseMenu::Close(bool resume)
 	if (resume && m_vm.state == VmState::Paused)
 		PostCommand(CommandType::ResumeVm);
 	m_open = false;
-	m_quick_settings_open = false;
-	m_dialog_open = false;
+	m_page = Page::Main;
+	m_dialog_kind = DialogKind::None;
 	m_revision++;
 }
 
-void PauseMenu::PostCommand(CommandType type, const std::string& id, const std::string& value)
+void PauseMenu::PostCommand(CommandType type, const std::string& id, const std::string& value, int number)
 {
 	if (!m_backend)
 		return;
@@ -135,8 +199,7 @@ void PauseMenu::PostCommand(CommandType type, const std::string& id, const std::
 	command.type = type;
 	command.id = id;
 	command.value = value;
-	if (type == CommandType::SaveState || type == CommandType::LoadState)
-		command.number = kSlot;
+	command.number = number;
 	m_backend->Post(command);
 }
 
@@ -152,6 +215,8 @@ PauseMenu::LogicalInput PauseMenu::EvaluateInput(const Input& input, double dt)
 	LogicalInput out;
 	out.cross = input.cross && !m_previous_input.cross;
 	out.circle = input.circle && !m_previous_input.circle;
+	out.square = input.square && !m_previous_input.square;
+	out.triangle = input.triangle && !m_previous_input.triangle;
 	out.options = input.options && !m_previous_input.options;
 
 	for (int i = 0; i < 4; i++)
@@ -191,9 +256,11 @@ PauseMenu::LogicalInput PauseMenu::EvaluateInput(const Input& input, double dt)
 	return out;
 }
 
-void PauseMenu::ActivateRow()
+void PauseMenu::ActivateMainRow()
 {
-	static const char* const ids[kMainRowCount] = {"resume", "save", "load", "quick_settings", "smart_tune", "return"};
+	static const char* const ids[kMainRowCount] = {
+		"resume", "save", "load", "slots", "quick_settings", "smart_tune", "fast_forward", "restart", "return",
+	};
 	const std::string id = ids[std::max(0, std::min(kMainRowCount - 1, m_index))];
 	if (id == "resume")
 	{
@@ -203,18 +270,25 @@ void PauseMenu::ActivateRow()
 	if (id == "save")
 	{
 		if (m_vm.can_save)
-			PostCommand(CommandType::SaveState);
+			PostCommand(CommandType::SaveState, "", "", m_active_slot);
 		return;
 	}
 	if (id == "load")
 	{
-		if (m_vm.can_load)
-			PostCommand(CommandType::LoadState);
+		if (SlotOccupied(m_active_slot))
+			PostCommand(CommandType::LoadState, "", "", m_active_slot);
+		return;
+	}
+	if (id == "slots")
+	{
+		m_page = Page::SaveStates;
+		m_slot_index = std::max(0, std::min(kMaxSlots - 1, m_active_slot - 1));
+		m_revision++;
 		return;
 	}
 	if (id == "quick_settings")
 	{
-		m_quick_settings_open = true;
+		m_page = Page::QuickSettings;
 		m_quick_index = 0;
 		m_revision++;
 		return;
@@ -225,8 +299,21 @@ void PauseMenu::ActivateRow()
 		Close(true);
 		return;
 	}
-	// return: destructive, the dialog opens on cancel.
-	m_dialog_open = true;
+	if (id == "fast_forward")
+	{
+		m_quick.fast_forward = !m_quick.fast_forward;
+		PostCommand(CommandType::ToggleFastForward);
+		m_revision++;
+		return;
+	}
+	if (id == "restart")
+	{
+		m_dialog_kind = DialogKind::RestartGame;
+		m_dialog_focus = 0;
+		m_revision++;
+		return;
+	}
+	m_dialog_kind = DialogKind::ReturnToLibrary;
 	m_dialog_focus = 0;
 	m_revision++;
 }
@@ -271,17 +358,31 @@ void PauseMenu::ExecuteDialog()
 {
 	if (m_dialog_focus == 0)
 	{
-		m_dialog_open = false;
+		m_dialog_kind = DialogKind::None;
 		m_revision++;
 		return;
 	}
-	PostCommand(CommandType::ReturnToLibrary);
-	m_return_posted = true;
-	// The vm stops and the process re-executes into the library. The overlay closes at once:
-	// the state leaving Paused/Running would close it anyway a beat later.
-	m_dialog_open = false;
-	m_open = false;
-	m_revision++;
+	const DialogKind kind = m_dialog_kind;
+	m_dialog_kind = DialogKind::None;
+	if (kind == DialogKind::DeleteSlot)
+	{
+		PostCommand(CommandType::DeleteSaveState, "", "", m_dialog_slot);
+		m_revision++;
+		return;
+	}
+	if (kind == DialogKind::RestartGame)
+	{
+		PostCommand(CommandType::ResetVm);
+		Close(true);
+		return;
+	}
+	if (kind == DialogKind::ReturnToLibrary)
+	{
+		PostCommand(CommandType::ReturnToLibrary);
+		m_return_posted = true;
+		m_open = false;
+		m_revision++;
+	}
 }
 
 void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events, const Input& input, double dt)
@@ -310,27 +411,24 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		switch (event.type)
 		{
 			case CommandType::SaveState:
+			case CommandType::DeleteSaveState:
 			case CommandType::SetSetting:
+			case CommandType::ToggleFastForward:
 				SetToast(message);
 				break;
 			case CommandType::LoadState:
 				if (failed)
-				{
 					SetToast(message);
-				}
 				else
-				{
-					// A state was loaded: play continues from it. A failure keeps the overlay open.
 					Close(true);
-				}
 				break;
 			case CommandType::PauseVm:
-				// The vm stays interactive; holding its input captured is the dangerous failure mode.
 				if (failed)
 					Close(false);
 				break;
 			case CommandType::ResumeVm:
 			case CommandType::LaunchSmartTune:
+			case CommandType::ResetVm:
 				break;
 			default:
 				SetToast(message);
@@ -344,28 +442,24 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		return;
 	}
 
-	// The vm left the session behind (stopped, failed, shut down): nothing to resume.
 	if (!m_return_posted &&
 		(vm.state == VmState::Idle || vm.state == VmState::Unavailable || vm.state == VmState::Failed ||
 			vm.state == VmState::Stopping))
 	{
 		m_open = false;
-		m_quick_settings_open = false;
-		m_dialog_open = false;
+		m_page = Page::Main;
+		m_dialog_kind = DialogKind::None;
 		m_revision++;
 		m_previous_input = input;
 		return;
 	}
 
-	// PauseVm is posted here, not in Open(): the model learns the vm state with the first
-	// tick, and Open() may run before any status has arrived.
 	if (!m_pause_posted && !m_return_posted && vm.state == VmState::Running)
 	{
 		m_pause_posted = true;
 		PostCommand(CommandType::PauseVm);
 	}
 
-	// A pause that never lands: close rather than capture input forever.
 	if (!m_return_posted && vm.state == VmState::Running)
 	{
 		m_unpaused_seconds += dt;
@@ -383,8 +477,8 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 
 	if (m_wait_release)
 	{
-		const bool any = input.cross || input.circle || input.options || input.up || input.down || input.left ||
-			input.right || input.square || input.triangle || input.l1 || input.r1;
+		const bool any = input.cross || input.circle || input.square || input.triangle || input.options ||
+			input.up || input.down || input.left || input.right || input.l1 || input.r1;
 		m_previous_input = input;
 		if (any)
 		{
@@ -397,7 +491,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 
 	const LogicalInput in = EvaluateInput(input, dt);
 
-	if (m_dialog_open)
+	if (m_dialog_kind != DialogKind::None)
 	{
 		if (in.left || in.right || in.up || in.down)
 		{
@@ -408,29 +502,21 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			ExecuteDialog();
 		else if (in.circle || in.options)
 		{
-			m_dialog_open = false;
+			m_dialog_kind = DialogKind::None;
 			m_revision++;
 		}
 	}
-	else if (m_quick_settings_open)
+	else if (m_page == Page::QuickSettings)
 	{
 		if (in.up)
 		{
 			const int moved = MoveClamped(m_quick_index, -1, kQuickRowCount);
-			if (moved != m_quick_index)
-			{
-				m_quick_index = moved;
-				m_revision++;
-			}
+			if (moved != m_quick_index) { m_quick_index = moved; m_revision++; }
 		}
 		if (in.down)
 		{
 			const int moved = MoveClamped(m_quick_index, 1, kQuickRowCount);
-			if (moved != m_quick_index)
-			{
-				m_quick_index = moved;
-				m_revision++;
-			}
+			if (moved != m_quick_index) { m_quick_index = moved; m_revision++; }
 		}
 		if (in.left)
 			ChangeQuickSetting(-1);
@@ -438,7 +524,57 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			ChangeQuickSetting(1);
 		else if (in.circle)
 		{
-			m_quick_settings_open = false;
+			m_page = Page::Main;
+			m_revision++;
+		}
+		else if (in.options)
+			Close(true);
+	}
+	else if (m_page == Page::SaveStates)
+	{
+		if (in.up)
+		{
+			const int moved = MoveClamped(m_slot_index, -1, kGalleryRowCount);
+			if (moved != m_slot_index) { m_slot_index = moved; m_revision++; }
+		}
+		if (in.down)
+		{
+			const int moved = MoveClamped(m_slot_index, 1, kGalleryRowCount);
+			if (moved != m_slot_index) { m_slot_index = moved; m_revision++; }
+		}
+		const int slot = SlotForGalleryIndex(m_slot_index);
+		if (in.cross)
+		{
+			if (slot == -1)
+			{
+				if (SlotOccupied(-1))
+					PostCommand(CommandType::LoadState, "", "", -1);
+			}
+			else if (m_vm.can_save)
+			{
+				m_active_slot = slot;
+				PostCommand(CommandType::SaveState, "", "", slot);
+			}
+		}
+		else if (in.square)
+		{
+			if (SlotOccupied(slot))
+			{
+				if (slot > 0)
+					m_active_slot = slot;
+				PostCommand(CommandType::LoadState, "", "", slot);
+			}
+		}
+		else if (in.triangle && SlotOccupied(slot))
+		{
+			m_dialog_kind = DialogKind::DeleteSlot;
+			m_dialog_slot = slot;
+			m_dialog_focus = 0;
+			m_revision++;
+		}
+		else if (in.circle)
+		{
+			m_page = Page::Main;
 			m_revision++;
 		}
 		else if (in.options)
@@ -449,25 +585,30 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		if (in.up)
 		{
 			const int moved = MoveClamped(m_index, -1, kMainRowCount);
-			if (moved != m_index)
-			{
-				m_index = moved;
-				m_revision++;
-			}
+			if (moved != m_index) { m_index = moved; m_revision++; }
 		}
 		if (in.down)
 		{
 			const int moved = MoveClamped(m_index, 1, kMainRowCount);
-			if (moved != m_index)
-			{
-				m_index = moved;
-				m_revision++;
-			}
+			if (moved != m_index) { m_index = moved; m_revision++; }
 		}
-		if (in.circle || in.options)
+		// Inline Left/Right slot picker on Quick save (1) and Quick load (2), plus Fast forward toggle (6).
+		if ((in.left || in.right) && (m_index == 1 || m_index == 2))
+		{
+			const int delta = in.left ? -1 : 1;
+			m_active_slot = ((m_active_slot - 1 + delta + kMaxSlots) % kMaxSlots) + 1;
+			m_revision++;
+		}
+		else if ((in.left || in.right) && m_index == 6)
+		{
+			m_quick.fast_forward = !m_quick.fast_forward;
+			PostCommand(CommandType::ToggleFastForward);
+			m_revision++;
+		}
+		else if (in.circle || in.options)
 			Close(true);
 		else if (in.cross)
-			ActivateRow();
+			ActivateMainRow();
 	}
 
 	m_previous_input = input;
@@ -477,13 +618,14 @@ PauseMenuView PauseMenu::BuildView() const
 {
 	PauseMenuView view;
 	view.open = m_open;
-	view.in_quick_settings = m_quick_settings_open;
+	view.in_quick_settings = m_page == Page::QuickSettings;
+	view.in_save_states = m_page == Page::SaveStates;
 	view.revision = m_revision;
 	if (!m_open)
 		return view;
 
 	view.title = m_title;
-	if (m_quick_settings_open)
+	if (m_page == Page::QuickSettings)
 	{
 		view.subtitle = "Quick settings (saved for this game)";
 		view.hint = "Left/Right or X: change  ·  O: back";
@@ -510,32 +652,69 @@ PauseMenuView PauseMenu::BuildView() const
 			row.label = rows[i].label;
 			row.value = rows[i].value;
 			row.detail = rows[i].detail;
-			row.focused = i == m_quick_index && !m_dialog_open;
+			row.focused = i == m_quick_index && m_dialog_kind == DialogKind::None;
+			view.rows.push_back(std::move(row));
+		}
+	}
+	else if (m_page == Page::SaveStates)
+	{
+		view.subtitle = "Save states (Slots 1–10 + Auto-save)";
+		const int focused_slot = SlotForGalleryIndex(m_slot_index);
+		view.preview_slot = focused_slot;
+		view.preview_occupied = SlotOccupied(focused_slot);
+		view.preview_title = focused_slot == -1 ? "Auto-save" : ("Slot " + std::to_string(focused_slot));
+		view.preview_timestamp = SlotSummary(focused_slot);
+		if (const PauseSlotInfo* info = FindSlot(focused_slot))
+			view.preview_thumb_path = info->thumb_path;
+		view.hint = focused_slot == -1
+			? "X / Square: load  ·  Triangle: delete  ·  O: back"
+			: "X: save  ·  Square: load  ·  Triangle: delete  ·  O: back";
+		for (int i = 0; i < kGalleryRowCount; i++)
+		{
+			const int slot = SlotForGalleryIndex(i);
+			const bool occ = SlotOccupied(slot);
+			PauseMenuRow row;
+			row.id = slot == -1 ? "slot:auto" : ("slot:" + std::to_string(slot));
+			row.label = slot == -1 ? "Auto-save" : ("Slot " + std::to_string(slot));
+			row.value = occ ? "Saved" : "Empty";
+			row.detail = occ ? SlotSummary(slot) : (slot == -1 ? "Saved automatically on exit" : "Press X to save here");
+			row.focused = i == m_slot_index && m_dialog_kind == DialogKind::None;
+			row.disabled = (slot == -1 && !occ);
 			view.rows.push_back(std::move(row));
 		}
 	}
 	else
 	{
 		view.subtitle = m_vm.state == VmState::Paused ? "Paused" : "Pausing";
-		view.hint = "X: select  ·  O / " + m_quick.shortcut_label + ": resume";
+		view.hint = "X: select  ·  Left/Right: slot  ·  O / " + m_quick.shortcut_label + ": resume";
+		const std::string slot_tag = "< Slot " + std::to_string(m_active_slot) + " >";
+		const bool active_occ = SlotOccupied(m_active_slot);
+		const std::string slot_detail = SlotSummary(m_active_slot);
+		int saved_count = 0;
+		for (int s = 1; s <= kMaxSlots; s++)
+			if (SlotOccupied(s))
+				saved_count++;
+		const std::string gallery_val = saved_count > 0 ? (std::to_string(saved_count) + " saved") : "Empty";
 		struct RowSpec
 		{
 			const char* id;
 			const char* label;
-			const char* value;
+			std::string value;
 			bool disabled;
-			const char* detail_disabled;
-			const char* detail;
+			std::string detail;
 			bool destructive;
 		};
 		const RowSpec specs[kMainRowCount] = {
-			{"resume", "Resume", "", false, "", "Back to the game", false},
-			{"save", "Save state", "", !m_vm.can_save, "Unavailable right now", "Slot 1", false},
-			{"load", "Load state", "", !m_vm.can_load, "No state is available", "Slot 1", false},
-			{"quick_settings", "Quick settings", "", false, "", "Resolution, deinterlace, FXAA, VSync", false},
-			{"smart_tune", m_quick.smart_tune_running ? "Cancel auto-tune" : "Auto-tune graphics", "", false, "",
-				m_quick.smart_tune_running ? "Stop running auto-tune and restore" : "Test resolution, FXAA & speed while playing", false},
-			{"return", "Return to library", "", false, "", "Unsaved progress is lost", true},
+			{"resume", "Resume", "", false, "Back to the game", false},
+			{"save", "Quick save", slot_tag, !m_vm.can_save, m_vm.can_save ? slot_detail : "Unavailable right now", false},
+			{"load", "Quick load", slot_tag, !active_occ, active_occ ? slot_detail : "Empty slot (Left/Right to switch)", false},
+			{"slots", "Save states", gallery_val, false, "Browse slots 1–10 & Auto-save with previews", false},
+			{"quick_settings", "Quick settings", "", false, "Resolution, deinterlace, FXAA, VSync, CPU", false},
+			{"smart_tune", m_quick.smart_tune_running ? "Cancel auto-tune" : "Auto-tune graphics", "", false,
+				m_quick.smart_tune_running ? "Stop running auto-tune and restore" : "Find best resolution, FXAA & speed now", false},
+			{"fast_forward", "Fast forward", m_quick.fast_forward ? "On" : "Off", false, "Speed up intros or slow sections", false},
+			{"restart", "Restart game", "", false, "Reboot this PS2 disc from the start", true},
+			{"return", "Return to library", "", false, "Auto-saves resume slot and exits to library", true},
 		};
 		for (int i = 0; i < kMainRowCount; i++)
 		{
@@ -543,21 +722,37 @@ PauseMenuView PauseMenu::BuildView() const
 			row.id = specs[i].id;
 			row.label = specs[i].label;
 			row.value = specs[i].value;
-			row.detail = specs[i].disabled ? specs[i].detail_disabled : specs[i].detail;
-			row.focused = i == m_index && !m_dialog_open;
+			row.detail = specs[i].detail;
+			row.focused = i == m_index && m_dialog_kind == DialogKind::None;
 			row.disabled = specs[i].disabled;
 			row.destructive = specs[i].destructive;
 			view.rows.push_back(std::move(row));
 		}
 	}
 
-	view.dialog_open = m_dialog_open;
-	if (m_dialog_open)
+	view.dialog_open = m_dialog_kind != DialogKind::None;
+	if (m_dialog_kind == DialogKind::ReturnToLibrary)
 	{
 		view.dialog_title = "Return to library?";
-		view.dialog_body = "The current game session closes. Unsaved progress in memory is lost.";
+		view.dialog_body = "Caliza saves an auto-resume snapshot and returns to the library.";
 		view.cancel_label = "Cancel";
 		view.confirm_label = "Return";
+		view.dialog_focus = m_dialog_focus;
+	}
+	else if (m_dialog_kind == DialogKind::RestartGame)
+	{
+		view.dialog_title = "Restart game?";
+		view.dialog_body = "The running game reboots from the start. Unsaved progress is lost.";
+		view.cancel_label = "Cancel";
+		view.confirm_label = "Restart";
+		view.dialog_focus = m_dialog_focus;
+	}
+	else if (m_dialog_kind == DialogKind::DeleteSlot)
+	{
+		view.dialog_title = m_dialog_slot == -1 ? "Delete Auto-save?" : ("Delete Slot " + std::to_string(m_dialog_slot) + "?");
+		view.dialog_body = "This saved state and its screenshot preview will be removed.";
+		view.cancel_label = "Cancel";
+		view.confirm_label = "Delete";
 		view.dialog_focus = m_dialog_focus;
 	}
 	view.toast = m_toast;
