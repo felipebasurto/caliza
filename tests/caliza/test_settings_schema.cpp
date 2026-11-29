@@ -46,6 +46,7 @@ const char* const kCompatibilityKeys[] = {
 	"VsyncEnable",
 	"TVShader",
 	"Caliza/FrameGeneration",
+	"Caliza/AutoPerfAssist",
 	"Caliza/Renderer",
 	"filter",
 	"MaxAnisotropy",
@@ -268,9 +269,9 @@ void TestInventory()
 	using namespace caliza::settings;
 	CHECK(kSchemaVersion == 1);
 	CHECK(Groups().size() == 21);
-	CHECK(Settings().size() == 122);
+	CHECK(Settings().size() == 123);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0x90cc1fd17554ad0bull, "settings");
+	CheckHash(SettingsInventoryHash(), 0x6e26c9d5f9f00b42ull, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -437,7 +438,7 @@ void TestLegacyKeyMigration()
 		CHECK(def.compatibility_key.compare(0, legacy_namespace.size(), legacy_namespace) != 0);
 
 	const std::vector<LegacyKeyMigration>& migrations = LegacyKeyMigrations();
-	CHECK(migrations.size() == 69);
+	CHECK(migrations.size() == 70);
 	size_t migratable_canonical_keys = 0;
 	for (const SettingDef& def : Settings())
 		if (def.compatibility_key.compare(0, 7, "Caliza/") == 0 && def.compatibility_key.compare(0, 9, "Caliza/Ui") != 0 &&

@@ -23,11 +23,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
@@ -127,6 +129,47 @@ std::string ThumbPathFor(const std::string& p2s_path)
 	return p2s_path.empty() ? std::string() : (p2s_path + ".thumb");
 }
 
+std::string LockPathFor(const std::string& p2s_path)
+{
+	return p2s_path.empty() ? std::string() : (p2s_path + ".lock");
+}
+
+void FlushPlaytimeSeconds(const std::string& serial, uint64_t add_seconds)
+{
+	if (serial.empty() || add_seconds == 0)
+		return;
+	const std::string dir = "/data/caliza/library";
+	mkdir(dir.c_str(), 0777);
+	const std::string path = dir + "/playtime.txt";
+	std::map<std::string, uint64_t> totals;
+	if (FILE* f = std::fopen(path.c_str(), "r"))
+	{
+		char line[128];
+		while (std::fgets(line, sizeof(line), f))
+		{
+			char* eq = std::strchr(line, '=');
+			if (!eq)
+				continue;
+			*eq = 0;
+			totals[line] = static_cast<uint64_t>(std::strtoull(eq + 1, nullptr, 10));
+		}
+		std::fclose(f);
+	}
+	totals[serial] += add_seconds;
+	std::string out;
+	for (const auto& kv : totals)
+		out += kv.first + "=" + std::to_string(kv.second) + "\n";
+	fe::settings::WriteFileAtomic(path, out);
+}
+
+static double s_active_play_seconds = 0.0;
+static double s_since_autosave_seconds = 0.0;
+static double s_unflushed_play_seconds = 0.0;
+static auto s_last_pump_time = std::chrono::steady_clock::now();
+constexpr double kAutoSaveGraceSeconds = 90.0;
+constexpr double kAutoSaveIntervalSeconds = 600.0; // 10 minutes
+constexpr double kPlaytimeFlushSeconds = 300.0;    // 5 minutes
+
 std::string FormatSlotTimestamp(const std::string& path)
 {
 	struct stat st{};
@@ -179,6 +222,8 @@ std::vector<caliza::PauseSlotInfo> ScanSlots(const std::string& serial, u32 crc)
 	if (serial.empty())
 		return out;
 	out.reserve(caliza::PauseMenu::kMaxSlots + 1);
+	time_t newest_mtime = 0;
+	int newest_idx = -1;
 	auto probe = [&](int slot) {
 		caliza::PauseSlotInfo info;
 		info.slot = slot;
@@ -189,16 +234,27 @@ std::vector<caliza::PauseSlotInfo> ScanSlots(const std::string& serial, u32 crc)
 		info.occupied = has_main || has_bak;
 		if (info.occupied)
 		{
-			info.timestamp = FormatSlotTimestamp(has_main ? main_path : bak_path);
+			const std::string& active_p = has_main ? main_path : bak_path;
+			info.timestamp = FormatSlotTimestamp(active_p);
+			struct stat st{};
+			if (stat(active_p.c_str(), &st) == 0 && st.st_mtime > newest_mtime)
+			{
+				newest_mtime = st.st_mtime;
+				newest_idx = static_cast<int>(out.size());
+			}
 			const std::string thumb = ThumbPathFor(main_path);
 			if (!thumb.empty() && FileSystem::FileExists(thumb.c_str()))
 				info.thumb_path = thumb;
+			const std::string lock_p = LockPathFor(main_path);
+			info.locked = !lock_p.empty() && FileSystem::FileExists(lock_p.c_str());
 		}
 		out.push_back(std::move(info));
 	};
 	for (int s = 1; s <= caliza::PauseMenu::kMaxSlots; s++)
 		probe(s);
 	probe(-1); // Auto-save slot
+	if (newest_idx >= 0 && newest_idx < static_cast<int>(out.size()))
+		out[static_cast<size_t>(newest_idx)].latest = true;
 	return out;
 }
 
@@ -326,6 +382,8 @@ void ExecuteCommand(const QueuedCommand& qc)
 			};
 			if (VMManager::LoadStateFromSlot(slot, false, &err))
 			{
+				s_active_play_seconds = 0.0;
+				s_since_autosave_seconds = 0.0;
 				OrbisOSDLabel(slot == -1 ? "LOADED AUTO-SAVE" : ("LOADED SLOT " + std::to_string(slot)).c_str());
 				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded, ok_msg());
 				return;
@@ -333,6 +391,8 @@ void ExecuteCommand(const QueuedCommand& qc)
 			Error backup_err;
 			if (VMManager::LoadStateFromSlot(slot, true, &backup_err))
 			{
+				s_active_play_seconds = 0.0;
+				s_since_autosave_seconds = 0.0;
 				std::printf("[pause] slot %d unusable (%s); loaded its backup\n", slot,
 					err.GetDescription().c_str());
 				std::fflush(stdout);
@@ -354,6 +414,12 @@ void ExecuteCommand(const QueuedCommand& qc)
 			const std::string main_p = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, false);
 			const std::string bak_p = VMManager::GetSaveStateFileName(serial.c_str(), crc, slot, true);
 			const std::string thumb_p = ThumbPathFor(main_p);
+			const std::string lock_p = LockPathFor(main_p);
+			if (!lock_p.empty() && FileSystem::FileExists(lock_p.c_str()))
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Slot is locked");
+				return;
+			}
 			bool removed = false;
 			if (!main_p.empty() && FileSystem::FileExists(main_p.c_str()))
 				removed |= FileSystem::DeleteFilePath(main_p.c_str());
@@ -366,6 +432,33 @@ void ExecuteCommand(const QueuedCommand& qc)
 			std::fflush(stdout);
 			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded,
 				slot == -1 ? "Auto-save deleted" : ("Slot " + std::to_string(slot) + " deleted"));
+			return;
+		}
+		case caliza::CommandType::ToggleSlotLock:
+		{
+			const int slot = qc.command.number != 0 ? qc.command.number : 1;
+			const std::string main_p = VMManager::GetSaveStateFileName(
+				VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), slot, false);
+			const std::string lock_p = LockPathFor(main_p);
+			if (lock_p.empty())
+			{
+				PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Slot unavailable");
+				return;
+			}
+			bool now_locked = false;
+			if (FileSystem::FileExists(lock_p.c_str()))
+			{
+				FileSystem::DeleteFilePath(lock_p.c_str());
+				now_locked = false;
+			}
+			else
+			{
+				fe::settings::WriteFileAtomic(lock_p, "locked\n");
+				now_locked = true;
+			}
+			s_slots_dirty.store(true, std::memory_order_release);
+			PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Succeeded,
+				now_locked ? ("Slot " + std::to_string(slot) + " locked") : ("Slot " + std::to_string(slot) + " unlocked"));
 			return;
 		}
 		case caliza::CommandType::ToggleFastForward:
@@ -441,14 +534,21 @@ void ExecuteCommand(const QueuedCommand& qc)
 		{
 			if (VMManager::HasValidVM())
 			{
-				// Save an automatic resume snapshot before leaving the game so progress isn't lost.
-				bool auto_failed = false;
-				VMManager::SaveStateToSlot(-1, false, [&](const std::string&) { auto_failed = true; });
-				if (!auto_failed)
+				const std::string serial = VMManager::GetDiscSerial();
+				if (s_unflushed_play_seconds >= 5.0)
 				{
-					const std::string p2s = VMManager::GetSaveStateFileName(
-						VMManager::GetDiscSerial().c_str(), VMManager::GetDiscCRC(), -1, false);
-					CaptureSlotThumbnail(p2s);
+					FlushPlaytimeSeconds(serial, static_cast<uint64_t>(s_unflushed_play_seconds));
+					s_unflushed_play_seconds = 0.0;
+				}
+				// Guard: skip overwriting Auto-save if played < 90s since boot/load (unless no Auto-save exists yet).
+				const std::string auto_p = VMManager::GetSaveStateFileName(serial.c_str(), VMManager::GetDiscCRC(), -1, false);
+				const bool has_existing = !auto_p.empty() && FileSystem::FileExists(auto_p.c_str());
+				if (s_active_play_seconds >= kAutoSaveGraceSeconds || !has_existing)
+				{
+					bool auto_failed = false;
+					VMManager::SaveStateToSlot(-1, false, [&](const std::string&) { auto_failed = true; });
+					if (!auto_failed)
+						CaptureSlotThumbnail(auto_p);
 				}
 			}
 			if (MTGS::IsOpen())
@@ -526,6 +626,38 @@ void OrbisPauseMenuPumpCpu()
 			s_title = serial;
 	}
 	vm.title = s_title;
+
+	// Track active gameplay time, flush playtime periodically, and run 10-minute smart Auto-Save.
+	const auto now = std::chrono::steady_clock::now();
+	const double dt_cpu = std::clamp(std::chrono::duration<double>(now - s_last_pump_time).count(), 0.0, 2.0);
+	s_last_pump_time = now;
+	if (valid && vm.state == caliza::VmState::Running)
+	{
+		s_active_play_seconds += dt_cpu;
+		s_since_autosave_seconds += dt_cpu;
+		s_unflushed_play_seconds += dt_cpu;
+		if (s_unflushed_play_seconds >= kPlaytimeFlushSeconds && !serial.empty())
+		{
+			FlushPlaytimeSeconds(serial, static_cast<uint64_t>(s_unflushed_play_seconds));
+			s_unflushed_play_seconds = 0.0;
+		}
+		if (s_active_play_seconds >= kAutoSaveGraceSeconds && s_since_autosave_seconds >= kAutoSaveIntervalSeconds &&
+			!s_view_visible.load(std::memory_order_acquire))
+		{
+			s_since_autosave_seconds = 0.0;
+			bool auto_failed = false;
+			VMManager::SaveStateToSlot(-1, false, [&](const std::string&) { auto_failed = true; });
+			if (!auto_failed)
+			{
+				const std::string p2s = VMManager::GetSaveStateFileName(serial.c_str(), crc, -1, false);
+				CaptureSlotThumbnail(p2s);
+				s_slots_dirty.store(true, std::memory_order_release);
+				OrbisOSDLabel("AUTO-SAVED");
+				std::printf("[pause] periodic auto-save completed for %s\n", serial.c_str());
+				std::fflush(stdout);
+			}
+		}
+	}
 
 	static int s_load_refresh_countdown = 0;
 	static std::vector<caliza::PauseSlotInfo> s_cached_slots;
@@ -704,6 +836,11 @@ void OrbisPauseMenuReset()
 {
 	s_menu.Close(false);
 	s_hint_shown.store(false, std::memory_order_release);
+	s_active_play_seconds = 0.0;
+	s_since_autosave_seconds = 0.0;
+	s_unflushed_play_seconds = 0.0;
+	s_last_pump_time = std::chrono::steady_clock::now();
+	s_slots_dirty.store(true, std::memory_order_release);
 	std::lock_guard<std::mutex> lock(s_state_mtx);
 	s_view = caliza::PauseMenuView();
 	s_view_visible.store(false, std::memory_order_release);

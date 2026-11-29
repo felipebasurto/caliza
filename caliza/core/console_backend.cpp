@@ -523,9 +523,12 @@ private:
 				smart.value = "mode=smart_tune";
 				return LaunchGame(smart);
 			}
+			case CommandType::ToggleFavorite:
+				return ToggleFavorite(command);
 			case CommandType::SaveState:
 			case CommandType::LoadState:
 			case CommandType::DeleteSaveState:
+			case CommandType::ToggleSlotLock:
 			case CommandType::ResetVm:
 			case CommandType::ToggleFastForward:
 			case CommandType::PauseVm:
@@ -1270,6 +1273,8 @@ private:
 		request.serial = game->serial;
 		const std::string mode = LowerCopy(command.value);
 		request.smart_tune = mode.find("smart_tune") != std::string::npos || mode.find("smart-tune") != std::string::npos;
+		if (command.value.compare(0, 6, "state=") == 0)
+			request.save_state_path = command.value.substr(6);
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			if (m_launch_pending)
@@ -1284,6 +1289,24 @@ private:
 			m_overlay.revision++;
 		}
 		return Success("launch request accepted for shell handoff");
+	}
+
+	Execution ToggleFavorite(const Command& command)
+	{
+		if (!m_options.hooks.toggle_favorite)
+			return Failure("favorites are not configured on this platform");
+		Snapshot snapshot;
+		const GameEntry* game = FindGameInSnapshot(!command.id.empty() ? command.id : command.path, &snapshot);
+		if (!game)
+			return Failure("the catalog entry is missing; rescan the library");
+		bool now_fav = false;
+		std::string error;
+		if (!m_options.hooks.toggle_favorite(*game, &now_fav, &error))
+			return Failure(error.empty() ? "could not update favorites" : error);
+		Command rescan;
+		rescan.type = CommandType::RescanAll;
+		m_storage->Post(rescan);
+		return Success(now_fav ? "added to favorites" : "removed from favorites");
 	}
 
 	Execution LaunchSystemMenu(const Command&)

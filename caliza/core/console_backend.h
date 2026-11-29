@@ -58,6 +58,7 @@ struct ConsoleSettingsHooks
 	std::function<bool(const GameEntry&, const std::string&, std::string*)> import_texture_pack;
 	std::function<TexturePacks(const GameEntry&)> texture_packs;
 	std::function<std::vector<GamePatchEntry>(const GameEntry&)> list_game_patches;
+	std::function<bool(const GameEntry&, bool* now_favorite, std::string* error)> toggle_favorite;
 	CancelTexturePack cancel_texture_pack;
 	DeleteTexturePack delete_texture_pack;
 	RetryTexturePackCatalog retry_texture_pack_catalog;
@@ -105,6 +106,7 @@ struct ConsoleLaunchRequest
 	std::string path;
 	std::string title;
 	std::string serial;
+	std::string save_state_path;
 	bool smart_tune = false;
 };
 

@@ -101,6 +101,8 @@ enum class CommandType
 	SaveState,
 	LoadState,
 	DeleteSaveState,
+	ToggleSlotLock,
+	ToggleFavorite,
 	ResetVm,
 	ToggleFastForward,
 	PauseVm,
@@ -122,9 +124,13 @@ struct GameEntry
 	std::string serial;
 	std::string source_id;
 	std::string cover_path;
+	std::string autosave_path;
 	std::vector<std::string> badges;
 	uint64_t bytes = 0;
 	uint64_t last_played = 0;
+	uint32_t playtime_minutes = 0;
+	uint32_t save_state_count = 0;
+	bool favorite = false;
 	bool damaged = false;
 	bool hidden = false;
 	bool can_launch = true;

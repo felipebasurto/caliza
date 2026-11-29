@@ -218,8 +218,8 @@ int main()
 		PauseMenu menu(&sink);
 		std::vector<PauseSlotInfo> slots;
 		for (int s = 1; s <= PauseMenu::kMaxSlots; s++)
-			slots.push_back({s, s == 2, s == 2 ? "Nov 29 · 20:10" : "", s == 2 ? "/tmp/s2.thumb" : ""});
-		slots.push_back({-1, true, "Nov 29 · 20:05", ""});
+			slots.push_back({s, s == 2, false, false, s == 2 ? "Nov 29 · 20:10" : "", s == 2 ? "/tmp/s2.thumb" : ""});
+		slots.push_back({-1, true, false, false, "Nov 29 · 20:05", ""});
 		menu.SetSlots(slots);
 		const VmStatus vm = PausedVm();
 		CHECK(Opened(menu, sink, vm));
@@ -237,7 +237,20 @@ int main()
 		CHECK(gview.in_save_states);
 		CHECK(gview.rows.size() == 11);
 		CHECK(gview.preview_slot == 2 && gview.preview_occupied && gview.preview_thumb_path == "/tmp/s2.thumb");
-		// Triangle opens Cancel-first delete confirmation for Slot 2.
+		// L1 toggles lock on Slot 2; locked slot blocks Delete and Quick Save overwrite.
+		Press(menu, vm, &Input::l1);
+		CHECK(sink.LastIs(CommandType::ToggleSlotLock) && sink.posted.back().number == 2);
+		slots[1].locked = true;
+		slots[1].latest = true;
+		menu.SetSlots(slots);
+		const PauseMenuView locked_view = menu.BuildView();
+		CHECK(locked_view.preview_locked && locked_view.preview_latest);
+		const size_t before_locked_del = sink.posted.size();
+		Press(menu, vm, &Input::triangle);
+		CHECK(!menu.BuildView().dialog_open && sink.posted.size() == before_locked_del);
+		slots[1].locked = false;
+		menu.SetSlots(slots);
+		// Triangle opens Cancel-first delete confirmation for unlocked Slot 2.
 		Press(menu, vm, &Input::triangle);
 		CHECK(menu.BuildView().dialog_open && menu.BuildView().dialog_focus == 0);
 		Press(menu, vm, &Input::right);

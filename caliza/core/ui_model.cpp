@@ -188,22 +188,29 @@ std::vector<NamedAction> DetailActions(const GameEntry* game, const BiosStatus& 
 				covers = &op;
 	const bool cover_busy = covers && covers->state == OperationState::Running;
 	const bool has_cover = game && !game->cover_path.empty();
-	return {
-		{"play", "Play", "", launchable ? "" : (bios.present ? "This image cannot launch" : "PS2 BIOS required"),
-			EntryIcon::Game, !launchable},
-		{"settings", "Game settings", "", "Display, performance and fixes", EntryIcon::Settings},
-		{"memory", "Memory card", "", "Choose cards for this session", EntryIcon::MemoryCard},
-		{"patches", "Patches and cheats", OperationValue(patches, "Manage"),
-			patches && !patches->message.empty() ? patches->message : "Download and toggle patches or cheats for this game", EntryIcon::Action,
-			false, false, patches ? patches->progress : -1.0f},
-		{"textures", "HD texture packs", OperationValue(textures, ""),
-			"Browse the catalog, toggle or import a pack", EntryIcon::Action,
-			false, false, textures ? textures->progress : -1.0f},
-		{"covers", has_cover ? "Refresh cover art" : "Download cover art", OperationValue(covers, has_cover ? "Found" : "Download"),
-			covers && !covers->message.empty() ? covers->message :
-			(has_cover ? "Loaded from storage or cover cache" : "Download PS2 box art for this game"),
-			EntryIcon::Action, cover_busy, false, covers ? covers->progress : -1.0f},
-	};
+	const bool has_autosave = game && !game->autosave_path.empty();
+	const bool is_fav = game && game->favorite;
+	std::vector<NamedAction> actions;
+	if (has_autosave && launchable)
+		actions.push_back({"resume-autosave", "Resume Auto-save", "Quick resume", "Boot directly into your latest Auto-save state",
+			EntryIcon::Continue, false});
+	actions.push_back({"play", "Play", "", launchable ? "" : (bios.present ? "This image cannot launch" : "PS2 BIOS required"),
+		EntryIcon::Game, !launchable});
+	actions.push_back({"settings", "Game settings", "", "Display, performance and fixes", EntryIcon::Settings});
+	actions.push_back({"memory", "Memory card", "", "Choose cards for this session", EntryIcon::MemoryCard});
+	actions.push_back({"patches", "Patches and cheats", OperationValue(patches, "Manage"),
+		patches && !patches->message.empty() ? patches->message : "Download and toggle patches or cheats for this game", EntryIcon::Action,
+		false, false, patches ? patches->progress : -1.0f});
+	actions.push_back({"textures", "HD texture packs", OperationValue(textures, ""),
+		"Browse the catalog, toggle or import a pack", EntryIcon::Action,
+		false, false, textures ? textures->progress : -1.0f});
+	actions.push_back({"covers", has_cover ? "Refresh cover art" : "Download cover art", OperationValue(covers, has_cover ? "Found" : "Download"),
+		covers && !covers->message.empty() ? covers->message :
+		(has_cover ? "Loaded from storage or cover cache" : "Download PS2 box art for this game"),
+		EntryIcon::Action, cover_busy, false, covers ? covers->progress : -1.0f});
+	actions.push_back({"favorite", is_fav ? "Remove from favorites" : "Add to favorites", is_fav ? "Favorite" : "",
+		is_fav ? "Shown in the Favorites filter in your library" : "Pin this game to your Favorites filter", EntryIcon::Action});
+	return actions;
 }
 
 std::vector<NamedAction> TextureActions(const TexturePacks& packs, bool has_serial)
@@ -574,6 +581,7 @@ std::vector<UiModel::FilterOption> UiModel::Filters() const
 {
 	return {
 		{"all", "All games", FilterKind::All, VolumeKind::Internal},
+		{"favorites", "Favorites", FilterKind::Favorites, VolumeKind::Internal},
 		{"recent", "Recent", FilterKind::Recent, VolumeKind::Internal},
 		{"internal", "Internal", FilterKind::Volume, VolumeKind::Internal},
 		{"usb", "USB", FilterKind::Volume, VolumeKind::USB},
@@ -598,7 +606,9 @@ std::vector<const GameEntry*> UiModel::VisibleGames() const
 		if (game.hidden && !show_hidden)
 			continue;
 		bool include = true;
-		if (filter.kind == FilterKind::Recent)
+		if (filter.kind == FilterKind::Favorites)
+			include = game.favorite;
+		else if (filter.kind == FilterKind::Recent)
 			include = game.last_played != 0;
 		else if (filter.kind == FilterKind::Damaged)
 			include = game.damaged || !game.problem.empty() || !game.can_launch;
@@ -777,6 +787,7 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 		"TVShader",
 	}));
 	push_if(make_group("simple-performance", "Performance", {
+		"Caliza/AutoPerfAssist",
 		"HWDownloadMode",
 		"Caliza/Overlay",
 	}));
@@ -1113,8 +1124,12 @@ void UiModel::ActivateGameDetail(int index)
 		return;
 	const std::vector<NamedAction> actions = DetailActions(game, m_snapshot.bios, m_snapshot.operations);
 	const std::string& id = actions[static_cast<size_t>(ClampIndex(index, static_cast<int>(actions.size())))].id;
-	if (id == "play" && GameLaunchable(*game))
+	if (id == "resume-autosave" && GameLaunchable(*game) && !game->autosave_path.empty())
+		Post(CommandType::LaunchGame, game->id, "", "state=" + game->autosave_path);
+	else if (id == "play" && GameLaunchable(*game))
 		Post(CommandType::LaunchGame, game->id);
+	else if (id == "favorite")
+		Post(CommandType::ToggleFavorite, game->id);
 	else if (id == "smart-tune" && GameLaunchable(*game))
 		Post(CommandType::LaunchSmartTune, game->id);
 	else if (id == "patches")
@@ -2218,9 +2233,23 @@ UiView UiModel::BuildView() const
 					meta += (meta.empty() ? "" : " · ") + game.region;
 				if (game.bytes > 0)
 					meta += (meta.empty() ? "" : " · ") + FormatBytes(game.bytes);
+				if (game.playtime_minutes > 0)
+				{
+					const std::string pt = game.playtime_minutes >= 60
+						? (std::to_string(game.playtime_minutes / 60) + "h " + std::to_string(game.playtime_minutes % 60) + "m")
+						: (std::to_string(game.playtime_minutes) + "m");
+					meta += (meta.empty() ? "" : " · ") + pt + " played";
+				}
+				if (game.save_state_count > 0)
+					meta += (meta.empty() ? "" : " · ") + std::to_string(game.save_state_count) +
+						(game.save_state_count == 1 ? " save" : " saves");
 				tile.meta = meta;
 				tile.cover_key = game.cover_path.empty() ? "proc:" + game.id : game.cover_path;
 				tile.badges = game.badges;
+				if (game.favorite)
+					tile.badges.insert(tile.badges.begin(), "Favorite");
+				if (!game.autosave_path.empty())
+					tile.badges.push_back("Auto-save");
 				tile.disabled = !GameLaunchable(game);
 				tile.damaged = game.damaged;
 				tile.hidden = game.hidden;

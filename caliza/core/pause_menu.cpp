@@ -92,6 +92,7 @@ void PauseMenu::SetSlots(const std::vector<PauseSlotInfo>& slots)
 		for (size_t i = 0; i < slots.size(); i++)
 		{
 			if (slots[i].slot != m_slots[i].slot || slots[i].occupied != m_slots[i].occupied ||
+				slots[i].locked != m_slots[i].locked || slots[i].latest != m_slots[i].latest ||
 				slots[i].timestamp != m_slots[i].timestamp || slots[i].thumb_path != m_slots[i].thumb_path)
 			{
 				changed = true;
@@ -140,6 +141,13 @@ bool PauseMenu::SlotOccupied(int slot) const
 	if (const PauseSlotInfo* info = FindSlot(slot))
 		return info->occupied;
 	return slot == kSlot && m_vm.can_load;
+}
+
+bool PauseMenu::SlotLocked(int slot) const
+{
+	if (const PauseSlotInfo* info = FindSlot(slot))
+		return info->locked;
+	return false;
 }
 
 std::string PauseMenu::SlotSummary(int slot) const
@@ -217,6 +225,8 @@ PauseMenu::LogicalInput PauseMenu::EvaluateInput(const Input& input, double dt)
 	out.circle = input.circle && !m_previous_input.circle;
 	out.square = input.square && !m_previous_input.square;
 	out.triangle = input.triangle && !m_previous_input.triangle;
+	out.l1 = input.l1 && !m_previous_input.l1;
+	out.r1 = input.r1 && !m_previous_input.r1;
 	out.options = input.options && !m_previous_input.options;
 
 	for (int i = 0; i < 4; i++)
@@ -269,6 +279,11 @@ void PauseMenu::ActivateMainRow()
 	}
 	if (id == "save")
 	{
+		if (SlotLocked(m_active_slot))
+		{
+			SetToast("Slot " + std::to_string(m_active_slot) + " is locked — unlock in Save states");
+			return;
+		}
 		if (m_vm.can_save)
 			PostCommand(CommandType::SaveState, "", "", m_active_slot);
 		return;
@@ -412,6 +427,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		{
 			case CommandType::SaveState:
 			case CommandType::DeleteSaveState:
+			case CommandType::ToggleSlotLock:
 			case CommandType::SetSetting:
 			case CommandType::ToggleFastForward:
 				SetToast(message);
@@ -550,6 +566,10 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 				if (SlotOccupied(-1))
 					PostCommand(CommandType::LoadState, "", "", -1);
 			}
+			else if (SlotLocked(slot))
+			{
+				SetToast("Slot " + std::to_string(slot) + " is locked (L1/R1 to unlock)");
+			}
 			else if (m_vm.can_save)
 			{
 				m_active_slot = slot;
@@ -565,12 +585,24 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 				PostCommand(CommandType::LoadState, "", "", slot);
 			}
 		}
+		else if (in.l1 || in.r1)
+		{
+			if (slot > 0 && SlotOccupied(slot))
+				PostCommand(CommandType::ToggleSlotLock, "", "", slot);
+		}
 		else if (in.triangle && SlotOccupied(slot))
 		{
-			m_dialog_kind = DialogKind::DeleteSlot;
-			m_dialog_slot = slot;
-			m_dialog_focus = 0;
-			m_revision++;
+			if (SlotLocked(slot))
+			{
+				SetToast("Slot " + std::to_string(slot) + " is locked (L1/R1 to unlock)");
+			}
+			else
+			{
+				m_dialog_kind = DialogKind::DeleteSlot;
+				m_dialog_slot = slot;
+				m_dialog_focus = 0;
+				m_revision++;
+			}
 		}
 		else if (in.circle)
 		{
@@ -660,23 +692,38 @@ PauseMenuView PauseMenu::BuildView() const
 	{
 		view.subtitle = "Save states (Slots 1–10 + Auto-save)";
 		const int focused_slot = SlotForGalleryIndex(m_slot_index);
+		const PauseSlotInfo* focused_info = FindSlot(focused_slot);
 		view.preview_slot = focused_slot;
 		view.preview_occupied = SlotOccupied(focused_slot);
+		view.preview_locked = focused_info && focused_info->locked;
+		view.preview_latest = focused_info && focused_info->latest;
 		view.preview_title = focused_slot == -1 ? "Auto-save" : ("Slot " + std::to_string(focused_slot));
+		if (view.preview_locked)
+			view.preview_title += " [Locked]";
+		else if (view.preview_latest)
+			view.preview_title += " · Latest";
 		view.preview_timestamp = SlotSummary(focused_slot);
-		if (const PauseSlotInfo* info = FindSlot(focused_slot))
-			view.preview_thumb_path = info->thumb_path;
+		if (focused_info)
+			view.preview_thumb_path = focused_info->thumb_path;
 		view.hint = focused_slot == -1
 			? "X / Square: load  ·  Triangle: delete  ·  O: back"
-			: "X: save  ·  Square: load  ·  Triangle: delete  ·  O: back";
+			: "X: save  ·  Square: load  ·  L1/R1: lock  ·  Triangle: delete  ·  O: back";
 		for (int i = 0; i < kGalleryRowCount; i++)
 		{
 			const int slot = SlotForGalleryIndex(i);
+			const PauseSlotInfo* info = FindSlot(slot);
 			const bool occ = SlotOccupied(slot);
+			const bool locked = info && info->locked;
+			const bool latest = info && info->latest;
 			PauseMenuRow row;
 			row.id = slot == -1 ? "slot:auto" : ("slot:" + std::to_string(slot));
 			row.label = slot == -1 ? "Auto-save" : ("Slot " + std::to_string(slot));
-			row.value = occ ? "Saved" : "Empty";
+			if (locked)
+				row.value = "Locked";
+			else if (latest && occ)
+				row.value = "Latest";
+			else
+				row.value = occ ? "Saved" : "Empty";
 			row.detail = occ ? SlotSummary(slot) : (slot == -1 ? "Saved automatically on exit" : "Press X to save here");
 			row.focused = i == m_slot_index && m_dialog_kind == DialogKind::None;
 			row.disabled = (slot == -1 && !occ);

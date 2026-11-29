@@ -21,8 +21,10 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -324,6 +326,94 @@ bool DecodeCoverImage(const std::string& path, caliza::Texture2D& out)
 	return true;
 }
 
+std::string FavoriteKey(const caliza::GameEntry& game)
+{
+	return !game.serial.empty() ? game.serial : game.path;
+}
+
+std::set<std::string> ReadFavorites(const OrbisFrontendPaths& paths)
+{
+	std::set<std::string> out;
+	std::string text;
+	if (!fe::settings::ReadFile(paths.top_dir + "/library/favorites.txt", text))
+		return out;
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		std::string line = text.substr(pos, eol - pos);
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+			line.pop_back();
+		if (!line.empty())
+			out.insert(line);
+		pos = eol + 1;
+	}
+	return out;
+}
+
+std::map<std::string, uint32_t> ReadPlaytimeMinutes(const OrbisFrontendPaths& paths)
+{
+	std::map<std::string, uint32_t> out;
+	std::string text;
+	if (!fe::settings::ReadFile(paths.top_dir + "/library/playtime.txt", text))
+		return out;
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t eol = text.find('\n', pos);
+		if (eol == std::string::npos)
+			eol = text.size();
+		const std::string line = text.substr(pos, eol - pos);
+		const size_t eq = line.find('=');
+		if (eq != std::string::npos && eq > 0)
+		{
+			const uint64_t secs = static_cast<uint64_t>(std::strtoull(line.substr(eq + 1).c_str(), nullptr, 10));
+			out[line.substr(0, eq)] = static_cast<uint32_t>(secs / 60);
+		}
+		pos = eol + 1;
+	}
+	return out;
+}
+
+void InspectSaveStatesForSerial(const OrbisFrontendPaths& paths, const std::string& serial,
+	std::string& out_autosave, uint32_t& out_count)
+{
+	out_autosave.clear();
+	out_count = 0;
+	if (serial.empty())
+		return;
+	const std::string dir_path = paths.top_dir + "/savestates";
+	DIR* d = opendir(dir_path.c_str());
+	if (!d)
+		return;
+	const std::string prefix = serial + " (";
+	time_t newest_auto = 0;
+	while (dirent* e = readdir(d))
+	{
+		const std::string name = e->d_name;
+		if (name.rfind(prefix, 0) != 0)
+			continue;
+		if (name.size() >= 11 && name.compare(name.size() - 11, 11, ".resume.p2s") == 0)
+		{
+			const std::string full = dir_path + "/" + name;
+			struct stat st{};
+			if (stat(full.c_str(), &st) == 0 && st.st_mtime >= newest_auto)
+			{
+				newest_auto = st.st_mtime;
+				out_autosave = full;
+			}
+			out_count++;
+		}
+		else if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".p2s") == 0)
+		{
+			out_count++;
+		}
+	}
+	closedir(d);
+}
+
 class FrontendImageInspector final : public caliza::ImageInspector
 {
 public:
@@ -356,6 +446,12 @@ public:
 		entry.badges = info.badges;
 		entry.hidden = info.hidden;
 		entry.cover_path = ResolveCoverPath(m_paths, info);
+		const std::set<std::string> favs = ReadFavorites(m_paths);
+		entry.favorite = favs.count(FavoriteKey(entry)) != 0;
+		const std::map<std::string, uint32_t> playtimes = ReadPlaytimeMinutes(m_paths);
+		auto pt_it = playtimes.find(entry.serial);
+		entry.playtime_minutes = pt_it != playtimes.end() ? pt_it->second : 0;
+		InspectSaveStatesForSerial(m_paths, entry.serial, entry.autosave_path, entry.save_state_count);
 		if (!info.damaged.empty())
 		{
 			entry.damaged = true;
@@ -980,6 +1076,31 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			out.push_back({g.name, g.description, g.file, true, false});
 		return out;
 	};
+	options.hooks.toggle_favorite = [&paths](const caliza::GameEntry& game, bool* now_favorite, std::string* error) {
+		std::set<std::string> favs = ReadFavorites(paths);
+		const std::string key = FavoriteKey(game);
+		bool added = false;
+		if (favs.count(key))
+			favs.erase(key);
+		else
+		{
+			favs.insert(key);
+			added = true;
+		}
+		std::string out;
+		for (const std::string& f : favs)
+			out += f + "\n";
+		const std::string dir = paths.top_dir + "/library";
+		mkdir(dir.c_str(), 0777);
+		if (!fe::settings::WriteFileAtomic(dir + "/favorites.txt", out))
+		{
+			if (error) *error = "could not save favorites";
+			return false;
+		}
+		if (now_favorite)
+			*now_favorite = added;
+		return true;
+	};
 	options.hooks.cancel_texture_pack = [texture_service, service_tracking](const caliza::GameEntry& game, std::string*) {
 		TrackSerial(service_tracking, game.serial);
 		return texture_service.cancel && texture_service.cancel(game.serial);
@@ -1126,12 +1247,14 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	scePadClose(pad);
 	if (launch.kind == caliza::ConsoleLaunchRequest::Kind::Game)
 	{
+		const std::string flags = paths.top_dir + "/flags";
+		mkdir(flags.c_str(), 0777);
 		if (launch.smart_tune)
-		{
-			const std::string flags = paths.top_dir + "/flags";
-			mkdir(flags.c_str(), 0777);
 			fe::settings::WriteFileAtomic(flags + "/smarttune", "one-shot\n");
-		}
+		if (!launch.save_state_path.empty())
+			fe::settings::WriteFileAtomic(flags + "/bootstate", launch.save_state_path + "\n");
+		else
+			std::remove((flags + "/bootstate").c_str());
 		WriteLastGame(paths, launch.path);
 		result.kind = ShellResult::Kind::Game;
 		result.path = launch.path;

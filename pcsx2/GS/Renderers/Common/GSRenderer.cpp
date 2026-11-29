@@ -89,6 +89,8 @@ int g_orbis_perf = 0; // eerec-280: perf OSD + [perf] klog line every second (li
 // the settings page's QR code over the game (the pad thread: L2 + D-pad down held for 2 s).
 std::atomic<int> g_orbis_overlay_mode{-1}; // -1: live.ini's fps= and perf= decide; 0: no box; 1: FPS; 2: FPS and the EE/GS/VU loads
 std::atomic<int> g_orbis_fps_graph{0}; // 1: a blue graph of the last minute's frame rate, top right
+std::atomic<bool> g_orbis_auto_boost{false}; // Caliza/AutoPerfAssist: live speed assist
+std::atomic<int> g_orbis_auto_boost_req{0};  // 1..4 requested step for CPU thread
 std::atomic<int> g_orbis_qr_show{0}; // 1: the settings page's QR code and address over the game
 // The page's address as a QR code (fe_ps5.cpp): its modules, one byte each row by row, the side length, and the
 // "192.168.1.20:8844" it is shown as; false without a web server or a network.
@@ -1847,6 +1849,48 @@ struct OrbisOsdPrepared
 };
 static OrbisOsdPrepared s_osd_prep;
 
+static void OrbisAutoBoostSecond(float speed, float ee)
+{
+	static int s_slow_streak = 0;
+	static int s_stage = 0;
+	if (!g_orbis_auto_boost.load(std::memory_order_relaxed) || g_orbis_tune_active.load(std::memory_order_relaxed) != 0)
+	{
+		s_slow_streak = 0;
+		return;
+	}
+	if (speed <= 5.0f || speed >= 88.0f)
+	{
+		s_slow_streak = 0;
+		return;
+	}
+	if (++s_slow_streak < 6)
+		return;
+	s_slow_streak = 0;
+	int next_req = 0;
+	if (s_stage < 1 && static_cast<int>(GSConfig.AccurateBlendingUnit) > 0)
+	{
+		s_stage = 1;
+		next_req = 1;
+	}
+	else if (s_stage < 2 && GSConfig.UpscaleMultiplier > 1.0f)
+	{
+		s_stage = 2;
+		next_req = 2;
+	}
+	else if (s_stage < 3 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleRate) >= 0)
+	{
+		s_stage = 3;
+		next_req = 3;
+	}
+	else if (s_stage < 4 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == 0)
+	{
+		s_stage = 4;
+		next_req = 4;
+	}
+	if (next_req > 0)
+		g_orbis_auto_boost_req.store(next_req, std::memory_order_release);
+}
+
 static void OrbisOsdSampleTick(bool generated)
 {
 	static u64 s_count = 0, s_generated = 0;
@@ -1872,6 +1916,7 @@ static void OrbisOsdSampleTick(bool generated)
 		OrbisPerfMinute(s_osd_prep.fps, PerformanceMetrics::GetSpeed(), ee, gs, vu);
 		OrbisAutoProfSecond(PerformanceMetrics::GetSpeed(), ee, gs, vu);
 		OrbisReadbackAutoSecond(PerformanceMetrics::GetSpeed(), s_osd_prep.fps);
+		OrbisAutoBoostSecond(PerformanceMetrics::GetSpeed(), ee);
 #ifdef ORBIS_PS4
 		// Pin EE+VU1 on dedicated cores sharing one Jaguar L2 cluster and GS on the other cluster once threads are up.
 		static bool s_ps4_auto_pinned = false;

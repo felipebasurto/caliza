@@ -1664,6 +1664,12 @@ static void orbis_ps5opts_from(const SettingsInterface& si)
     OrbisPauseMenuSetShortcut(pause_combo);
   }
   {
+    extern std::atomic<bool> g_orbis_auto_boost;
+    bool auto_boost = false;
+    si.GetBoolValue("Caliza", "AutoPerfAssist", &auto_boost);
+    g_orbis_auto_boost.store(auto_boost, std::memory_order_relaxed);
+  }
+  {
     bool bezel = false; // 2026-10-08 (AI-assisted): the overlay picture
     std::string bezel_dir;
     si.GetBoolValue("Caliza", "Bezel", &bezel);
@@ -1819,6 +1825,42 @@ void OrbisReadbackAutoCpu()
                       "readbacks: each one took 10 ms or more and slowed the game, so GPU readbacks are on Don't wait (auto) "
                       "for this game; set GPU readbacks to Accurate to keep them, or add the flag noautoreadback");
   printf("[readbacks] GPU readbacks set to Don't wait (HWDownloadMode 3) for this game\n");
+  fflush(stdout);
+}
+
+void OrbisOSDLabelDuration(const char* text, int frames);
+
+void OrbisAutoBoostApplyCpu(int step)
+{
+  const char* label = nullptr;
+  if (step == 1)
+  {
+    s_base_pre_gsini.SetIntValue("EmuCore/GS", "accurate_blending_unit", 0);
+    label = "AUTO-BOOST: MIN BLENDING";
+  }
+  else if (step == 2)
+  {
+    const float cur = EmuConfig.GS.UpscaleMultiplier;
+    const float next = cur > 2.0f ? cur - 1.0f : 1.0f;
+    s_base_pre_gsini.SetFloatValue("EmuCore/GS", "upscale_multiplier", next);
+    label = next <= 1.0f ? "AUTO-BOOST: 1x RES" : "AUTO-BOOST: LOWER RES";
+  }
+  else if (step == 3)
+  {
+    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleRate", -1);
+    label = "AUTO-BOOST: CPU 75%";
+  }
+  else if (step == 4)
+  {
+    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleRate", -1);
+    s_base_pre_gsini.SetIntValue("EmuCore/Speedhacks", "EECycleSkip", 1);
+    label = "AUTO-BOOST: CPU TURBO";
+  }
+  if (!label)
+    return;
+  orbis_reload_gs_ini_cpu();
+  OrbisOSDLabelDuration(label, 180);
+  printf("[autoboost] applied step %d (%s)\n", step, label);
   fflush(stdout);
 }
 
@@ -3941,6 +3983,28 @@ int main()
 
   VMBootParameters params;
   params.filename = s_game_path; // vk-285-30
+  {
+    // One-shot direct boot into a saved state (e.g. Resume Auto-save from Game Detail).
+    const std::string bs_path = OrbisDir("flags") + "/bootstate";
+    if (FILE* f = fopen(bs_path.c_str(), "r"))
+    {
+      char line[512] = {};
+      if (fgets(line, sizeof(line), f))
+      {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+          line[--n] = 0;
+        if (n > 0 && access(line, R_OK) == 0)
+        {
+          params.save_state = line;
+          printf("[boot] direct boot into save state: %s\n", line);
+          fflush(stdout);
+        }
+      }
+      fclose(f);
+      remove(bs_path.c_str());
+    }
+  }
   // vk-285-139: a game's discs (and the cheat disc as disc 1 when the game starts from it).
   if (!s_game_path.empty() && !(s_game_path.size() > 4 && strcasecmp(s_game_path.c_str() + s_game_path.size() - 4, ".elf") == 0))
   {

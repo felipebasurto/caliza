@@ -808,6 +808,17 @@ private:
 		case CommandType::SaveState: return ExecuteSaveState(command);
 		case CommandType::LoadState: return ExecuteLoadState(command);
 		case CommandType::DeleteSaveState: return {CommandStatus::Succeeded, "save state deleted", false};
+		case CommandType::ToggleSlotLock: return {CommandStatus::Succeeded, "slot lock toggled", false};
+		case CommandType::ToggleFavorite:
+		{
+			for (GameEntry& g : snapshot.games)
+				if (g.id == command.id)
+				{
+					g.favorite = !g.favorite;
+					return {CommandStatus::Succeeded, g.favorite ? "added to favorites" : "removed from favorites", true};
+				}
+			return {CommandStatus::Failed, "game not found", false};
+		}
 		case CommandType::ResetVm: return {CommandStatus::Succeeded, "game restarted", false};
 		case CommandType::ToggleFastForward: return ExecuteToggleFastForward();
 		case CommandType::PauseVm: return ExecutePauseVm();

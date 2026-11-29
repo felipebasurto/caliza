@@ -101,6 +101,7 @@ const GROUPS = [
     item("EmuCore/Speedhacks/EECycleSkip", "EE cycle skip", "seg", "0", { short: "Cycle skip %", options: [["0","Off"],["1","Mild"],["2","Moderate"],["3","Maximum"]] }),
     item("EmuCore/Speedhacks/vuThread", "MTVU threading", "toggle", "false", { restart: true, short: "MTVU %", hint: "Runs the VU1 processor on its own thread. Applies when the game starts." }),
     item("HWDownloadMode", "GPU readbacks", "seg", "0", { short: "Readbacks %", cols: 2, options: [["0","Accurate"],["1","Whole area"],["3","Don't wait"],["4","Skip"]], hint: "Controls slow texture readbacks used by some games. Less accurate modes can break effects that depend on them." }),
+    item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "Automatically lowers blending, resolution or EE clock during play if speed drops." }),
     item("EmuCore/Speedhacks/OrbisMTVUSpin", "MTVU spin wait", "toggle", "true", { short: "VU spin %", hint: "The VU thread waits briefly for work before sleeping. Only matters with MTVU threading." }),
     item("EmuCore/Speedhacks/OrbisMTVUBatch", "MTVU kick batching", "toggle", "false", { short: "VU batch %", hint: "Wakes the VU thread once at the end of a VIF1 transfer instead of for every packet. Try it per game." }),
     item("EmuCore/Speedhacks/OrbisMTVURingKB", "MTVU ring (KB)", "text", "2048", { short: "VU ring % KB", placeholder: "256–2048", hint: "The EE-to-VU ring length in KB. Shorter can stay in cache; too short can stutter or break a game." }),

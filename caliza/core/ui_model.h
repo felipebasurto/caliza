@@ -246,6 +246,7 @@ private:
 	enum class FilterKind
 	{
 		All,
+		Favorites,
 		Recent,
 		Volume,
 		Damaged,

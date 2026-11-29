@@ -573,6 +573,7 @@ void TestUsbLibraryShowsGamesAfterAddingFolder()
 	CHECK(ctx.model.BuildView().tiles.size() == 6);
 	CHECK(ctx.model.FocusIdForTest() == "game:usb0");
 
+	Tap(ctx, &Input::r2); // Favorites
 	Tap(ctx, &Input::r2); // Recent
 	Tap(ctx, &Input::r2); // Internal
 	CHECK(ctx.model.BuildView().tiles.empty());
@@ -846,6 +847,38 @@ void TestPatchesScreenAndSimpleAdvancedSettings()
 	CHECK(adv_view.rail.front().id == "__simple");
 }
 
+void TestResumeAutosaveAndFavorites()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(2, true);
+	ctx.backend.snap.games[0].autosave_path = "/data/caliza/savestates/SLUS-20776 (12345678).resume.p2s";
+	ctx.backend.snap.games[0].playtime_minutes = 95;
+	ctx.backend.snap.games[0].save_state_count = 3;
+	SkipBoot(ctx);
+	OpenLibrary(ctx);
+	const UiView lib_view = ctx.model.BuildView();
+	CHECK(lib_view.tiles[0].meta.find("1h 35m played") != std::string::npos);
+	CHECK(lib_view.tiles[0].meta.find("3 saves") != std::string::npos);
+	Tap(ctx, &Input::square);
+	CHECK(ctx.model.screen() == Screen::GameDetail);
+	CHECK(ctx.model.FocusIdForTest() == "detail:resume-autosave");
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::LaunchGame));
+	CHECK(ctx.backend.posted.back().value == "state=/data/caliza/savestates/SLUS-20776 (12345678).resume.p2s");
+	for (int i = 0; i < 7; i++)
+		Tap(ctx, &Input::down);
+	CHECK(ctx.model.FocusIdForTest() == "detail:favorite");
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::ToggleFavorite));
+	ctx.backend.snap.games[0].favorite = true;
+	ctx.backend.Bump();
+	Step(ctx);
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::Library);
+	Tap(ctx, &Input::r2); // Favorites filter
+	CHECK(ctx.model.BuildView().tiles.size() == 1);
+}
+
 } // namespace
 
 int main()
@@ -864,6 +897,7 @@ int main()
 	TestSettingsChoiceAndNestedBack();
 	TestCoverActionsPostDownloadCovers();
 	TestPatchesScreenAndSimpleAdvancedSettings();
+	TestResumeAutosaveAndFavorites();
 	if (g_failures)
 	{
 		std::fprintf(stderr, "%d UI model test failure(s)\n", g_failures);

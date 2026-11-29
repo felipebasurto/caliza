@@ -23,6 +23,8 @@ struct PauseSlotInfo
 {
 	int slot = 1; // 1..10, or -1 for Auto-save
 	bool occupied = false;
+	bool locked = false;
+	bool latest = false;
 	std::string timestamp;  // e.g. "Nov 29 · 20:41"
 	std::string thumb_path; // optional screenshot thumbnail file beside .p2s
 };
@@ -64,6 +66,8 @@ struct PauseMenuView
 	// Preview card data when in_save_states is true.
 	int preview_slot = 1;
 	bool preview_occupied = false;
+	bool preview_locked = false;
+	bool preview_latest = false;
 	std::string preview_title;
 	std::string preview_timestamp;
 	std::string preview_thumb_path;
@@ -127,7 +131,7 @@ private:
 	struct LogicalInput
 	{
 		bool up = false, down = false, left = false, right = false;
-		bool cross = false, circle = false, square = false, triangle = false, options = false;
+		bool cross = false, circle = false, square = false, triangle = false, l1 = false, r1 = false, options = false;
 	};
 
 	LogicalInput EvaluateInput(const Input& input, double dt);
@@ -138,6 +142,7 @@ private:
 	void SetToast(std::string text);
 	const PauseSlotInfo* FindSlot(int slot) const;
 	bool SlotOccupied(int slot) const;
+	bool SlotLocked(int slot) const;
 	std::string SlotSummary(int slot) const;
 	static int MoveClamped(int index, int delta, int count);
 	static int SlotForGalleryIndex(int idx);

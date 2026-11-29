@@ -252,6 +252,8 @@ std::atomic<int> g_orbis_state_request{0};
 extern std::atomic<int> g_orbis_fast_speed; // vk-285-118 (main-boot.cpp): Caliza/FastSpeed
 extern std::atomic<int> g_orbis_rb_auto_request; // vk-285-118 (GSRenderer.cpp OrbisReadbackAutoSecond)
 void OrbisReadbackAutoCpu(); // vk-285-118 (main-boot.cpp)
+extern std::atomic<int> g_orbis_auto_boost_req;
+void OrbisAutoBoostApplyCpu(int step);
 void OrbisOSDLabel(const char* text);
 void OrbisBackToMenuCpu();
 void OrbisChangeDiscCpu(int req); // vk-285-139 (main-boot.cpp): 5 the settings page's disc, 6 the change disc combo
@@ -291,6 +293,8 @@ void Host::PumpMessagesOnCPUThread()
 		OrbisApplyPinning(pin);
 	if (g_orbis_rb_auto_request.exchange(0, std::memory_order_acq_rel))
 		OrbisReadbackAutoCpu();
+	if (const int boost_step = g_orbis_auto_boost_req.exchange(0, std::memory_order_acq_rel); boost_step > 0)
+		OrbisAutoBoostApplyCpu(boost_step);
 	// Bits 1..6 queue independent requests. Consume at most one per pump, clearing only the
 	// selected bit so a producer cannot be overwritten by this read-modify-write. Shutdown is
 	// intentionally first: guest power-off must not wait behind ordinary combos. needs proper testing.
