@@ -47,6 +47,8 @@ public:
 private:
 	/// Broadcast 128 bits of floats from memory to the whole register, whatever size that register might be
 	void broadcastf128(const XYm& reg, const Xbyak::Address& mem);
+	/// Broadcast 128 bits of integers from memory to the whole register, whatever size that register might be
+	void broadcasti128(const XYm& reg, const Xbyak::Address& mem);
 	/// Broadcast a 32-bit float to the whole register, whatever size that register might be
 	void broadcastss(const XYm& reg, const Xbyak::Address& mem);
 

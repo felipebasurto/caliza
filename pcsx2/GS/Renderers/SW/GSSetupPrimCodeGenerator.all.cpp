@@ -70,6 +70,15 @@ void GSSetupPrimCodeGenerator::broadcastf128(const XYm& reg, const Address& mem)
 #endif
 }
 
+void GSSetupPrimCodeGenerator::broadcasti128(const XYm& reg, const Address& mem)
+{
+#if SETUP_PRIM_USING_YMM
+	vbroadcasti128(reg, mem);
+#else
+	movdqa(reg, mem);
+#endif
+}
+
 void GSSetupPrimCodeGenerator::broadcastss(const XYm& reg, const Address& mem)
 {
 	if (hasAVX)
@@ -338,12 +347,43 @@ void GSSetupPrimCodeGenerator::Texture()
 		cvttps2dq(xmm1, xmm1);
 
 		movdqa(_rip_local_d(stq), xmm1);
+
+		broadcasti128(xym2, _rip_local_d(stq));
+
+		pshufd(xym1, xym2, _MM_SHUFFLE(0, 0, 0, 0));
+		movdqa(_rip_local(temp.s), xym1);
+		pshufd(xym1, xym2, _MM_SHUFFLE(1, 1, 1, 1));
+		movdqa(_rip_local(temp.t), xym1);
 	}
 	else
 	{
 		// m_local.d4.stq = t * 4.0f;
 
 		movaps(_rip_local_d(stq), xmm1);
+
+		broadcastf128(xym2, _rip_local_d(stq));
+
+		if (hasAVX)
+		{
+			vshufps(xym1, xym2, xym2, _MM_SHUFFLE(0, 0, 0, 0));
+			movaps(_rip_local(temp.s), xym1);
+			vshufps(xym1, xym2, xym2, _MM_SHUFFLE(1, 1, 1, 1));
+			movaps(_rip_local(temp.t), xym1);
+			vshufps(xym1, xym2, xym2, _MM_SHUFFLE(2, 2, 2, 2));
+			movaps(_rip_local(temp.q), xym1);
+		}
+		else
+		{
+			movaps(xym1, xym2);
+			shufps(xym1, xym1, _MM_SHUFFLE(0, 0, 0, 0));
+			movaps(_rip_local(temp.s), xym1);
+			movaps(xym1, xym2);
+			shufps(xym1, xym1, _MM_SHUFFLE(1, 1, 1, 1));
+			movaps(_rip_local(temp.t), xym1);
+			movaps(xym1, xym2);
+			shufps(xym1, xym1, _MM_SHUFFLE(2, 2, 2, 2));
+			movaps(_rip_local(temp.q), xym1);
+		}
 	}
 
 	for (int j = 0, k = m_sel.fst ? 2 : 3; j < k; j++)
@@ -418,6 +458,16 @@ void GSSetupPrimCodeGenerator::Color()
 			movdqa(_rip_local_d(c), xmm1);
 		else
 			movq(_rip_local_d(c), xmm1);
+
+		if (isYmm)
+			vpbroadcastq(xym2, _rip_local_d(c));
+		else
+			movdqa(xym2, _rip_local_d(c));
+
+		pshufd(xym1, xym2, _MM_SHUFFLE(0, 0, 0, 0));
+		movdqa(_rip_local(temp.rb), xym1);
+		pshufd(xym1, xym2, _MM_SHUFFLE(1, 1, 1, 1));
+		movdqa(_rip_local(temp.ga), xym1);
 
 		// xym3 is not needed anymore
 
