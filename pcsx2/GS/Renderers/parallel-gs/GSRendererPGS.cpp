@@ -249,7 +249,7 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 	// A cache object must exist even on the first boot (no file yet), or nothing this
 	// session compiles is recorded and there would never be anything to save.
 	if (dev.init_pipeline_cache(data.empty() ? nullptr : data.data(), data.size()))
-		std::printf("[pgs] pipeline cache: %s (%zu bytes%s)\n", data.empty() ? "starting fresh" : "loaded", data.size(),
+		std::printf("[pgs] pipeline cache: %s, %zu bytes in %s\n", data.empty() ? "starting fresh" : "loaded", data.size(),
 			path.c_str());
 	else
 		std::printf("[pgs] pipeline cache: vkCreatePipelineCache failed; pipelines are not persisted\n");

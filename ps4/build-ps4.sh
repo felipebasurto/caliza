@@ -34,7 +34,9 @@ echo "[build-ps4] compiling (NARROW=$narrow LTO=$lto ORBIS_ORDER=$order)"
 # paraLLEl-GS as a second renderer when ps4/build-pgs.sh has built its libraries.
 pgs=0
 [ -s "$PSB/pgs/libs.txt" ] && pgs=1 && echo "[build-ps4] with paraLLEl-GS"
-build_commit="$(git -C "$PCSX2" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+# CALIZA_BUILD_COMMIT overrides the commit probe for containerized worktree builds, where the
+# worktree's .git pointer targets a host path the container cannot see (git then says "unknown").
+build_commit="${CALIZA_BUILD_COMMIT:-$(git -C "$PCSX2" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
 build_tag="caliza-$build_commit"
 if [ -n "$(git -C "$PCSX2" status --porcelain 2>/dev/null)" ]; then
     build_commit="$build_commit + uncommitted changes"
