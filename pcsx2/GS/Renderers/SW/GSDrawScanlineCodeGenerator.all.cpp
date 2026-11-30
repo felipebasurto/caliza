@@ -1079,9 +1079,14 @@ void GSDrawScanlineCodeGenerator::Step()
 
 				// FIXME: color may underflow and roll over at the end of the line, if decreasing
 
+#if USING_XMM
+				pmaxsw(_f_rb, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+				pmaxsw(_f_ga, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 				pxor(c, c);
 				pmaxsw(_f_rb, c);
 				pmaxsw(_f_ga, c);
+#endif
 			}
 
 			// SampleTexture/SampleTextureLOD overwrite _rb/_ga before any use when texturing is active.
@@ -1375,10 +1380,15 @@ void GSDrawScanlineCodeGenerator::SampleTexture_TexelReadHelper(int mip_offset)
 	// GSVector4i x0 = uv0.upl16();
 	// GSVector4i y0 = uv0.uph16() << tw;
 
+#if USING_XMM
+	THREEARG(punpcklwd, xym5, xym2, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+	punpckhwd(xym2, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 	pxor(xym0, xym0);
 
 	THREEARG(punpcklwd, xym5, xym2, xym0);
 	punpckhwd(xym2, xym0);
+#endif
 	pslld(xym2, static_cast<u8>(m_sel.tw + 3));
 
 	// xym0 = 0
@@ -1394,8 +1404,13 @@ void GSDrawScanlineCodeGenerator::SampleTexture_TexelReadHelper(int mip_offset)
 		// GSVector4i x1 = uv1.upl16();
 		// GSVector4i y1 = uv1.uph16() << tw;
 
+#if USING_XMM
+		THREEARG(punpcklwd, xym1, xym3, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+		punpckhwd(xym3, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 		THREEARG(punpcklwd, xym1, xym3, xym0);
 		punpckhwd(xym3, xym0);
+#endif
 		pslld(xym3, static_cast<u8>(m_sel.tw + 3));
 
 		// xym1 = x1
@@ -1556,8 +1571,12 @@ void GSDrawScanlineCodeGenerator::Wrap(const XYm& uv)
 			}
 			else
 			{
+#if USING_XMM
+				pmaxsw(uv, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 				pxor(tmp, tmp);
 				pmaxsw(uv, tmp);
+#endif
 			}
 
 			BROADCAST_AND_OP(vbroadcasti128, pminsw, uv, max, _rip_global(t.max));
@@ -1624,9 +1643,14 @@ void GSDrawScanlineCodeGenerator::Wrap(const XYm& uv0, const XYm& uv1)
 			}
 			else
 			{
+#if USING_XMM
+				pmaxsw(uv0, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+				pmaxsw(uv1, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 				pxor(tmp, tmp);
 				pmaxsw(uv0, tmp);
 				pmaxsw(uv1, tmp);
+#endif
 			}
 
 #if USING_XMM
@@ -2177,8 +2201,12 @@ void GSDrawScanlineCodeGenerator::WrapLOD(const XYm& uv)
 			}
 			else
 			{
+#if USING_XMM
+				pmaxsw(uv, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 				pxor(tmp, tmp);
 				pmaxsw(uv, tmp);
+#endif
 			}
 
 			pminsw(uv, max);
@@ -2233,9 +2261,14 @@ void GSDrawScanlineCodeGenerator::WrapLOD(const XYm& uv0, const XYm& uv1)
 			}
 			else
 			{
+#if USING_XMM
+				pmaxsw(uv0, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+				pmaxsw(uv1, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_zero)]);
+#else
 				pxor(tmp, tmp);
 				pmaxsw(uv0, tmp);
 				pmaxsw(uv1, tmp);
+#endif
 			}
 
 			pminsw(uv0, max);
