@@ -1000,6 +1000,30 @@ void GSDrawScanlineCodeGenerator::Step()
 
 	sub(a0.cvt32(), vecints);
 
+#if USING_XMM
+	if (!m_sel.notest)
+	{
+		// m_test[7] is zero. Full vectors only need that zero mask, while negative
+		// steps index the tail masks with the exact table sequence below. Branch now,
+		// before add(t0, ...) clobbers the sign flag from sub.
+		actual.jns("step_test_full");
+
+		// test = m_test[7 + (steps & (steps >> 31))];
+
+		mov(eax, a0.cvt32());
+		sar(eax, 31); // GH: 31 to extract the sign of the register
+		and_(eax, a0.cvt32());
+		shl(eax, 4);
+		cdqe();
+		movdqa(_test, ptr[rax + _m_const + offsetof(GSScanlineConstantData128B, m_test[7])]);
+		jmp("step_test_done");
+
+		L("step_test_full");
+		pxor(_test, _test);
+		L("step_test_done");
+	}
+#endif
+
 	// fza_offset++;
 
 	add(t0, vecsize / 2);
@@ -1086,14 +1110,8 @@ void GSDrawScanlineCodeGenerator::Step()
 	if (!m_sel.notest)
 	{
 #if USING_XMM
-		// test = m_test[7 + (steps & (steps >> 31))];
-
-		mov(eax, a0.cvt32());
-		sar(eax, 31); // GH: 31 to extract the sign of the register
-		and_(eax, a0.cvt32());
-		shl(eax, 4);
-		cdqe();
-		movdqa(_test, ptr[rax + _m_const + offsetof(GSScanlineConstantData128B, m_test[7])]);
+		// The XMM test mask was updated immediately after steps was decremented,
+		// while the sign flag from sub was still available.
 #else
 		// test = loadu(&m_test[steps >= 0 ? 0 : -steps]);
 		xor_(t2.cvt32(), t2.cvt32());
