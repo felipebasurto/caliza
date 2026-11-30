@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Build the PS4 package in a native arm64 Linux container on Apple Silicon, cross-compiling x86_64 Orbis objects.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+mode="${1:-package}"
+if [ "$#" -gt 1 ]; then
+    echo "usage: bash ps4/build-ps4-mac-arm64.sh [imports|package|upload]" >&2
+    exit 2
+fi
+
+image="${CALIZA_PS4_ARM64_IMAGE:-caliza-ps4-arm64-build:latest}"
+toolchain="${CALIZA_PS4_TOOLCHAIN:-$HOME/ps4-build-work/ps4-toolchain}"
+build_volume="${CALIZA_PS4_BUILD_VOLUME:-caliza-ps4-build-arm64}"
+ccache_volume="${CALIZA_PS4_CCACHE_VOLUME:-caliza-ps4-ccache}"
+host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-arm64-out}"
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "[mac-arm64] building image $image"
+    docker build --platform linux/arm64 -t "$image" -f "$here/Dockerfile.arm64" "$here"
+fi
+if [ ! -f "$toolchain/.complete" ]; then
+    CALIZA_PS4_TOOLCHAIN="$toolchain" bash "$here/export-minimal-toolchain.sh"
+fi
+docker volume create "$build_volume" >/dev/null
+docker volume create "$ccache_volume" >/dev/null
+mkdir -p "$host_out"
+
+run_args=(--rm --platform linux/arm64
+    -v "$repo:/src"
+    -v "$toolchain:/toolchain:ro"
+    -v "$build_volume:/build"
+    -v "$ccache_volume:/ccache"
+    -v "$host_out:/out"
+    -e CALIZA_PS4_BUILD=/build
+    -e CCACHE_DIR=/ccache
+    -e CALIZA_PS4_PKG_DIR=/out)
+
+for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH; do
+    if [ -n "${!var+x}" ]; then
+        run_args+=(-e "$var=${!var}")
+    fi
+done
+
+if [ -f "$repo/.git" ]; then
+    gitdir="$(sed -n 's/^gitdir: //p' "$repo/.git" | head -1)"
+    if [ -n "$gitdir" ]; then
+        gitdir="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.join(sys.argv[1], sys.argv[2])))' "$repo" "$gitdir")"
+        common="$(cat "$gitdir/commondir" 2>/dev/null || true)"
+        if [ -n "$common" ]; then
+            common="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.join(sys.argv[1], sys.argv[2])))' "$gitdir" "$common")"
+            run_args+=(-v "$common:$common:ro")
+        fi
+    fi
+fi
+
+inner='set -euo pipefail
+mkdir -p /opt/pacbrew/ps4 /root /lib64
+ln -sfn /toolchain/opt/pacbrew/ps4/openorbis /opt/pacbrew/ps4/openorbis
+ln -sfn /toolchain/root/cemups4 /root/cemups4
+ln -sfn /toolchain/root/cemups4-build /root/cemups4-build
+mkdir -p /root/pcsx2ps4-build
+ln -sfn /toolchain/root/pcsx2ps4-build/deps /root/pcsx2ps4-build/deps
+ln -sfn /toolchain/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu
+ln -sfn /toolchain/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+cd /src
+exec bash ps4/build-ps4.sh "$1"
+'
+
+echo "[mac-arm64] repo=$repo"
+echo "[mac-arm64] build volume=$build_volume ccache volume=$ccache_volume out=$host_out"
+docker run "${run_args[@]}" "$image" bash -c "$inner" caliza-build "$mode"
