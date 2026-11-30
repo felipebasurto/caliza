@@ -5,7 +5,10 @@
 #include "../../caliza/core/console_backend.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <set>
+#include <thread>
 
 using namespace caliza;
 using namespace caliza_test;
@@ -284,7 +287,7 @@ void TestLaunchHandoffAndRuntimeHonesty()
 	const std::string scoped_id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "display.aspect-ratio", scanned_snapshot.games.front().id);
 	const CommandEvent scoped = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, scoped_id, {}, "4:3")));
 	CHECK_EQ(static_cast<int>(scoped.status), static_cast<int>(CommandStatus::Succeeded));
-	CHECK_TRUE(ReadFile(root.path + "/settings/Valid Game (USA).ini").find("AspectRatio=4:3") != std::string::npos);
+	CHECK_TRUE(ReadFile(root.path + "/settings/SLUS-20010.ini").find("AspectRatio=4:3") != std::string::npos);
 	const CommandEvent select = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, scanned_snapshot.games.front().id)));
 	CHECK_EQ(static_cast<int>(select.status), static_cast<int>(CommandStatus::Succeeded));
 	const Snapshot selected_snapshot = backend.GetSnapshot();
@@ -419,6 +422,373 @@ void TestProductionServiceCommandHooks()
 	}
 }
 
+void TestAsyncProjectionRefreshOffRenderThread()
+{
+	TempDir root;
+	ConsoleBackendOptions options = TestOptions(root);
+	options.projection_refresh_ms = 20;
+	const std::thread::id caller_tid = std::this_thread::get_id();
+	std::atomic<int> phase{0};
+	std::atomic<int> caller_thread_calls{0};
+	std::atomic<int> worker_thread_calls{0};
+	options.hooks.bios_status = [&] {
+		if (phase.load() > 0)
+		{
+			if (std::this_thread::get_id() == caller_tid)
+				caller_thread_calls.fetch_add(1);
+			else
+				worker_thread_calls.fetch_add(1);
+		}
+		BiosStatus bios;
+		bios.present = phase.load() >= 1;
+		bios.path = bios.present ? (root.path + "/bios/scph39001.bin") : "";
+		return bios;
+	};
+	options.hooks.web_panel_url = [&] {
+		return phase.load() >= 1 ? std::string("http://192.168.1.50:8080") : std::string();
+	};
+	ConsoleBackend backend(options);
+	phase.store(1);
+	// Wait past projection_refresh_ms, then poll GetSnapshot on the caller thread; projection refresh
+	// must execute on the background worker thread and never synchronously on the render thread.
+	std::this_thread::sleep_for(std::chrono::milliseconds(35));
+	Snapshot refreshed;
+	for (int attempt = 0; attempt < 40; attempt++)
+	{
+		refreshed = backend.GetSnapshot();
+		if (refreshed.bios.present && !refreshed.diagnostics.web_panel_url.empty())
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	CHECK_EQ(caller_thread_calls.load(), 0);
+	CHECK_TRUE(worker_thread_calls.load() >= 1);
+	CHECK_TRUE(refreshed.bios.present);
+	CHECK_EQ(refreshed.diagnostics.web_panel_url, std::string("http://192.168.1.50:8080"));
+}
+
+// Each per-patch/per-cheat row the game's downloaded files actually contain (list_patch_groups, same state the web
+// companion panel reads from fe_settings.cpp PatchGroups) shows as an own Toggle row once the game is selected, and
+// toggling it persists to the per-game ini exactly as the web panel's patch+/patch-/cheat+/cheat- edits do: a Patches/
+// Enable or Cheats/Enable list line, plus EmuCore/EnableCheats kept in lockstep with whether any cheat is on.
+void TestPatchAndCheatTogglePersistence()
+{
+	TempDir root;
+	ConsoleBackendOptions options = TestOptions(root);
+	options.hooks.list_patch_groups = [](const GameEntry& game, bool cheats) {
+		std::vector<ConsolePatchGroup> out;
+		if (game.serial != "SLUS-20010")
+			return out;
+		if (cheats)
+			out.push_back({"Infinite HP", "SLUS-20010_DEADBEEF.pnach", ""});
+		else
+			out.push_back({"60 FPS", "SLUS-20010_DEADBEEF.pnach", "Removes the frame cap"});
+		return out;
+	};
+	ConsoleBackend backend(options);
+	EventLog log;
+	MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	const Snapshot scanned = backend.GetSnapshot();
+	CHECK_EQ(scanned.games.size(), 1u);
+	if (scanned.games.empty())
+		return;
+	const std::string game_id = scanned.games.front().id;
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, game_id)));
+
+	auto find_row = [](const Snapshot& snapshot, const char* category_id, const char* label) -> const SettingItem* {
+		for (const SettingCategory& category : snapshot.settings)
+		{
+			if (category.id != category_id)
+				continue;
+			for (const SettingItem& item : category.items)
+				if (item.label == label)
+					return &item;
+		}
+		return nullptr;
+	};
+
+	const Snapshot before_toggle = backend.GetSnapshot();
+	const SettingItem* patch_row = find_row(before_toggle, "patches", "60 FPS");
+	const SettingItem* cheat_row = find_row(before_toggle, "cheats", "Infinite HP");
+	CHECK_TRUE(patch_row != nullptr);
+	CHECK_TRUE(cheat_row != nullptr);
+	if (!patch_row || !cheat_row)
+		return;
+	CHECK_EQ(patch_row->value, std::string("false"));
+	CHECK_EQ(cheat_row->value, std::string("false"));
+	CHECK_FALSE(patch_row->game_scoped);
+	const std::string patch_id = patch_row->id, cheat_id = cheat_row->id;
+
+	const CommandEvent patch_on = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, patch_id, {}, "true")));
+	CHECK_EQ(static_cast<int>(patch_on.status), static_cast<int>(CommandStatus::Succeeded));
+	const CommandEvent cheat_on = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "true")));
+	CHECK_EQ(static_cast<int>(cheat_on.status), static_cast<int>(CommandStatus::Succeeded));
+
+	const std::string ini_path = root.path + "/settings/SLUS-20010.ini";
+	std::string written = ReadFile(ini_path);
+	CHECK_TRUE(written.find("Patches/Enable=60 FPS") != std::string::npos);
+	CHECK_TRUE(written.find("Cheats/Enable=Infinite HP") != std::string::npos);
+	CHECK_TRUE(written.find("EmuCore/EnableCheats=true") != std::string::npos);
+
+	const Snapshot after_on = backend.GetSnapshot();
+	const SettingItem* patch_row_on = find_row(after_on, "patches", "60 FPS");
+	const SettingItem* cheat_row_on = find_row(after_on, "cheats", "Infinite HP");
+	CHECK_TRUE(patch_row_on != nullptr && patch_row_on->value == "true" && patch_row_on->modified);
+	CHECK_TRUE(cheat_row_on != nullptr && cheat_row_on->value == "true" && cheat_row_on->modified);
+
+	// Turning the only enabled cheat back off also clears the master EmuCore/EnableCheats switch this backend set,
+	// the same on/off coordination the shelf's legacy options sheet uses (fe_options.cpp OptionsSheet::SetCheat).
+	const CommandEvent cheat_off = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "false")));
+	CHECK_EQ(static_cast<int>(cheat_off.status), static_cast<int>(CommandStatus::Succeeded));
+	written = ReadFile(ini_path);
+	CHECK_TRUE(written.find("Cheats/Enable=Infinite HP") == std::string::npos);
+	CHECK_TRUE(written.find("EmuCore/EnableCheats") == std::string::npos);
+	CHECK_TRUE(written.find("Patches/Enable=60 FPS") != std::string::npos); // the patch toggle is untouched
+
+	// Reset (the shelf's Square action on a row) turns a patch/cheat toggle back off too, same as turning it off.
+	const CommandEvent patch_reset = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::ResetSetting, patch_id)));
+	CHECK_EQ(static_cast<int>(patch_reset.status), static_cast<int>(CommandStatus::Succeeded));
+	written = ReadFile(ini_path);
+	CHECK_TRUE(written.find("Patches/Enable=60 FPS") == std::string::npos);
+}
+
+// A patch/cheat group list_patch_groups marks modern_controls (ps4_shell.cpp's hook, via fe::IsModernControlsGroup;
+// see docs/research/modern-controls.md) shows under its own "Modern controls" category instead of "Patches"/
+// "Cheats", stays off by default, and keeps toggling through the exact same Patches/Enable id as a non-matching
+// group. A game with no such group gets no such category at all. Launching also logs whether any matching group
+// is actually turned on, available but off, or absent (console_backend.cpp LogModernControlsForLaunch).
+void TestModernControlsCategoryAndBootLog()
+{
+	TempDir root;
+	ConsoleBackendOptions options = TestOptions(root);
+	options.hooks.list_patch_groups = [](const GameEntry& game, bool cheats) {
+		// MakeMinimalIso always writes the same SYSTEM.CNF (SLUS-20010), so every fixture ISO shares one serial;
+		// match by title instead, purely to give this test a second, unmatched game.
+		std::vector<ConsolePatchGroup> out;
+		if (game.title != "Valid Game")
+			return out;
+		if (cheats)
+			out.push_back({"Infinite HP", "SLUS-20010_DEADBEEF.pnach", "", false});
+		else
+		{
+			out.push_back({"60 FPS", "SLUS-20010_DEADBEEF.pnach", "Removes the frame cap", false});
+			out.push_back({"Modern Control Profiles", "SLUS-20010_DEADBEEF.pnach", "", true});
+		}
+		return out;
+	};
+	std::vector<std::string> boot_lines;
+	options.hooks.boot_log = [&boot_lines](const std::string& line) { boot_lines.push_back(line); };
+	ConsoleBackend backend(options);
+	EventLog log;
+	MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	const Snapshot scanned = backend.GetSnapshot();
+	CHECK_EQ(scanned.games.size(), 1u);
+	if (scanned.games.empty())
+		return;
+	const std::string game_id = scanned.games.front().id;
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, game_id)));
+
+	auto find_row = [](const Snapshot& snapshot, const char* category_id, const char* label) -> const SettingItem* {
+		for (const SettingCategory& category : snapshot.settings)
+		{
+			if (category.id != category_id)
+				continue;
+			for (const SettingItem& item : category.items)
+				if (item.label == label)
+					return &item;
+		}
+		return nullptr;
+	};
+
+	const Snapshot before_toggle = backend.GetSnapshot();
+	CHECK_TRUE(find_row(before_toggle, "patches", "60 FPS") != nullptr);
+	CHECK_TRUE(find_row(before_toggle, "patches", "Modern Control Profiles") == nullptr); // moved out of "patches"
+	const SettingItem* modern_row = find_row(before_toggle, "modern-controls", "Modern Control Profiles");
+	CHECK_TRUE(modern_row != nullptr);
+	if (!modern_row)
+		return;
+	CHECK_EQ(modern_row->value, std::string("false"));
+	const std::string modern_id = modern_row->id;
+
+	const CommandEvent launch_off = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::LaunchGame, game_id)));
+	CHECK_EQ(static_cast<int>(launch_off.status), static_cast<int>(CommandStatus::Succeeded));
+	ConsoleLaunchRequest request;
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(!boot_lines.empty() && boot_lines.back().find("modern controls") != std::string::npos);
+	CHECK_TRUE(boot_lines.back().find("Modern Control Profiles") != std::string::npos);
+	CHECK_TRUE(boot_lines.back().find("but off") != std::string::npos);
+
+	const CommandEvent toggled = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, modern_id, {}, "true")));
+	CHECK_EQ(static_cast<int>(toggled.status), static_cast<int>(CommandStatus::Succeeded));
+	const std::string ini_path = root.path + "/settings/SLUS-20010.ini";
+	CHECK_TRUE(ReadFile(ini_path).find("Patches/Enable=Modern Control Profiles") != std::string::npos);
+	const Snapshot after_toggle = backend.GetSnapshot();
+	const SettingItem* modern_row_on = find_row(after_toggle, "modern-controls", "Modern Control Profiles");
+	CHECK_TRUE(modern_row_on != nullptr && modern_row_on->value == "true");
+
+	const CommandEvent launch_on = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::LaunchGame, game_id)));
+	CHECK_EQ(static_cast<int>(launch_on.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(!boot_lines.empty() && boot_lines.back().find("applying \"Modern Control Profiles\"") != std::string::npos);
+
+	// A game the hook has no groups for at all gets no boot.log mention beyond "no matching patch".
+	MakeMinimalIso(root.path + "/games/Other Game (USA).iso");
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	const Snapshot rescanned = backend.GetSnapshot();
+	const GameEntry* other = nullptr;
+	for (const GameEntry& game : rescanned.games)
+		if (game.title == "Other Game")
+			other = &game;
+	CHECK_TRUE(other != nullptr);
+	if (!other)
+		return;
+	boot_lines.clear();
+	const CommandEvent launch_other = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::LaunchGame, other->id)));
+	CHECK_EQ(static_cast<int>(launch_other.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(!boot_lines.empty() && boot_lines.back().find("no matching patch") != std::string::npos);
+}
+
+void TestLegacyPauseComboMigration()
+{
+	auto find_item = [](const Snapshot& snap, const std::string& id) -> const SettingItem* {
+		for (const SettingCategory& category : snap.settings)
+			for (const SettingItem& item : category.items)
+				if (item.id == id)
+					return &item;
+		return nullptr;
+	};
+
+	// 1. Fresh install has no PauseTrigger yet: pause_trigger_chosen is false; saving l3_r3 persists across reload.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		ConsoleBackend backend(options);
+		EventLog log;
+		const Snapshot fresh = backend.GetSnapshot();
+		CHECK_TRUE(!fresh.pause_trigger_chosen);
+		const SettingItem* pt = find_item(fresh, "Caliza/PauseTrigger");
+		CHECK_TRUE(pt != nullptr && pt->value == "l3_r3");
+
+		const CommandEvent saved = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "buttons.pause-trigger", "", "l3_r3")));
+		CHECK_EQ(static_cast<int>(saved.status), static_cast<int>(CommandStatus::Succeeded));
+		CHECK_TRUE(backend.GetSnapshot().pause_trigger_chosen);
+		CHECK_TRUE(ReadFile(options.global_settings_path).find("Caliza/PauseTrigger=l3_r3") != std::string::npos);
+
+		ConsoleBackend reloaded(options);
+		CHECK_TRUE(reloaded.GetSnapshot().pause_trigger_chosen);
+	}
+
+	// 2. Legacy gs.ini with Share/Create migrates to "not chosen" (removes legacy keys, leaves PauseTrigger unset).
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/PauseButton1=Share\nCaliza/PauseButton2=None\n"));
+		ConsoleBackend backend(options);
+		const Snapshot snap = backend.GetSnapshot();
+		CHECK_TRUE(!snap.pause_trigger_chosen);
+		const std::string on_disk = ReadFile(options.global_settings_path);
+		CHECK_TRUE(on_disk.find("Share") == std::string::npos);
+		CHECK_TRUE(on_disk.find("PauseButton1") == std::string::npos);
+		CHECK_TRUE(on_disk.find("PauseTrigger") == std::string::npos);
+	}
+
+	// 3. Legacy gs.ini with non-Share PauseButton1/2 migrates on disk to closest PauseTrigger preset.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/PauseButton1=L3R3\nCaliza/PauseButton2=L1\n"));
+		ConsoleBackend backend(options);
+		const Snapshot snap = backend.GetSnapshot();
+		CHECK_TRUE(snap.pause_trigger_chosen);
+		const SettingItem* pt = find_item(snap, "Caliza/PauseTrigger");
+		CHECK_TRUE(pt != nullptr && pt->value == "l3_r3_l1");
+		const std::string on_disk = ReadFile(options.global_settings_path);
+		CHECK_TRUE(on_disk.find("Caliza/PauseTrigger=l3_r3_l1") != std::string::npos);
+		CHECK_TRUE(on_disk.find("PauseButton1") == std::string::npos);
+	}
+}
+
+void TestPerGameSettingsSerialAndMigration()
+{
+	// 1. Two differently-named ISOs with the same serial (SLUS-20010) share settings/SLUS-20010.ini.
+	{
+		TempDir root;
+		ConsoleBackend backend(TestOptions(root));
+		EventLog log;
+		MakeMinimalIso(root.path + "/games/Alpha Copy (USA).iso");
+		MakeMinimalIso(root.path + "/games/Beta Copy (USA).iso");
+		CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll))).status),
+			static_cast<int>(CommandStatus::Succeeded));
+		const Snapshot snap = backend.GetSnapshot();
+		CHECK_EQ(snap.games.size(), 2u);
+		const GameEntry* alpha = nullptr;
+		const GameEntry* beta = nullptr;
+		for (const GameEntry& g : snap.games)
+		{
+			if (g.file == "Alpha Copy (USA).iso")
+				alpha = &g;
+			else if (g.file == "Beta Copy (USA).iso")
+				beta = &g;
+		}
+		CHECK_TRUE(alpha != nullptr && beta != nullptr);
+		if (alpha && beta)
+		{
+			const std::string id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "display.aspect-ratio", alpha->id);
+			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, id, {}, "4:3"))).status),
+				static_cast<int>(CommandStatus::Succeeded));
+			CHECK_TRUE(storage::fs::Exists(root.path + "/settings/SLUS-20010.ini"));
+			CHECK_FALSE(storage::fs::Exists(root.path + "/settings/Alpha Copy (USA).ini"));
+
+			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, beta->id))).status),
+				static_cast<int>(CommandStatus::Succeeded));
+			const Snapshot selected = backend.GetSnapshot();
+			const SettingItem* aspect = FindSettingItem(selected, "AspectRatio");
+			CHECK_TRUE(aspect != nullptr && aspect->value == "4:3");
+		}
+	}
+
+	// 2. Migration: if <serial>.ini does not exist but <stem>.ini already exists, keep using <stem>.ini.
+	{
+		TempDir root;
+		CHECK_TRUE(WriteFile(root.path + "/settings/Legacy Stem (USA).ini", "AspectRatio=4:3\n"));
+		ConsoleBackend backend(TestOptions(root));
+		EventLog log;
+		MakeMinimalIso(root.path + "/games/Legacy Stem (USA).iso");
+		CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll))).status),
+			static_cast<int>(CommandStatus::Succeeded));
+		const Snapshot snap = backend.GetSnapshot();
+		CHECK_EQ(snap.games.size(), 1u);
+		if (!snap.games.empty())
+		{
+			const GameEntry& g = snap.games.front();
+			CHECK_EQ(g.serial, std::string("SLUS-20010"));
+			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, g.id))).status),
+				static_cast<int>(CommandStatus::Succeeded));
+			const SettingItem* aspect = FindSettingItem(backend.GetSnapshot(), "AspectRatio");
+			CHECK_TRUE(aspect != nullptr && aspect->value == "4:3");
+
+			const std::string id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "display.aspect-ratio", g.id);
+			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, id, {}, "16:9"))).status),
+				static_cast<int>(CommandStatus::Succeeded));
+			CHECK_TRUE(ReadFile(root.path + "/settings/Legacy Stem (USA).ini").find("AspectRatio=16:9") != std::string::npos);
+			CHECK_FALSE(storage::fs::Exists(root.path + "/settings/SLUS-20010.ini"));
+		}
+	}
+
+	// 3. When <serial>.ini already exists alongside <stem>.ini, <serial>.ini wins; empty serial falls back to stem.
+	{
+		TempDir root;
+		CHECK_TRUE(WriteFile(root.path + "/settings/Both Exist (USA).ini", "AspectRatio=4:3\n"));
+		CHECK_TRUE(WriteFile(root.path + "/settings/SLUS-20010.ini", "AspectRatio=16:9\n"));
+		CHECK_EQ(storage::ResolveGameSettingsPath(root.path + "/settings", "SLUS-20010", "Both Exist (USA)"),
+			root.path + "/settings/SLUS-20010.ini");
+		CHECK_EQ(storage::ResolveGameSettingsPath(root.path + "/settings", "", "Homebrew"),
+			root.path + "/settings/Homebrew.ini");
+	}
+}
 
 void TestGameCheatNamesNormalizeAndMasterCheatsCoordination()
 {
@@ -438,24 +808,23 @@ void TestGameCheatNamesNormalizeAndMasterCheatsCoordination()
 	const CommandEvent enabled = WaitTerminal(backend, log,
 		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat+  Infinite Health  ")));
 	CHECK_EQ(static_cast<int>(enabled.status), static_cast<int>(CommandStatus::Succeeded));
-	std::string written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	std::string written = ReadFile(root.path + "/settings/SLUS-20010.ini");
 	CHECK_TRUE(written.find("Cheats/Enable=Infinite Health\n") != std::string::npos);
 	CHECK_TRUE(written.find("EmuCore/EnableCheats=true") != std::string::npos);
 
 	const CommandEvent duplicate = WaitTerminal(backend, log,
 		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat+ Infinite Health")));
 	CHECK_EQ(static_cast<int>(duplicate.status), static_cast<int>(CommandStatus::Succeeded));
-	written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	written = ReadFile(root.path + "/settings/SLUS-20010.ini");
 	CHECK_EQ(std::count(written.begin(), written.end(), '\n'), 2);
 
 	const CommandEvent disabled = WaitTerminal(backend, log,
 		backend.Post(MakeCommand(CommandType::SetSetting, cheat_id, {}, "cheat- Infinite Health")));
 	CHECK_EQ(static_cast<int>(disabled.status), static_cast<int>(CommandStatus::Succeeded));
-	written = ReadFile(root.path + "/settings/Valid Game (USA).ini");
+	written = ReadFile(root.path + "/settings/SLUS-20010.ini");
 	CHECK_TRUE(written.find("Cheats/Enable=") == std::string::npos);
 	CHECK_TRUE(written.find("EmuCore/EnableCheats") == std::string::npos);
 }
-
 
 void TestTextureReplacementEnabledProjectionLayers()
 {
@@ -490,7 +859,6 @@ void TestTextureReplacementEnabledProjectionLayers()
 	CHECK_TRUE(backend.GetSnapshot().texture_packs.enabled);
 }
 
-
 void TestWebPanelSettingsScopeRegression()
 {
 	const std::string js = ReadFile("caliza/web/app.js");
@@ -503,13 +871,15 @@ void TestWebPanelSettingsScopeRegression()
 		const size_t end = js.find('\n', at);
 		return js.substr(begin == std::string::npos ? 0 : begin + 1, end == std::string::npos ? end : end - begin - 1);
 	};
-	CHECK_TRUE(line_for("calizaKey(\"PauseCombo\")").find("only: \"global\"") != std::string::npos);
 	CHECK_TRUE(line_for("calizaKey(\"CoversDir\")").find("only: \"global\"") != std::string::npos);
+	CHECK_TRUE(js.find("{ title: \"Library\", tab: \"settings\", only: \"global\"") != std::string::npos);
+	CHECK_TRUE(js.find("calizaKey(\"DownloadCovers\")") != std::string::npos);
 	CHECK_TRUE(line_for("item(\"Filenames/BIOS\"").find("only: \"global\"") == std::string::npos);
 	CHECK_TRUE(js.find("maxlength=\"200\"") != std::string::npos);
 	CHECK_TRUE(js.find("ensureSettings(settingsInView(), true)") != std::string::npos);
-	CHECK_TRUE(js.find("for (const entry of list || [])") != std::string::npos);
+	CHECK_TRUE(js.find("for (const entry of list.concat(modern))") != std::string::npos);
 }
+
 
 } // namespace
 
@@ -524,6 +894,11 @@ int main()
 	TestProductionServiceCommandHooks();
 	TestGameCheatNamesNormalizeAndMasterCheatsCoordination();
 	TestTextureReplacementEnabledProjectionLayers();
+	TestAsyncProjectionRefreshOffRenderThread();
+	TestPatchAndCheatTogglePersistence();
+	TestModernControlsCategoryAndBootLog();
+	TestLegacyPauseComboMigration();
+	TestPerGameSettingsSerialAndMigration();
 	TestWebPanelSettingsScopeRegression();
 	if (Failures() == 0)
 	{

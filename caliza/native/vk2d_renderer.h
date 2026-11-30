@@ -53,6 +53,7 @@ private:
 		VkCommandBuffer command = VK_NULL_HANDLE;
 		VkFence fence = VK_NULL_HANDLE;
 		Buffer vertices;
+		std::vector<Buffer> pending_staging;
 		bool submitted = false;
 	};
 
@@ -61,8 +62,11 @@ private:
 	bool CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer& out);
 	void DestroyBuffer(Buffer& buffer);
 	bool CreateImage(uint32_t width, uint32_t height, VkFormat format, GpuTexture& out);
+	void RecordTextureUpload(VkCommandBuffer cmd, const GpuTexture& texture, const Buffer& staging);
+	bool AllocateTextureDescriptor(GpuTexture& gpu);
 	bool UploadTexture(const Texture2D& source, GpuTexture& out);
 	GpuTexture* EnsureTexture(const Texture2D* texture);
+	GpuTexture* EnsureTextureInline(const Texture2D* texture, VkCommandBuffer cmd, std::vector<Buffer>& pending_staging);
 	void DestroyTexture(GpuTexture& texture);
 	void EvictTextureCache();
 	bool CreateRenderResources();
@@ -83,8 +87,11 @@ private:
 	std::vector<VkImage> m_output_images;
 	std::vector<VkImageView> m_output_views;
 	std::vector<VkFramebuffer> m_framebuffers;
+	std::vector<VkFramebuffer> m_framebuffers_dont_care;
 	VkRenderPass m_render_pass = VK_NULL_HANDLE;
+	VkRenderPass m_render_pass_dont_care = VK_NULL_HANDLE;
 	VkPipeline m_pipeline = VK_NULL_HANDLE;
+	VkPipeline m_opaque_pipeline = VK_NULL_HANDLE;
 	VkPipelineLayout m_pipeline_layout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_texture_layout = VK_NULL_HANDLE;
 	VkDescriptorPool m_descriptor_pool = VK_NULL_HANDLE;
@@ -92,6 +99,7 @@ private:
 	VkCommandPool m_command_pool = VK_NULL_HANDLE;
 	std::unordered_map<const Texture2D*, GpuTexture> m_textures;
 	std::vector<VkDescriptorSet> m_free_descriptors;
+	std::vector<VkDescriptorSet> m_batch_descriptors;
 	const Texture2D* m_neutral = nullptr;
 	size_t m_texture_bytes = 0;
 	uint64_t m_frame_index = 0;

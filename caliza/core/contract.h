@@ -131,6 +131,9 @@ struct GameEntry
 	uint32_t playtime_minutes = 0;
 	uint32_t save_state_count = 0;
 	bool favorite = false;
+	int disc_number = 0;
+	std::string disc_set_key;
+	std::vector<std::string> disc_paths;
 	bool damaged = false;
 	bool hidden = false;
 	bool can_launch = true;
@@ -192,6 +195,10 @@ struct VmStatus
 	std::string title;
 	bool can_save = false;
 	bool can_load = false;
+	uint32_t occupied_slots = 0; // bit s (1u << s) set when slot s (1..10) has a save state or backup
+	int disc_index = 0;          // 1-based current disc in multi-disc set (0 when single/unknown)
+	int disc_count = 0;          // total discs in set (>=2 enables disc swap)
+	std::string disc_label;      // short current disc name when known
 	bool progress_seen = false;
 	std::string message;
 };
@@ -359,6 +366,7 @@ struct Snapshot
 	std::vector<GamePatchEntry> game_patches; // patches & cheats for selected_game_id
 	std::string continue_game_id;
 	bool continue_valid = false;
+	bool pause_trigger_chosen = false;
 	std::string selected_game_id;
 	uint64_t time_unix = 0;
 };

@@ -223,6 +223,17 @@ void SyncDirectory(const std::string& path)
 	}
 }
 
+bool IsUnsupportedSyscallErrno(int err)
+{
+	if (err == ENOSYS || err == EOPNOTSUPP || err == ENOTSUP || err == EINVAL)
+		return true;
+#if defined(ORBIS_PS4) || defined(__ORBIS__)
+	if (err == EPERM)
+		return true;
+#endif
+	return false;
+}
+
 class MigrationLock
 {
 public:
@@ -240,10 +251,17 @@ public:
 			*error = mkdir_error;
 			return false;
 		}
+		if (!m_process_guard.try_lock())
+		{
+			*error = "another migration operation holds the destination lock";
+			return false;
+		}
 		m_fd = open(path.c_str(), O_RDWR | O_CREAT, 0666);
 		if (m_fd < 0)
 		{
-			*error = ErrnoString("can't open migration lock " + path, errno);
+			const int saved = errno;
+			m_process_guard.unlock();
+			*error = ErrnoString("can't open migration lock " + path, saved);
 			return false;
 		}
 		struct flock lock = {};
@@ -254,34 +272,29 @@ public:
 		if (fcntl(m_fd, F_SETLK, &lock) != 0)
 		{
 			const int saved = errno;
-			if (saved == EACCES || saved == EAGAIN)
-			{
-				close(m_fd);
-				m_fd = -1;
-				*error = "another migration process holds the destination lock";
-				return false;
-			}
-			// OpenOrbis delegates fcntl to the console libc and some firmware/libc combinations do not implement
-			// advisory record locking. Migration publication is already no-overwrite and idempotent, while a
-			// process-local mutex serializes in-process callers; do not fail the entire migration merely because
-			// this optional cross-process hardening primitive is unavailable.
-			if (saved == ENOSYS || saved == EINVAL || saved == EOPNOTSUPP
-#ifdef ENOTSUP
-				|| saved == ENOTSUP
-#endif
-				)
+			// On Orbis/PS4 the kernel does not implement POSIX record locking (F_SETLK); fall back to the
+			// in-process mutex while keeping EACCES/EAGAIN contention failures intact on desktop POSIX hosts.
+			if (IsUnsupportedSyscallErrno(saved) || saved == EINVAL)
 				return true;
 			close(m_fd);
 			m_fd = -1;
-			*error = ErrnoString("can't lock migration state", saved);
+			m_process_guard.unlock();
+			if (saved == EACCES || saved == EAGAIN)
+				*error = "another migration process holds the destination lock";
+			else
+				*error = ErrnoString("can't lock migration state", saved);
 			return false;
 		}
 		return true;
 	}
 
 private:
+	static std::mutex s_process_mutex;
+	std::unique_lock<std::mutex> m_process_guard{s_process_mutex, std::defer_lock};
 	int m_fd = -1;
 };
+
+std::mutex MigrationLock::s_process_mutex;
 
 void RemoveOwnedTempFiles(const std::string& temp_dir)
 {
@@ -326,7 +339,7 @@ bool AppendJournal(const std::string& journal_path, const MigrationItem& item, s
 		}
 		written += static_cast<size_t>(n);
 	}
-	if (fsync(fd) != 0)
+	if (fsync(fd) != 0 && !IsUnsupportedSyscallErrno(errno))
 	{
 		const int saved = errno;
 		close(fd);
@@ -1207,7 +1220,7 @@ PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct
 	if (!failed && !interrupted)
 	{
 		(void)fchmod(temp_fd, source_stat.st_mode & 07777);
-		if (fsync(temp_fd) != 0)
+		if (fsync(temp_fd) != 0 && !IsUnsupportedSyscallErrno(errno))
 		{
 			outcome.result = PublishResult::WriteError;
 			outcome.message = ErrnoString("can't flush migration temporary file", errno);
@@ -1237,7 +1250,7 @@ PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct
 
 	// Publish with link(2), which atomically fails when the destination name exists instead of overwriting it.
 	// OpenOrbis musl implements link(2) as ENOSYS on PS4, so unsupported hardlinks use the O_EXCL direct
-	// publication path above rather than failing every file or using an overwrite-capable rename race.
+	// publication path rather than failing every file or using an overwrite-capable rename race.
 	if (force_direct_publication)
 		return PublishTemporaryDirectNoOverwrite(item, source_stat, temp, temp_dir, memory_payload, buffer_bytes, should_stop);
 	if (link(temp.c_str(), item.destination_path.c_str()) == 0)
@@ -1252,18 +1265,18 @@ PublishOutcome CopyFileAtomicNoOverwrite(const MigrationItem& item, const struct
 		outcome.bytes = memory_payload ? memory_payload->size() : item.bytes;
 		return outcome;
 	}
-	if (errno != EEXIST)
+	const int link_errno = errno;
+	// On consoles where link(2) is unsupported (ENOSYS/EOPNOTSUPP/ENOTSUP/EINVAL, or EPERM under Orbis), route
+	// through the O_EXCL direct no-overwrite publication path: it stays strictly atomic for the no-overwrite
+	// guarantee and records partial-write recovery markers, unlike an lstat-verify + rename fallback which
+	// would open a theoretical overwrite window. The identical-vs-collision check is preserved inside it.
+	if (link_errno != EEXIST && IsUnsupportedSyscallErrno(link_errno))
+		return PublishTemporaryDirectNoOverwrite(item, source_stat, temp, temp_dir, memory_payload, buffer_bytes, should_stop);
+	if (link_errno != EEXIST)
 	{
-		const int saved = errno;
-		if (saved == ENOSYS || saved == EPERM || saved == EOPNOTSUPP
-#ifdef ENOTSUP
-			|| saved == ENOTSUP
-#endif
-			)
-			return PublishTemporaryDirectNoOverwrite(item, source_stat, temp, temp_dir, memory_payload, buffer_bytes, should_stop);
 		unlink(temp.c_str());
 		outcome.result = PublishResult::WriteError;
-		outcome.message = ErrnoString("can't publish migration file without overwriting", saved) +
+		outcome.message = ErrnoString("can't publish migration file without overwriting", link_errno) +
 			"; no overwrite-capable rename fallback was attempted";
 		return outcome;
 	}

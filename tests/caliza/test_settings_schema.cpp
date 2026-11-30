@@ -58,6 +58,7 @@ const char* const kCompatibilityKeys[] = {
 	"EmuCore/Speedhacks/EECycleRate",
 	"EmuCore/Speedhacks/EECycleSkip",
 	"EmuCore/Speedhacks/vuThread",
+	"Caliza/VUClampMode",
 	"EmuCore/Speedhacks/OrbisMTVUSpin",
 	"EmuCore/Speedhacks/OrbisMTVUBatch",
 	"EmuCore/Speedhacks/OrbisMTVURingKB",
@@ -85,6 +86,7 @@ const char* const kCompatibilityKeys[] = {
 	"CropTop",
 	"CropRight",
 	"CropBottom",
+	"Caliza/PauseTrigger",
 	"Caliza/SaveButton1",
 	"Caliza/SaveButton2",
 	"Caliza/LoadButton1",
@@ -269,9 +271,9 @@ void TestInventory()
 	using namespace caliza::settings;
 	CHECK(kSchemaVersion == 1);
 	CHECK(Groups().size() == 21);
-	CHECK(Settings().size() == 123);
+	CHECK(Settings().size() == 125);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0x6e26c9d5f9f00b42ull, "settings");
+	CheckHash(SettingsInventoryHash(), 0xd634a09045d064d6ull, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -341,6 +343,17 @@ void TestInventory()
 		CHECK(mtvu->apply_timing == ApplyTiming::NextLaunch);
 		CHECK(mtvu->default_value == "true");
 		CHECK(!mtvu->player_owned);
+	}
+
+	const SettingDef* vu_clamp = FindSettingByKey("Caliza/VUClampMode");
+	CHECK(vu_clamp != nullptr);
+	if (vu_clamp)
+	{
+		CHECK(vu_clamp->default_value == "-1");
+		CHECK(vu_clamp->choices.size() == 5);
+		CHECK(vu_clamp->apply_timing == ApplyTiming::Live);
+		CHECK(HasScope(vu_clamp->scopes, ScopeMask::Global) && HasScope(vu_clamp->scopes, ScopeMask::Game));
+		CHECK(vu_clamp->player_owned);
 	}
 
 	const SettingDef* spin = FindSettingByKey("EmuCore/Speedhacks/OrbisMTVUSpin");
@@ -443,6 +456,7 @@ void TestLegacyKeyMigration()
 	for (const SettingDef& def : Settings())
 		if (def.compatibility_key.compare(0, 7, "Caliza/") == 0 && def.compatibility_key.compare(0, 9, "Caliza/Ui") != 0 &&
 			def.compatibility_key != "Caliza/CoversDir" && def.compatibility_key != "Caliza/DownloadCovers" &&
+			def.compatibility_key != "Caliza/VUClampMode" && def.compatibility_key != "Caliza/PauseTrigger" &&
 			def.compatibility_key != "Caliza/PauseCombo")
 			++migratable_canonical_keys;
 	CHECK(migratable_canonical_keys == migrations.size());
@@ -489,6 +503,70 @@ void TestLegacyKeyMigration()
 	const std::string* migrated_folders = FindValue(migrated, "Caliza/GameFolders");
 	CHECK(migrated_renderer != nullptr && *migrated_renderer == "Hardware");
 	CHECK(migrated_folders != nullptr && *migrated_folders == "/data/caliza/games");
+
+	// Pause trigger presets & migration: 6 presets, L3+R3 default, Touchpad Select warning, no Share/PS.
+	{
+		const auto& presets = PauseTriggerPresets();
+		CHECK(presets.size() == 6);
+		CHECK(presets[0].id == "l3_r3" && presets[0].recommended);
+		CHECK(presets[1].id == "touchpad" && presets[1].warn_select);
+		CHECK(presets[1].warning.find("Touchpad acts as PS2 Select") != std::string::npos);
+		CHECK(presets[5].id == "options_hold" && presets[5].warn_start);
+		const SettingDef* pt = FindSettingByKey("Caliza/PauseTrigger");
+		CHECK(pt != nullptr && pt->default_value == "l3_r3" && pt->choices.size() == 6);
+		for (const auto& p : presets)
+		{
+			CHECK(!caliza::legacy::IsLegacyPauseButtonValue(p.id));
+			CHECK(p.description.size() > 20);
+		}
+	}
+	// Legacy Share/Create pause bindings clear PauseTrigger ("not chosen") so the first-run chooser appears.
+	{
+		const std::string share_ini = "Caliza/PauseButton1=Share\nCaliza/PauseButton2=None\n";
+		const std::string fixed_text = caliza::legacy::MigrateIniText(share_ini);
+		const DocumentState fixed_doc = ParseSettingsDocument(fixed_text);
+		CHECK(FindValue(fixed_doc, "Caliza/PauseButton1") == nullptr);
+		CHECK(FindValue(fixed_doc, "Caliza/PauseButton2") == nullptr);
+		CHECK(FindValue(fixed_doc, "Caliza/PauseTrigger") == nullptr);
+		CHECK(!HasExplicitPauseTrigger(fixed_doc));
+	}
+	{
+		DocumentState doc = ParseSettingsDocument("Caliza/PauseButton1=CreateHold\n");
+		CHECK(MigrateLegacyPauseCombo(&doc));
+		CHECK(FindValue(doc, "Caliza/PauseButton1") == nullptr);
+		CHECK(FindValue(doc, "Caliza/PauseTrigger") == nullptr);
+		CHECK(!HasExplicitPauseTrigger(doc));
+		CHECK(!MigrateLegacyPauseCombo(&doc)); // idempotent after migration
+	}
+	{
+		DocumentState doc = ParseSettingsDocument("Caliza/PauseTrigger=Share\n");
+		CHECK(MigrateLegacyPauseCombo(&doc));
+		CHECK(!HasExplicitPauseTrigger(doc));
+	}
+	// Legacy non-Share PauseButton1/2 pairs map to the closest preset and drop the obsolete keys.
+	{
+		DocumentState d1 = ParseSettingsDocument("Caliza/PauseButton1=L3R3\nCaliza/PauseButton2=L1\n");
+		CHECK(MigrateLegacyPauseCombo(&d1));
+		CHECK(HasExplicitPauseTrigger(d1));
+		CHECK(*FindValue(d1, "Caliza/PauseTrigger") == "l3_r3_l1");
+		CHECK(FindValue(d1, "Caliza/PauseButton1") == nullptr);
+
+		DocumentState d2 = ParseSettingsDocument("Caliza/PauseButton1=Touchpad\nCaliza/PauseButton2=None\n");
+		CHECK(MigrateLegacyPauseCombo(&d2));
+		CHECK(*FindValue(d2, "Caliza/PauseTrigger") == "touchpad");
+
+		DocumentState d3 = ParseSettingsDocument("Caliza/PauseButton1=L3R3\nCaliza/PauseButton2=None\n");
+		CHECK(MigrateLegacyPauseCombo(&d3));
+		CHECK(*FindValue(d3, "Caliza/PauseTrigger") == "l3_r3");
+
+		DocumentState d4 = ParseSettingsDocument("Caliza/PauseButton1=Options\nCaliza/PauseButton2=None\n");
+		CHECK(MigrateLegacyPauseCombo(&d4));
+		CHECK(*FindValue(d4, "Caliza/PauseTrigger") == "options_hold");
+
+		DocumentState d5 = ParseSettingsDocument("Caliza/PauseButton1=L1\nCaliza/PauseButton2=Touchpad\n");
+		CHECK(MigrateLegacyPauseCombo(&d5));
+		CHECK(*FindValue(d5, "Caliza/PauseTrigger") == "l1_r1_touchpad");
+	}
 }
 
 void TestSerialization()

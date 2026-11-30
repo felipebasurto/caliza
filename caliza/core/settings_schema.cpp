@@ -4,6 +4,7 @@
 #include "settings_schema.h"
 
 #include "legacy_compat.h"
+#include "pause_presets.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -63,7 +64,7 @@ static const std::vector<SettingDef> kExtractedSettings = {
 	{"game.eth-enable","DEV9/Eth/EthEnable","Network adapter","game",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextLaunch,"true",{{"false","Off"},{"true","On"}},"Emulates the PS2 network adapter through the PS4's network connection, for online and LAN play on community servers. It has no cost until a game uses it. Turn it off for a game that misbehaves with it. Applies when the game starts.","Network %","the network adapter","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"game.host-fs","EmuCore/HostFs","Host filesystem","game",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextLaunch,"false",{{"false","Off"},{"true","On"}},"Lets homebrew programs read and write files in their own folder. Only turn it on for homebrew that asks for it. Applies when the game starts.","Host files %","the host filesystem","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"game.enable-fast-boot","EmuCore/EnableFastBoot","Fast boot","game",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextLaunch,"true",{{"false","Off"},{"true","On"}},"Goes straight to the game instead of showing the PS2 start-up animation first. A few games only work with the full start-up, so turn it off if a game fails to boot. Applies when the game starts.","Fast boot %","fast boot","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
-	{"on-screen.overlay","Caliza/Overlay","Info box","on-screen",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"2",{{"0","Off"},{"1","FPS"},{"2","FPS + load"}},"A small box in the top-right corner while you play. FPS shows the frame rate. FPS + load also shows how busy each part of the emulator is, which helps when tuning a slow game.","Info box %","","",3,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
+	{"on-screen.overlay","Caliza/Overlay","Info box","on-screen",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"1",{{"0","Off"},{"1","FPS"},{"2","FPS + load"}},"The frame rate as a number in the top-right corner while you play, with no box. FPS + load shows it in a box, with how busy each part of the emulator is and the game's picture size, which helps when tuning a slow game.","Info box %","","",3,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"on-screen.fps-graph","Caliza/FpsGraph","FPS graph","on-screen",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},"A graph of the frame rate over the last minute, in the top-right corner. Useful for spotting stutter. Shows even when the info box is off.","FPS graph %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"on-screen.bezel","Caliza/Bezel","Overlay picture","on-screen",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},"Draws a decorative frame around the game picture. Caliza uses overlays/<game serial>.png, or overlays/default.png, from /data/caliza or the overlays folder. Use a 1920×1080 PNG with a transparent middle.","Overlay %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"on-screen.rachallenge-icons","Caliza/RAChallengeIcons","Challenge icons","on-screen",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"true",{{"false","Off"},{"true","On"}},"For RetroAchievements: shows the badge of an active challenge, such as finishing a level without taking damage, in the bottom-right corner while it is in progress.","Challenge icons %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
@@ -82,6 +83,7 @@ static const std::vector<SettingDef> kExtractedSettings = {
 	{"crop.crop-top","CropTop","Crop top","crop",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Off"},{"2","2 px"},{"4","4 px"},{"6","6 px"},{"8","8 px"},{"10","10 px"},{"12","12 px"},{"16","16 px"},{"24","24 px"},{"32","32 px"}},"Hides this many pixels from the top edge, for games that show garbage at the border. The picture keeps its shape.","Crop top %","","",5,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"crop.crop-right","CropRight","Crop right","crop",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Off"},{"2","2 px"},{"4","4 px"},{"6","6 px"},{"8","8 px"},{"10","10 px"},{"12","12 px"},{"16","16 px"},{"24","24 px"},{"32","32 px"}},"Hides this many pixels from the right edge, for games that show garbage at the border. The picture keeps its shape.","Crop right %","","",5,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"crop.crop-bottom","CropBottom","Crop bottom","crop",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Off"},{"2","2 px"},{"4","4 px"},{"6","6 px"},{"8","8 px"},{"10","10 px"},{"12","12 px"},{"16","16 px"},{"24","24 px"},{"32","32 px"}},"Hides this many pixels from the bottom edge, for games that show garbage at the border. The picture keeps its shape.","Crop bottom %","","",5,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
+	{"buttons.pause-trigger","Caliza/PauseTrigger","Pause menu trigger","buttons",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"l3_r3",{{"l3_r3","L3 + R3"},{"touchpad","Touchpad click"},{"l3_r3_l1","L3 + R3 + L1"},{"touchpad_hold","Hold Touchpad (0.5 s)"},{"l1_r1_touchpad","L1 + R1 + Touchpad"},{"options_hold","Hold Options (0.5 s)"}},"Preset to open or close the in-game pause menu (all avoid Share/Create and PS reserved by PS4/GoldHEN). Default: L3 + R3 opens on release only if no other button was pressed, keeping L3+R3+D-pad shortcuts working. Warning for Touchpad click: Touchpad acts as PS2 Select; choosing it means Select must be mapped to another button for games that use it. Hold Options (0.5 s) uses PS2 Start (short tap sends Start on release).","","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"buttons.save-button1","Caliza/SaveButton1","Save: button 1","buttons",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"L3R3",{{"L3R3","L3 + R3"},{"Cross","Cross"},{"Circle","Circle"},{"Square","Square"},{"Triangle","Triangle"},{"L1","L1"},{"R1","R1"},{"L2","L2"},{"R2","R2"},{"L3","L3"},{"R3","R3"},{"Options","Options"},{"Touchpad","Touchpad click"},{"TouchLeft","Touchpad left"},{"TouchRight","Touchpad right"},{"Up","D-pad up"},{"Down","D-pad down"},{"Left","D-pad left"},{"Right","D-pad right"},{"None","Nothing"}},"Hold this together with Save: button 2 to save a state in slot 1. The default is L3 + R3 (both sticks pressed in) with D-pad up.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"save-state",1,""},
 	{"buttons.save-button2","Caliza/SaveButton2","Save: button 2","buttons",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"Up",{{"L3R3","L3 + R3"},{"Cross","Cross"},{"Circle","Circle"},{"Square","Square"},{"Triangle","Triangle"},{"L1","L1"},{"R1","R1"},{"L2","L2"},{"R2","R2"},{"L3","L3"},{"R3","R3"},{"Options","Options"},{"Touchpad","Touchpad click"},{"TouchLeft","Touchpad left"},{"TouchRight","Touchpad right"},{"Up","D-pad up"},{"Down","D-pad down"},{"Left","D-pad left"},{"Right","D-pad right"},{"None","Nothing"}},"Hold this together with Save: button 1 to save a state in slot 1.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"save-state",2,""},
 	{"buttons.load-button1","Caliza/LoadButton1","Load: button 1","buttons",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"L3R3",{{"L3R3","L3 + R3"},{"Cross","Cross"},{"Circle","Circle"},{"Square","Square"},{"Triangle","Triangle"},{"L1","L1"},{"R1","R1"},{"L2","L2"},{"R2","R2"},{"L3","L3"},{"R3","R3"},{"Options","Options"},{"Touchpad","Touchpad click"},{"TouchLeft","Touchpad left"},{"TouchRight","Touchpad right"},{"Up","D-pad up"},{"Down","D-pad down"},{"Left","D-pad left"},{"Right","D-pad right"},{"None","Nothing"}},"Hold this together with Load: button 2 to load the state in slot 1. The default is L3 + R3 with D-pad down.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"load-state",1,""},
@@ -127,7 +129,7 @@ static const std::vector<SettingDef> kExtractedSettings = {
 	{"sticks.left-stick-dpad","Caliza/LeftStickDpad","Left stick as D-pad","sticks",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Off"},{"1","Also"},{"2","Only"}},"For games that only respond to the D-pad. Also makes the left stick press the D-pad as well as moving. Only makes it press the D-pad and nothing else.","","","",3,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"sticks.deadzone-left","Caliza/DeadzoneLeft","Left stick dead zone","sticks",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"0",{{"0","Off"},{"5","5%"},{"10","10%"},{"15","15%"},{"20","20%"},{"25","25%"},{"30","30%"}},"Ignores small movements near the centre of the left stick. Use it if your character walks by itself because the stick drifts. The rest of the range still reaches full.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"",0,""},
 	{"sticks.deadzone-right","Caliza/DeadzoneRight","Right stick dead zone","sticks",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"0",{{"0","Off"},{"5","5%"},{"10","10%"},{"15","15%"},{"20","20%"},{"25","25%"},{"30","30%"}},"Ignores small movements near the centre of the right stick. Use it if the camera turns by itself because the stick drifts. The rest of the range still reaches full.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"",0,""},
-	{"controller.pause-combo","Caliza/PauseCombo","In-game menu shortcut","controller",UiTab::Controls,ScopeMask::Global,Inheritance::Fixed,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"L3R3",{{"L3R3","L3 + R3"},{"TouchHold","Touchpad (hold)"},{"L1R1Options","L1 + R1 + Options"},{"L1R1Touch","L1 + R1 + Touchpad"}},"Controller shortcut that opens the in-game pause menu while playing. Never conflicts with the PS4 Share button.","Menu %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
+	{"controller.pause-combo","Caliza/PauseCombo","In-game menu shortcut","controller",UiTab::Controls,ScopeMask::Global,Inheritance::Fixed,ValueType::Choice,Presentation::Hidden,ApplyTiming::Live,"L3R3",{{"L3R3","L3 + R3"},{"TouchHold","Touchpad (hold)"},{"L1R1Options","L1 + R1 + Options"},{"L1R1Touch","L1 + R1 + Touchpad"}},"Controller shortcut that opens the in-game pause menu while playing. Never conflicts with the PS4 Share button.","Menu %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"controller.rumble","Caliza/Rumble","Rumble","controller",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"true",{{"false","Off"},{"true","On"}},"Lets games vibrate the controller.","Rumble %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"controller.rumble-strength","Caliza/RumbleStrength","Rumble strength","controller",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::Live,"1",{{"0.25","25%"},{"0.5","50%"},{"0.75","75%"},{"1","100%"},{"1.25","125%"},{"1.5","150%"},{"2","200%"}},"How strongly the controller vibrates, compared with what the game asks for. Above 100% makes weak rumble easier to feel; it never goes beyond the motors' maximum.","","","",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"",0,""},
 	{"controller.multitap","Caliza/Multitap","Multitap","controller",UiTab::Controls,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::NextLaunch,"0",{{"0","Off"},{"1","Port 1"},{"2","Port 2"}},"For games with up to four players. Players 2 to 4 are the other users signed in on the PS4 when the game starts, each with their own controller. Port 1 suits most games; a few need Port 2. Applies when the game starts.","","","",3,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
@@ -140,6 +142,8 @@ static const std::vector<SettingDef> kExtractedSettings = {
 // PS4-only rows injected into the web settings page after vuThread. They are live implementation knobs,
 // player-owned for recommended settings, and absent from the legacy native sheet's static table.
 static const std::vector<SettingDef> kPs4PerformanceSettings = {
+	{"performance.vu-clamp-mode","Caliza/VUClampMode","VU clamp mode","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"-1",{{"-1","Auto"},{"0","None"},{"1","Normal"},{"2","Extra"},{"3","Full"}},
+		"Controls floating-point clamping in the PS2 vector units. Auto uses the game database setting. Lowering this to Normal or None can significantly speed up VU-heavy games where the database forces Full clamping, at the risk of lighting or geometry glitches.","VU clamp %","","",5,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"performance.mtvu-spin-wait","EmuCore/Speedhacks/OrbisMTVUSpin","MTVU spin wait","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"true",{{"false","Off"},{"true","On"}},
 		"Keeps the VU1 thread awake briefly while it waits for work. On is usually smoother; off can save CPU in games that use it lightly. Only applies with MTVU on.","VU spin %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"performance.mtvu-kick-batching","EmuCore/Speedhacks/OrbisMTVUBatch","MTVU kick batching","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},
@@ -778,6 +782,77 @@ std::string EffectiveValue(const SettingDef& def, const DocumentState& own, cons
 			return *value;
 		}
 	return def.default_value;
+}
+
+const std::vector<PauseTriggerPreset>& PauseTriggerPresets()
+{
+	static const std::vector<PauseTriggerPreset> presets = [] {
+		std::vector<PauseTriggerPreset> out;
+		out.reserve(caliza::kPausePresetCount);
+		for (size_t i = 0; i < caliza::kPausePresetCount; ++i)
+		{
+			const caliza::PausePresetInfo& p = caliza::kPausePresets[i];
+			out.push_back({p.id, p.label, p.description, p.recommended, p.warn_select, p.warn_start, p.warning});
+		}
+		return out;
+	}();
+	return presets;
+}
+
+bool HasExplicitPauseTrigger(const DocumentState& doc)
+{
+	const std::string* trigger = FindValue(doc, "Caliza/PauseTrigger");
+	return trigger && caliza::legacy::IsValidPauseTriggerPreset(*trigger);
+}
+
+bool MigrateLegacyPauseCombo(DocumentState* doc)
+{
+	if (!doc)
+		return false;
+	const std::string* trigger = FindValue(*doc, "Caliza/PauseTrigger");
+	const std::string* v1 = FindValue(*doc, "Caliza/PauseButton1");
+	const std::string* v2 = FindValue(*doc, "Caliza/PauseButton2");
+	const bool trigger_valid = trigger && caliza::legacy::IsValidPauseTriggerPreset(*trigger);
+	const bool trigger_legacy_share = trigger && caliza::legacy::IsLegacyPauseButtonValue(*trigger);
+	const bool has_legacy_buttons = (v1 != nullptr) || (v2 != nullptr);
+	if (!has_legacy_buttons && !trigger_legacy_share)
+		return false;
+
+	std::string mapped_preset;
+	bool set_mapped = false;
+	if (!trigger_valid && !trigger_legacy_share && has_legacy_buttons)
+	{
+		bool was_share = false;
+		if (caliza::legacy::MapLegacyPauseButtonsToPresetName(v1 ? *v1 : std::string(), v2 ? *v2 : std::string(), mapped_preset, &was_share))
+			set_mapped = true;
+	}
+
+	auto erase_key = [&](const char* key) {
+		doc->values.erase(std::remove_if(doc->values.begin(), doc->values.end(),
+							  [&](const auto& kv) { return kv.first == key; }),
+			doc->values.end());
+	};
+	erase_key("Caliza/PauseButton1");
+	erase_key("Caliza/PauseButton2");
+	if (trigger_legacy_share)
+		erase_key("Caliza/PauseTrigger");
+
+	if (set_mapped)
+	{
+		bool updated = false;
+		for (auto& kv : doc->values)
+		{
+			if (kv.first == "Caliza/PauseTrigger")
+			{
+				kv.second = mapped_preset;
+				updated = true;
+				break;
+			}
+		}
+		if (!updated)
+			doc->values.emplace_back("Caliza/PauseTrigger", mapped_preset);
+	}
+	return true;
 }
 
 bool ParseMutationLine(const std::string& line, Mutation& out, std::string* error)

@@ -11,11 +11,17 @@ namespace
 {
 constexpr double kRepeatDelay = 0.42;
 constexpr double kRepeatInterval = 0.085;
+// A pause command that never lands (the vm keeps running) must not hold the game's input
+// captured forever: the overlay closes and the game keeps control.
 constexpr double kPauseTimeoutSeconds = 2.5;
 constexpr double kToastSeconds = 4.0;
-constexpr int kMainRowCount = 9;
+constexpr int kMainRowCount = 10;
 constexpr int kQuickRowCount = 7;
-constexpr int kGalleryRowCount = PauseMenu::kMaxSlots + 1; // Slots 1..10 + Auto-save (-1)
+constexpr int kGalleryRowCount = PauseMenu::kMaxSlot + 1; // Slots 1..10 + Auto-save (-1)
+
+constexpr const char* kMainRowIds[kMainRowCount] = {
+	"resume", "save", "load", "slots", "disc", "quick_settings", "smart_tune", "fast_forward", "restart", "return",
+};
 
 bool DirectionButton(const Input& in, int index)
 {
@@ -27,6 +33,12 @@ bool DirectionButton(const Input& in, int index)
 		case 3: return in.down;
 	}
 	return false;
+}
+
+bool VisibleVmChanged(const VmStatus& a, const VmStatus& b)
+{
+	return a.state != b.state || a.can_save != b.can_save || a.can_load != b.can_load ||
+	       a.occupied_slots != b.occupied_slots || a.disc_index != b.disc_index || a.disc_count != b.disc_count;
 }
 
 struct ChoiceOpt
@@ -123,7 +135,7 @@ int PauseMenu::MoveClamped(int index, int delta, int count)
 
 int PauseMenu::SlotForGalleryIndex(int idx)
 {
-	if (idx >= 0 && idx < kMaxSlots)
+	if (idx >= 0 && idx < kMaxSlot)
 		return idx + 1;
 	return -1; // Auto-save slot
 }
@@ -158,7 +170,43 @@ std::string PauseMenu::SlotSummary(int slot) const
 			return "Empty";
 		return info->timestamp.empty() ? "Saved" : info->timestamp;
 	}
-	return "Empty";
+	return SlotOccupied(slot) ? "Saved" : "Empty";
+}
+
+void PauseMenu::SyncTargetDisc()
+{
+	if (m_vm.disc_count < 2)
+	{
+		m_target_disc = 0;
+		return;
+	}
+	const int cur = (m_vm.disc_index >= 1 && m_vm.disc_index <= m_vm.disc_count) ? m_vm.disc_index : 1;
+	if (m_target_disc < 1 || m_target_disc > m_vm.disc_count || m_target_disc == cur)
+		m_target_disc = (cur % m_vm.disc_count) + 1;
+}
+
+void PauseMenu::StepDisc(int delta)
+{
+	if (m_vm.disc_count <= 2)
+		return;
+	const int cur = (m_vm.disc_index >= 1 && m_vm.disc_index <= m_vm.disc_count) ? m_vm.disc_index : 1;
+	SyncTargetDisc();
+	int next = m_target_disc;
+	for (int tries = 0; tries < m_vm.disc_count; tries++)
+	{
+		next += delta;
+		if (next < 1)
+			next = m_vm.disc_count;
+		else if (next > m_vm.disc_count)
+			next = 1;
+		if (next != cur)
+			break;
+	}
+	if (next != m_target_disc)
+	{
+		m_target_disc = next;
+		m_revision++;
+	}
 }
 
 void PauseMenu::Open(const std::string& title)
@@ -169,7 +217,8 @@ void PauseMenu::Open(const std::string& title)
 	m_page = Page::Main;
 	m_index = 0;
 	m_quick_index = 0;
-	m_slot_index = std::max(0, std::min(kMaxSlots - 1, m_active_slot - 1));
+	m_slot_index = std::max(0, std::min(kMaxSlot - 1, m_active_slot - 1));
+	m_active_slot = std::max(kMinSlot, std::min(kMaxSlot, m_active_slot));
 	m_dialog_kind = DialogKind::None;
 	m_dialog_focus = 0;
 	m_return_posted = false;
@@ -177,27 +226,31 @@ void PauseMenu::Open(const std::string& title)
 	m_unpaused_seconds = 0.0;
 	m_toast.clear();
 	m_toast_seconds = 0.0;
+	m_close_reason.clear();
 	m_title = title;
-	m_wait_release = true;
+	m_wait_release = true; // the press that opened the menu is not an action
 	m_previous_input = Input();
 	for (RepeatState& st : m_repeat)
 		st = RepeatState();
+	SyncTargetDisc();
 	m_revision++;
 }
 
-void PauseMenu::Close(bool resume)
+void PauseMenu::Close(bool resume, const char* reason)
 {
 	if (!m_open)
 		return;
+	m_close_reason = reason ? reason : "close";
 	if (resume && (m_vm.state == VmState::Paused || m_pause_posted))
 		PostCommand(CommandType::ResumeVm);
 	m_open = false;
 	m_page = Page::Main;
 	m_dialog_kind = DialogKind::None;
+	m_pause_posted = false;
 	m_revision++;
 }
 
-void PauseMenu::ResetSession()
+void PauseMenu::Reset()
 {
 	m_open = false;
 	m_wait_release = false;
@@ -206,12 +259,14 @@ void PauseMenu::ResetSession()
 	m_quick_index = 0;
 	m_slot_index = 0;
 	m_active_slot = kSlot;
+	m_target_disc = 0;
 	m_quick = PauseQuickSettings();
 	m_slots.clear();
 	m_dialog_kind = DialogKind::None;
 	m_dialog_slot = kSlot;
 	m_dialog_focus = 0;
 	m_title.clear();
+	m_close_reason.clear();
 	m_vm = VmStatus();
 	m_previous_input = Input();
 	for (RepeatState& st : m_repeat)
@@ -293,13 +348,10 @@ PauseMenu::LogicalInput PauseMenu::EvaluateInput(const Input& input, double dt)
 
 void PauseMenu::ActivateMainRow()
 {
-	static const char* const ids[kMainRowCount] = {
-		"resume", "save", "load", "slots", "quick_settings", "smart_tune", "fast_forward", "restart", "return",
-	};
-	const std::string id = ids[std::max(0, std::min(kMainRowCount - 1, m_index))];
+	const std::string id = kMainRowIds[std::max(0, std::min(kMainRowCount - 1, m_index))];
 	if (id == "resume")
 	{
-		Close(true);
+		Close(true, "resume");
 		return;
 	}
 	if (id == "save")
@@ -322,8 +374,17 @@ void PauseMenu::ActivateMainRow()
 	if (id == "slots")
 	{
 		m_page = Page::SaveStates;
-		m_slot_index = std::max(0, std::min(kMaxSlots - 1, m_active_slot - 1));
+		m_slot_index = std::max(0, std::min(kMaxSlot - 1, m_active_slot - 1));
 		m_revision++;
+		return;
+	}
+	if (id == "disc")
+	{
+		if (m_vm.disc_count >= 2)
+		{
+			SyncTargetDisc();
+			PostCommand(CommandType::ChangeDisc, "", "", m_target_disc);
+		}
 		return;
 	}
 	if (id == "quick_settings")
@@ -336,7 +397,7 @@ void PauseMenu::ActivateMainRow()
 	if (id == "smart_tune")
 	{
 		PostCommand(CommandType::LaunchSmartTune);
-		Close(true);
+		Close(true, "smart tune");
 		return;
 	}
 	if (id == "fast_forward")
@@ -353,6 +414,7 @@ void PauseMenu::ActivateMainRow()
 		m_revision++;
 		return;
 	}
+	// return: destructive, the dialog opens on cancel.
 	m_dialog_kind = DialogKind::ReturnToLibrary;
 	m_dialog_focus = 0;
 	m_revision++;
@@ -413,21 +475,29 @@ void PauseMenu::ExecuteDialog()
 	if (kind == DialogKind::RestartGame)
 	{
 		PostCommand(CommandType::ResetVm);
-		Close(true);
+		Close(true, "restart");
 		return;
 	}
 	if (kind == DialogKind::ReturnToLibrary)
 	{
 		PostCommand(CommandType::ReturnToLibrary);
 		m_return_posted = true;
+		m_close_reason = "return to library";
+		// The vm stops and the process re-executes into the library. The overlay closes at once:
+		// the state leaving Paused/Running would close it anyway a beat later.
 		m_open = false;
+		m_pause_posted = false;
 		m_revision++;
 	}
 }
 
 void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events, const Input& input, double dt)
 {
+	const bool vm_changed = m_open && VisibleVmChanged(m_vm, vm);
 	m_vm = vm;
+	SyncTargetDisc();
+	if (vm_changed)
+		m_revision++;
 
 	if (m_toast_seconds > 0.0)
 	{
@@ -455,17 +525,24 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			case CommandType::ToggleSlotLock:
 			case CommandType::SetSetting:
 			case CommandType::ToggleFastForward:
+			case CommandType::ChangeDisc:
 				SetToast(message);
 				break;
 			case CommandType::LoadState:
 				if (failed)
+				{
 					SetToast(message);
+				}
 				else
-					Close(true);
+				{
+					// A state was loaded: play continues from it. A failure keeps the overlay open.
+					Close(true, "load state");
+				}
 				break;
 			case CommandType::PauseVm:
+				// The vm stays interactive; holding its input captured is the dangerous failure mode.
 				if (failed)
-					Close(false);
+					Close(false, "pause failed");
 				break;
 			case CommandType::ResumeVm:
 			case CommandType::LaunchSmartTune:
@@ -483,30 +560,36 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 		return;
 	}
 
+	// The vm left the session behind (stopped, failed, shut down): nothing to resume.
 	if (!m_return_posted &&
 		(vm.state == VmState::Idle || vm.state == VmState::Unavailable || vm.state == VmState::Failed ||
 			vm.state == VmState::Stopping))
 	{
+		m_close_reason = "vm stopped";
 		m_open = false;
 		m_page = Page::Main;
 		m_dialog_kind = DialogKind::None;
+		m_pause_posted = false;
 		m_revision++;
 		m_previous_input = input;
 		return;
 	}
 
+	// PauseVm is posted here, not in Open(): the model learns the vm state with the first
+	// tick, and Open() may run before any status has arrived.
 	if (!m_pause_posted && !m_return_posted && vm.state == VmState::Running)
 	{
 		m_pause_posted = true;
 		PostCommand(CommandType::PauseVm);
 	}
 
+	// A pause that never lands: close rather than capture input forever.
 	if (!m_return_posted && vm.state == VmState::Running)
 	{
 		m_unpaused_seconds += dt;
 		if (m_unpaused_seconds >= kPauseTimeoutSeconds)
 		{
-			Close(false);
+			Close(false, "pause timeout");
 			m_previous_input = input;
 			return;
 		}
@@ -518,8 +601,8 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 
 	if (m_wait_release)
 	{
-		const bool any = input.cross || input.circle || input.square || input.triangle || input.options ||
-			input.up || input.down || input.left || input.right || input.l1 || input.r1;
+		const bool any = input.cross || input.circle || input.options || input.up || input.down || input.left ||
+			input.right || input.square || input.triangle || input.l1 || input.r1 || input.l2 || input.r2;
 		m_previous_input = input;
 		if (any)
 		{
@@ -569,7 +652,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			m_revision++;
 		}
 		else if (in.options)
-			Close(true);
+			Close(true, "combo");
 	}
 	else if (m_page == Page::SaveStates)
 	{
@@ -635,7 +718,7 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			m_revision++;
 		}
 		else if (in.options)
-			Close(true);
+			Close(true, "combo");
 	}
 	else
 	{
@@ -649,21 +732,28 @@ void PauseMenu::Tick(const VmStatus& vm, const std::vector<CommandEvent>& events
 			const int moved = MoveClamped(m_index, 1, kMainRowCount);
 			if (moved != m_index) { m_index = moved; m_revision++; }
 		}
-		// Inline Left/Right slot picker on Quick save (1) and Quick load (2), plus Fast forward toggle (6).
-		if ((in.left || in.right) && (m_index == 1 || m_index == 2))
+		const std::string focused_id = kMainRowIds[std::max(0, std::min(kMainRowCount - 1, m_index))];
+		if ((in.left || in.right || in.l1 || in.r1) && (focused_id == "save" || focused_id == "load"))
 		{
-			const int delta = in.left ? -1 : 1;
-			m_active_slot = ((m_active_slot - 1 + delta + kMaxSlots) % kMaxSlots) + 1;
+			// Inline slot picker on Quick save / Quick load; shoulders mirror Left/Right.
+			const int delta = (in.left || in.l1) ? -1 : 1;
+			m_active_slot = ((m_active_slot - 1 + delta + kMaxSlot) % kMaxSlot) + 1;
 			m_revision++;
 		}
-		else if ((in.left || in.right) && m_index == 6)
+		else if ((in.left || in.right || in.l1 || in.r1) && focused_id == "disc" && m_vm.disc_count > 2)
+		{
+			StepDisc((in.left || in.l1) ? -1 : 1);
+		}
+		else if ((in.left || in.right) && focused_id == "fast_forward")
 		{
 			m_quick.fast_forward = !m_quick.fast_forward;
 			PostCommand(CommandType::ToggleFastForward);
 			m_revision++;
 		}
-		else if (in.circle || in.options)
-			Close(true);
+		else if (in.circle)
+			Close(true, "circle");
+		else if (in.options)
+			Close(true, "combo");
 		else if (in.cross)
 			ActivateMainRow();
 	}
@@ -763,10 +853,39 @@ PauseMenuView PauseMenu::BuildView() const
 		const bool active_occ = SlotOccupied(m_active_slot);
 		const std::string slot_detail = SlotSummary(m_active_slot);
 		int saved_count = 0;
-		for (int s = 1; s <= kMaxSlots; s++)
+		for (int s = 1; s <= kMaxSlot; s++)
 			if (SlotOccupied(s))
 				saved_count++;
 		const std::string gallery_val = saved_count > 0 ? (std::to_string(saved_count) + " saved") : "Empty";
+
+		const int cur_disc = (m_vm.disc_index >= 1 && m_vm.disc_index <= m_vm.disc_count) ? m_vm.disc_index : 1;
+		const int next_disc = (m_target_disc >= 1 && m_target_disc <= m_vm.disc_count && m_target_disc != cur_disc)
+			? m_target_disc
+			: (m_vm.disc_count >= 2 ? (cur_disc % m_vm.disc_count) + 1 : 0);
+		const bool disc_focused = (m_index == 4 && m_dialog_kind == DialogKind::None);
+		std::string disc_detail;
+		if (m_vm.disc_count < 2)
+		{
+			disc_detail = "Single-disc game";
+		}
+		else if (m_vm.disc_count == 2)
+		{
+			disc_detail = "Disc " + std::to_string(cur_disc) + " of 2 — switch to Disc " + std::to_string(next_disc);
+		}
+		else
+		{
+			const std::string body = "Disc " + std::to_string(cur_disc) + " of " + std::to_string(m_vm.disc_count) +
+				" — switch to Disc " + std::to_string(next_disc);
+			disc_detail = disc_focused ? ("< " + body + " >") : body;
+		}
+
+		const bool save_focused = (m_index == 1 && m_dialog_kind == DialogKind::None);
+		const bool load_focused = (m_index == 2 && m_dialog_kind == DialogKind::None);
+		if (save_focused || load_focused)
+			view.picker_hint = "< > Slot";
+		else if (disc_focused && m_vm.disc_count > 2)
+			view.picker_hint = "< > Disc";
+
 		struct RowSpec
 		{
 			const char* id;
@@ -781,6 +900,7 @@ PauseMenuView PauseMenu::BuildView() const
 			{"save", "Quick save", slot_tag, !m_vm.can_save, m_vm.can_save ? slot_detail : "Unavailable right now", false},
 			{"load", "Quick load", slot_tag, !active_occ, active_occ ? slot_detail : "Empty slot (Left/Right to switch)", false},
 			{"slots", "Save states", gallery_val, false, "Browse slots 1–10 & Auto-save with previews", false},
+			{"disc", "Change disc", "", m_vm.disc_count < 2, disc_detail, false},
 			{"quick_settings", "Quick settings", "", false, "Resolution, deinterlace, FXAA, VSync, CPU", false},
 			{"smart_tune", m_quick.smart_tune_running ? "Cancel auto-tune" : "Auto-tune graphics", "", false,
 				m_quick.smart_tune_running ? "Stop running auto-tune and restore" : "Find best resolution, FXAA & speed now", false},

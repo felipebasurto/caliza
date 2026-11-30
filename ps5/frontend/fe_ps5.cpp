@@ -87,6 +87,7 @@ int scePthreadGetaffinity(pthread_t thread, unsigned long long* mask);
 int scePthreadSetaffinity(pthread_t thread, unsigned long long mask);
 int scePthreadGetprio(pthread_t thread, int* prio);
 int sceKernelGetCurrentCpu(void);
+int sceKernelGetCpumode(void);
 #ifdef PS5SX2_IME_IMPORT
 int sceImeDialogInit(void* param, void* extended);
 int sceImeDialogGetStatus(void);
@@ -104,6 +105,10 @@ void sceNetCtlTerm(void);
 int sceNetCtlGetState(int* state);
 
 }
+
+#ifdef ORBIS_PS4
+extern std::atomic<unsigned long long> g_orbis_title_cpu_mask;
+#endif
 
 // The fonts, embedded: PCSX2's Roboto (Apache-2.0) and PromptFont (OFL-1.1), from its resources.
 #ifndef FE_FONT_DIR
@@ -357,7 +362,16 @@ std::string ThreadPlace()
 // 12, as measured for the RPCS3 port). Logged, with what the system answered. Needs testing on the console.
 void TexturePackThreadStart(const char* role)
 {
+#ifdef ORBIS_PS4
+	unsigned long long kTitleCpus = ::g_orbis_title_cpu_mask.load(std::memory_order_acquire);
+	if (kTitleCpus == 0)
+	{
+		const int cpumode = sceKernelGetCpumode();
+		kTitleCpus = (cpumode == 1 || cpumode == 5) ? 0x7full : 0x3full;
+	}
+#else
 	constexpr unsigned long long kTitleCpus = 0x1fffull;
+#endif
 	unsigned long long mask = 0;
 	const std::string before = ThreadPlace();
 	std::string what;
@@ -1572,11 +1586,16 @@ int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budge
 	cc.cache_dir = paths.cache_dir;
 	cc.url_template = kCoverUrl;
 	const std::vector<int> missing = CoverService::MissingCovers(games, cc);
-	std::printf("[frontend] prefetch: %zu of %zu covers to fetch (%d from the USB list; checked in %.0f ms)\n", missing.size(),
-		games.size(), listed, (Now() - t0) * 1000.0);
+	const int found = static_cast<int>(games.size()) - static_cast<int>(missing.size());
+	std::printf("[frontend] prefetch: %zu of %zu covers to fetch from %s (%d from the USB list; checked in %.0f ms)\n",
+		missing.size(), games.size(), fe::UrlHost(kCoverUrl).c_str(), listed, (Now() - t0) * 1000.0);
 	std::fflush(stdout);
 	if (missing.empty())
+	{
+		std::printf("[frontend] prefetch summary: found=%d downloaded=0 failed=0 missing=0\n", found);
+		std::fflush(stdout);
 		return 0;
+	}
 	if (notify)
 	{
 		char buf[96];
@@ -1584,10 +1603,13 @@ int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budge
 			static_cast<int>(missing.size())); // vk-285-110
 		notify(buf);
 	}
+	CoverService::PrefetchStats stats;
 	const int saved = CoverService::Prefetch(games, missing, cc,
-		[](const std::string& url, std::vector<uint8_t>& out) { return g_coverhttp.Get(url, out); }, budget_s);
+		[](const std::string& url, std::vector<uint8_t>& out) { return g_coverhttp.Get(url, out); }, budget_s, &stats);
 	g_coverhttp.Term();
 	std::printf("[frontend] prefetch: %d saved in %.1f s\n", saved, Now() - t0);
+	std::printf("[frontend] prefetch summary: found=%d downloaded=%d failed=%d missing=%d\n", found, stats.downloaded,
+		stats.not_found + stats.failed, stats.missing);
 	std::fflush(stdout);
 	return saved;
 }
