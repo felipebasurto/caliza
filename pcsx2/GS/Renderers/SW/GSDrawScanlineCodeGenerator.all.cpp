@@ -894,8 +894,13 @@ void GSDrawScanlineCodeGenerator::Init()
 				movdqa(f_ga, _rip_local(c.ga));
 			}
 
-			movdqa(_rb, _f_rb);
-			movdqa(_ga, _f_ga);
+			// SampleTexture/SampleTextureLOD overwrite _rb/_ga before any use when texturing is active.
+			const bool texture_overwrites_color = m_sel.fb && m_sel.tfx != TFX_NONE;
+			if (!texture_overwrites_color)
+			{
+				movdqa(_rb, _f_rb);
+				movdqa(_ga, _f_ga);
+			}
 		}
 	}
 
@@ -1068,8 +1073,13 @@ void GSDrawScanlineCodeGenerator::Step()
 				pmaxsw(_f_ga, c);
 			}
 
-			movdqa(_rb, _f_rb);
-			movdqa(_ga, _f_ga);
+			// SampleTexture/SampleTextureLOD overwrite _rb/_ga before any use when texturing is active.
+			const bool texture_overwrites_color = m_sel.fb && m_sel.tfx != TFX_NONE;
+			if (!texture_overwrites_color)
+			{
+				movdqa(_rb, _f_rb);
+				movdqa(_ga, _f_ga);
+			}
 		}
 	}
 
