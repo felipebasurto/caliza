@@ -10,6 +10,7 @@
 #include "PerformanceMetrics.h"
 #include "VMManager.h"
 #include "command_buffer.hpp"
+#include <cstdio>
 
 // Workaround because msbuild is broken when mixing C and C++ it seems ...
 #ifdef _MSC_VER
@@ -214,8 +215,19 @@ static ParsedSuperSampling parse_super_sampling_options(u8 super_sampling)
 	return parsed;
 }
 
+#ifdef ORBIS_VULKAN
+extern bool OrbisFlag(const char* name);
+#endif
+
 bool GSRendererPGS::Init()
 {
+#ifdef ORBIS_VULKAN
+	// PS4 port (AI-assisted): flags/pgssync makes Granite flush every submission alone, wait for it and log it to
+	// stderr ([pgs-sync]), so a GPU hang names the last command buffer the GPU didn't finish. Slow; diagnosis only.
+	Vulkan::granite_submit_trace = OrbisFlag("pgssync");
+	std::printf("[pgs] submit trace (flags/pgssync): %s\n", Vulkan::granite_submit_trace ? "on" : "off");
+	std::fflush(stdout);
+#endif
 	// Always force the reload, since the other backends may clobber the volk pointers.
 #ifdef ORBIS_VULKAN
 	if (!Context::init_loader(vk_icdGetInstanceProcAddr, true))
@@ -534,6 +546,20 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	info.high_resolution_scanout = GSConfig.PGSHighResScanout != 0;
 
 	auto stats = iface.consume_flush_stats();
+#ifdef ORBIS_VULKAN
+	// PS4 port (AI-assisted): once every 50 vsyncs, how many reached the display. Needs proper testing on the console.
+	static u32 s_pgs_vs = 0, s_pgs_rp = 0, s_pgs_noimg = 0, s_pgs_nobegin = 0, s_pgs_shown = 0, s_pgs_skip = 0;
+	static u64 s_pgs_total_shown = 0;
+	s_pgs_vs++;
+	s_pgs_rp += stats.num_render_passes;
+	if (s_pgs_vs >= 50)
+	{
+		std::printf("[pgs] last %u vsyncs: shown=%u (with game image %u) skipped_dup=%u begin_frame_failed=%u render_passes=%u | total shown %llu\n",
+			s_pgs_vs, s_pgs_shown, s_pgs_shown - s_pgs_noimg, s_pgs_skip, s_pgs_nobegin, s_pgs_rp, (unsigned long long)s_pgs_total_shown);
+		std::fflush(stdout);
+		s_pgs_vs = s_pgs_rp = s_pgs_noimg = s_pgs_nobegin = s_pgs_shown = s_pgs_skip = 0;
+	}
+#endif
 	bool frame_is_duped = !registers_written && stats.num_render_passes == 0 && stats.num_copies == 0 && iface.vsync_can_skip(info);
 
 	// Don't waste GPU time scanning out the same thing twice.
@@ -550,6 +576,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 
 	if (GSConfig.SkipDuplicateFrames && has_presented_in_current_swapchain && frame_is_duped)
 	{
+#ifdef ORBIS_VULKAN
+		s_pgs_skip++;
+#endif
 		PerformanceMetrics::Update(false, false, true);
 		return;
 	}
@@ -565,11 +594,35 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		}
 	}
 
+	if (!present(frame_is_duped))
+	{
+#ifdef ORBIS_VULKAN
+		s_pgs_nobegin++;
+#endif
+		return;
+	}
+#ifdef ORBIS_VULKAN
+	s_pgs_shown++;
+	s_pgs_total_shown++;
+	if (!vsync.image)
+		s_pgs_noimg++;
+	if (s_pgs_total_shown == 1)
+	{
+		std::printf("[pgs] first image sent to the display (game image: %s, internal %ux%u)\n", vsync.image ? "yes" : "no",
+			last_internal_width, last_internal_height);
+		std::fflush(stdout);
+	}
+#endif
+
+	PerformanceMetrics::Update(registers_written, stats.num_render_passes != 0, false);
+}
+
+bool GSRendererPGS::present(bool frame_is_duped)
+{
 	if (!has_wsi_begin_frame)
 		has_wsi_begin_frame = wsi.begin_frame();
-
 	if (!has_wsi_begin_frame)
-		return;
+		return false;
 
 	auto &dev = wsi.get_device();
 
@@ -641,6 +694,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		}
 	}
 
+#ifdef ORBIS_VULKAN
+	prepare_pause_overlay();
+#endif
 	auto cmd = dev.request_command_buffer();
 	// No need to do the upscaling twice when duping frames.
 	if (vsync.image && fsr_render_target && !fsr_render_is_valid)
@@ -654,6 +710,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		else
 			render_blit(*cmd, vsync.image->get_view(), vp_offset_x, vp_offset_y, vp_width, vp_height);
 	}
+#ifdef ORBIS_VULKAN
+	draw_pause_overlay(*cmd);
+#endif
 	cmd->end_render_pass();
 	dev.submit(cmd);
 
@@ -662,8 +721,69 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	// For pacing purposes.
 	has_wsi_begin_frame = wsi.begin_frame();
 	has_presented_in_current_swapchain = true;
+	return true;
+}
 
-	PerformanceMetrics::Update(registers_written, stats.num_render_passes != 0, false);
+#ifdef ORBIS_VULKAN
+// PS4 port (AI-assisted): the pause menu over paraLLEl-GS, which has no GSDevice for OrbisPauseMenuDraw. Needs proper
+// testing on the console.
+bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, uint32_t* dim, uint64_t* revision);
+
+// Outside the render pass: the panel and the dim layer as images, uploaded again only when they change.
+void GSRendererPGS::prepare_pause_overlay()
+{
+	auto &dev = wsi.get_device();
+	const uint32_t *px = nullptr;
+	int w = 0, h = 0;
+	uint32_t dim = 0;
+	uint64_t revision = 0;
+	pause_visible = OrbisPauseMenuPanelPixels(int(dev.get_swapchain_view().get_view_height()), &px, &w, &h, &dim, &revision);
+	if (!pause_visible)
+		return;
+	// The panel's colours are display (sRGB) values and the backbuffer is sRGB: read them back as sRGB.
+	if (!pause_dim || pause_dim_color != dim)
+	{
+		const ImageInitialData init = { &dim, 0, 0 };
+		pause_dim = dev.create_image(ImageCreateInfo::immutable_2d_image(1, 1, VK_FORMAT_R8G8B8A8_SRGB), &init);
+		pause_dim_color = dim;
+	}
+	if (!pause_panel || pause_revision != revision)
+	{
+		const ImageInitialData init = { px, 0, 0 };
+		pause_panel = dev.create_image(
+			ImageCreateInfo::immutable_2d_image(unsigned(w), unsigned(h), VK_FORMAT_R8G8B8A8_SRGB), &init);
+		pause_revision = revision;
+	}
+}
+
+// Inside the swapchain pass, after the game: the dim over the whole screen, then the panel at the left edge.
+void GSRendererPGS::draw_pause_overlay(CommandBuffer &cmd)
+{
+	if (!pause_visible || !pause_panel || !pause_dim)
+		return;
+	const auto &view = wsi.get_device().get_swapchain_view();
+	cmd.set_opaque_state();
+	cmd.set_depth_test(false, false);
+	cmd.set_blend_enable(true);
+	cmd.set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE,
+	                      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+	cmd.set_blend_op(VK_BLEND_OP_ADD);
+	cmd.set_program(blit_program);
+	cmd.set_texture(0, 0, pause_dim->get_view(), StockSampler::NearestClamp);
+	cmd.set_viewport({ 0.0f, 0.0f, float(view.get_view_width()), float(view.get_view_height()), 0.0f, 1.0f });
+	cmd.draw(3);
+	cmd.set_texture(0, 0, pause_panel->get_view(), StockSampler::NearestClamp);
+	cmd.set_viewport({ 0.0f, 0.0f, float(pause_panel->get_width()), float(pause_panel->get_height()), 0.0f, 1.0f });
+	cmd.draw(3);
+}
+#endif
+
+void GSRendererPGS::PresentCurrentFrame()
+{
+	// The idle re-presents while the VM is paused (MTGS): the last scanout again, under the pause menu.
+	if (!vsync.image && !has_presented_in_current_swapchain)
+		return;
+	present(true);
 }
 
 void GSRendererPGS::Transfer(const u8* mem, u32 size)

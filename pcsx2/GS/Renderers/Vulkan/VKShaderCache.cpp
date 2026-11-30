@@ -22,6 +22,15 @@
 #include "fmt/format.h"
 #include "shaderc/shaderc.h"
 
+#ifdef ORBIS_VULKAN
+#include "OrbisPaths.h" // OrbisFlag
+#include <chrono>
+// A hash of the Mesa libraries in this build (ps4/build-ps4.sh). Empty: the pipeline cache is neither read nor saved.
+#ifndef ORBIS_DRIVER_ID
+#define ORBIS_DRIVER_ID ""
+#endif
+#endif
+
 #include <cstring>
 #include <memory>
 
@@ -30,6 +39,13 @@
 std::unique_ptr<VKShaderCache> g_vulkan_shader_cache;
 
 static u32 s_next_bad_shader_id = 0;
+
+#ifdef ORBIS_VULKAN
+static double PipelineClockNow()
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#endif
 
 namespace
 {
@@ -322,6 +338,10 @@ VKShaderCache::~VKShaderCache()
 {
 	CloseShaderCache();
 	FlushPipelineCache();
+#ifdef ORBIS_VULKAN
+	if (m_pipeline_writer.joinable())
+		m_pipeline_writer.join();
+#endif
 	ClosePipelineCache();
 }
 
@@ -362,6 +382,13 @@ void VKShaderCache::Open()
 		if (!ReadExistingShaderCache(index_filename, blob_filename))
 			CreateNewShaderCache(index_filename, blob_filename);
 
+#ifdef ORBIS_VULKAN
+		// An empty name keeps the pipeline cache in memory: with no driver id a saved one can't be trusted, and the flag
+		// file nopipecache turns it off on a console where a loaded cache misbehaves.
+		if (std::string_view(ORBIS_DRIVER_ID).empty() || OrbisFlag("nopipecache"))
+			m_pipeline_cache_filename.clear();
+#endif
+
 		if (!ReadExistingPipelineCache())
 			CreateNewPipelineCache();
 	}
@@ -377,8 +404,28 @@ VkPipelineCache VKShaderCache::GetPipelineCache(bool set_dirty /*= true*/)
 		return VK_NULL_HANDLE;
 
 	m_pipeline_cache_dirty |= set_dirty;
+#ifdef ORBIS_VULKAN
+	if (set_dirty)
+		m_pipeline_clock.OnPipeline(PipelineClockNow());
+#endif
 	return m_pipeline_cache;
 }
+
+#ifdef ORBIS_VULKAN
+void VKShaderCache::SavePipelineCacheIfDue(bool paused)
+{
+	if (!m_pipeline_clock.unsaved || m_pipeline_cache_filename.empty())
+		return;
+
+	const double now = PipelineClockNow();
+	if (!m_pipeline_clock.ShouldSave(now, paused))
+		return;
+
+	// Marked saved before trying: a failing write waits for the next new pipeline, not the next frame.
+	m_pipeline_clock.OnSaved(now);
+	FlushPipelineCache();
+}
+#endif
 
 bool VKShaderCache::CreateNewShaderCache(const std::string& index_filename, const std::string& blob_filename)
 {
@@ -550,6 +597,14 @@ bool VKShaderCache::ReadExistingPipelineCache()
 	if (!data.has_value())
 		return false;
 
+#ifdef ORBIS_VULKAN
+	if (!VKPipelineCacheStore::Unwrap(ORBIS_DRIVER_ID, &data.value()))
+	{
+		Console.Warning("Pipeline cache at '%s' was written by another driver build", m_pipeline_cache_filename.c_str());
+		return false;
+	}
+#endif
+
 	if (data->size() < sizeof(VK_PIPELINE_CACHE_HEADER))
 	{
 		Console.Error("Pipeline cache at '%s' is too small", m_pipeline_cache_filename.c_str());
@@ -570,6 +625,9 @@ bool VKShaderCache::ReadExistingPipelineCache()
 		return false;
 	}
 
+#ifdef ORBIS_VULKAN
+	Console.WriteLn("Loaded %zu bytes of pipeline cache from '%s'", data->size(), m_pipeline_cache_filename.c_str());
+#endif
 	return true;
 }
 
@@ -577,6 +635,10 @@ bool VKShaderCache::FlushPipelineCache()
 {
 	if (m_pipeline_cache == VK_NULL_HANDLE || !m_pipeline_cache_dirty || m_pipeline_cache_filename.empty())
 		return false;
+
+#ifdef ORBIS_VULKAN
+	const double get_start = PipelineClockNow();
+#endif
 
 	size_t data_size;
 	VkResult res =
@@ -597,6 +659,31 @@ bool VKShaderCache::FlushPipelineCache()
 
 	data.resize(data_size);
 
+#ifdef ORBIS_VULKAN
+	const double get_ms = (PipelineClockNow() - get_start) * 1000.0;
+	std::vector<u8> file = VKPipelineCacheStore::Wrap(ORBIS_DRIVER_ID, data.data(), data.size());
+
+	FILESYSTEM_STAT_DATA sd;
+	if (!FileSystem::StatFile(m_pipeline_cache_filename.c_str(), &sd) || sd.Size != static_cast<s64>(file.size()))
+	{
+		Console.WriteLn("Writing %zu bytes to '%s' (read from the driver in %.1f ms)", file.size(),
+			m_pipeline_cache_filename.c_str(), get_ms);
+		if (m_pipeline_writer.joinable())
+			m_pipeline_writer.join();
+		// Written beside the old file and renamed over it: the title can be closed at any point.
+		m_pipeline_writer = std::thread([path = m_pipeline_cache_filename, file = std::move(file)]() {
+			const std::string temp = path + ".tmp";
+			if (!FileSystem::WriteBinaryFile(temp.c_str(), file.data(), file.size()) ||
+				!FileSystem::RenamePath(temp.c_str(), path.c_str()))
+			{
+				Console.Error("Failed to write pipeline cache to '%s'", path.c_str());
+			}
+		});
+	}
+
+	m_pipeline_cache_dirty = false;
+	return true;
+#else
 	// Save disk writes if it hasn't changed, think of the poor SSDs.
 	FILESYSTEM_STAT_DATA sd;
 	if (!FileSystem::StatFile(m_pipeline_cache_filename.c_str(), &sd) || sd.Size != static_cast<s64>(data_size))
@@ -615,6 +702,7 @@ bool VKShaderCache::FlushPipelineCache()
 
 	m_pipeline_cache_dirty = false;
 	return true;
+#endif
 }
 
 void VKShaderCache::ClosePipelineCache()

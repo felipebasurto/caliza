@@ -7,6 +7,11 @@
 
 #include "common/HashCombine.h"
 
+#ifdef ORBIS_VULKAN
+#include "GS/Renderers/Vulkan/VKPipelineCacheStore.h"
+#include <thread>
+#endif
+
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -28,6 +33,11 @@ public:
 
 	/// Writes pipeline cache to file, saving all newly compiled pipelines.
 	bool FlushPipelineCache();
+
+#ifdef ORBIS_VULKAN
+	/// Called after each present, on the GS thread: saves the pipeline cache when VKPipelineCacheStore says it is due.
+	void SavePipelineCacheIfDue(bool paused);
+#endif
 
 	VkShaderModule GetVertexShader(std::string_view shader_code);
 	VkShaderModule GetFragmentShader(std::string_view shader_code);
@@ -97,6 +107,11 @@ private:
 
 	VkPipelineCache m_pipeline_cache = VK_NULL_HANDLE;
 	bool m_pipeline_cache_dirty = false;
+
+#ifdef ORBIS_VULKAN
+	VKPipelineCacheStore::Clock m_pipeline_clock;
+	std::thread m_pipeline_writer; // the file write, off the GS thread
+#endif
 };
 
 extern std::unique_ptr<VKShaderCache> g_vulkan_shader_cache;

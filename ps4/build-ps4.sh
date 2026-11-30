@@ -19,10 +19,11 @@ case "$mode" in
   *) echo "usage: bash ps4/build-ps4.sh [imports|package|upload]" >&2; exit 2 ;;
 esac
 
-# Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts:
+# Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts.
+# LTO stays off by default: the ThinLTO link (-z norelro) makes an eboot the console refuses to start (CE-41839-5).
 #   NARROW=0|1 and LTO=0|1 select Makefile.ps4's compile flags; ORBIS_ORDER=<file|none> selects the order file.
 narrow="${NARROW:-1}"
-lto="${LTO:-1}"
+lto="${LTO:-0}"
 order="${ORBIS_ORDER:-$HERE/orbis-ps4-hot.order}"
 # CMake wants a full path; a relative override is the caller's, as a shell path would be.
 if [ "$order" != none ] && [ "${order#/}" = "$order" ]; then
@@ -45,9 +46,23 @@ if [ ! -f "$tag_file" ] || [ "$(cat "$tag_file")" != "$build_tag" ]; then
     printf '%s\n' "$build_tag" > "$tag_file.tmp"
     mv "$tag_file.tmp" "$tag_file"
 fi
+# The driver this build links, as a hash of its Mesa libraries: a saved Vulkan pipeline cache is only read back by the
+# driver that wrote it (RADV's own cache UUID is the Mesa commit, which the PS4 patches don't change).
+mesa_build="${PS4_MESA_BUILD:-$(dirname "$PS4_SYSROOT")/build/mesa}"
+driver_id=""
+if [ -d "$mesa_build/src" ]; then
+    driver_id="$(cd "$mesa_build/src" && find . -name '*.a' -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-32)"
+else
+    echo "[build-ps4] no Mesa build at $mesa_build: the Vulkan pipeline cache will not be kept" >&2
+fi
+driver_file="$PSB/obj/.driver-id"
+if [ ! -f "$driver_file" ] || [ "$(cat "$driver_file")" != "$driver_id" ]; then
+    printf '%s\n' "$driver_id" > "$driver_file.tmp"
+    mv "$driver_file.tmp" "$driver_file"
+fi
 objects_file="$PSB/objects.txt"
 rm -f "$objects_file"
-make -C "$HERE" -f Makefile.ps4 -j"${JOBS:-20}" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" NARROW="$narrow" LTO="$lto" all "$objects_file" > "$PSB/compile.log" 2>&1 \
+make -C "$HERE" -f Makefile.ps4 -j"${JOBS:-20}" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" ORBIS_DRIVER_ID="$driver_id" NARROW="$narrow" LTO="$lto" all "$objects_file" > "$PSB/compile.log" 2>&1 \
     || { grep -E "error" "$PSB/compile.log" | head -40; exit 1; }
 tail -1 "$PSB/compile.log"
 
@@ -59,6 +74,7 @@ link="$PSB/build/link"
 ps4_cmake -S "$HERE/link" -B "$link" -G "Unix Makefiles" \
     -DCMAKE_TOOLCHAIN_FILE="$PORT/toolchain/ps4-cemu.cmake" -DPS4_PORT_DIR="$PORT" \
     -DPCSX2_OBJECTS_FILE="$objects_file" -DPGS_LIBS_FILE="$PSB/pgs/libs.txt" -DPS4_PAID=0x3800000000000035 \
+    -DPS4_MESA_BUILD="$mesa_build" \
     -DPS4_NARROW="$narrow" -DPS4_LTO="$lto" -DORBIS_ORDER_FILE="$order" > "$PSB/link-configure.log" 2>&1 \
     || { tail -30 "$PSB/link-configure.log"; exit 1; }
 elf="$link/pcsx2"
@@ -108,6 +124,13 @@ grep -E "error|Failed|missing" "$PSB/link.log" | grep -v "no version information
         }
     fi
     [ -f "$eboot" ] || exit 1
+}
+# create-fself turns the ELF's RELRO header into the SCE_RELRO segment (0x61000010). Without it .data.rel.ro is in no
+# loaded segment and the console refuses the app with CE-41839-5, which the toolchain's check-oelf.cmake lets through.
+# No grep -q: under pipefail it closes the pipe early and readelf's SIGPIPE would fail a good eboot.
+llvm-readelf-21 -lW "$link/pcsx2_eboot/pcsx2.oelf" | grep '0x61000010' > /dev/null || {
+    echo "[build-ps4] the eboot has no SCE_RELRO segment: the console would not start it (LTO=$lto)" >&2
+    exit 1
 }
 echo "[build-ps4] eboot: $eboot ($(du -h "$eboot" | cut -f1))"
 

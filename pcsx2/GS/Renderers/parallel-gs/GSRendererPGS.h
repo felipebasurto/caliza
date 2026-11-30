@@ -28,6 +28,7 @@ public:
 	void Transfer(const u8 *mem, u32 size);
 
 	void VSync(u32 field, bool registers_written);
+	void PresentCurrentFrame();
 	inline ParallelGS::GSInterface &get_interface() { return iface; };
 	void ReadFIFO(u8 *mem, u32 size);
 
@@ -70,7 +71,17 @@ private:
 	                 float offset_x, float offset_y,
 	                 float width, float height);
 	void event_swapchain_destroyed() override;
+	bool present(bool frame_is_duped);
 	Vulkan::ImageHandle fsr_render_target;
+#ifdef ORBIS_VULKAN
+	void prepare_pause_overlay();
+	void draw_pause_overlay(Vulkan::CommandBuffer &cmd);
+	Vulkan::ImageHandle pause_panel;
+	Vulkan::ImageHandle pause_dim;
+	uint64_t pause_revision = 0;
+	uint32_t pause_dim_color = 0;
+	bool pause_visible = false;
+#endif
 	ParallelGS::ScanoutResult vsync;
 
 	ParallelGS::SuperSampling current_super_sampling = ParallelGS::SuperSampling::X1;

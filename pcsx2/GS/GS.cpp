@@ -730,6 +730,8 @@ void GSPresentCurrentFrame()
 {
 	if (g_gs_renderer)
 		g_gs_renderer->PresentCurrentFrame();
+	else if (g_pgs_renderer)
+		g_pgs_renderer->PresentCurrentFrame();
 }
 
 void GSThrottlePresentation()

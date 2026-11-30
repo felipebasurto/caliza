@@ -17,6 +17,9 @@
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+#include <pthread.h>
+
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -87,6 +90,57 @@ namespace
 			messages->append(log);
 	}
 } // namespace
+
+// glslang builds its built-in symbol tables at the first compile of a process, ~420 ms on the PS4, which a game
+// pays at its first uncached shader. A throwaway compile on its own thread at boot pays it beforehand; glslang
+// locks the tables, so a compile on the GS thread meanwhile waits rather than races. The compiler is never
+// released: the last release calls glslang_finalize_process, which frees the tables. Needs proper testing.
+static void* orbis_glslang_prewarm_thread(void*)
+{
+	const auto start = std::chrono::steady_clock::now();
+	const shaderc_compiler_t compiler = shaderc_compiler_initialize();
+	bool ok = compiler != nullptr;
+	// The version PCSX2's Vulkan shaders name: the tables are per version.
+	static constexpr char kVertex[] = "#version 460 core\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static constexpr char kFragment[] =
+		"#version 460 core\nlayout(location = 0) out vec4 o_col;\nvoid main() { o_col = vec4(0.0); }\n";
+	const struct
+	{
+		const char* source;
+		size_t size;
+		shaderc_shader_kind kind;
+	} stages[] = {{kVertex, sizeof(kVertex) - 1, shaderc_vertex_shader}, {kFragment, sizeof(kFragment) - 1, shaderc_fragment_shader}};
+	for (const auto& stage : stages)
+	{
+		const shaderc_compilation_result_t result =
+			shaderc_compile_into_spv(compiler, stage.source, stage.size, stage.kind, "prewarm", "main", nullptr);
+		ok = ok && shaderc_result_get_compilation_status(result) == shaderc_compilation_status_success;
+		shaderc_result_release(result);
+	}
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	std::printf("[shaders] glslang prewarm %s in %.1f ms\n", ok ? "done" : "failed", ms);
+	std::fflush(stdout);
+	return nullptr;
+}
+
+extern "C" void orbis_glslang_prewarm(void)
+{
+	static bool started = false;
+	if (started)
+		return;
+	pthread_attr_t attr;
+	if (pthread_attr_init(&attr) != 0)
+		return;
+	// glslang's parser recurses: more stack than a thread gets by default.
+	pthread_t thread;
+	if (pthread_attr_setstacksize(&attr, 1024 * 1024) == 0 &&
+		pthread_create(&thread, &attr, orbis_glslang_prewarm_thread, nullptr) == 0)
+	{
+		started = true;
+		pthread_detach(thread);
+	}
+	pthread_attr_destroy(&attr);
+}
 
 extern "C" {
 

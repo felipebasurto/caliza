@@ -15,6 +15,7 @@
 #include "BuildVersion.h"
 #include "Host.h"
 #include "ImGui/ImGuiManager.h"
+#include "VMManager.h"
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -3839,6 +3840,11 @@ void GSDeviceVK::EndPresent()
 	MoveToNextCommandBuffer();
 
 	InvalidateCachedState();
+
+#ifdef ORBIS_VULKAN
+	// After the frame is submitted; a paused game keeps presenting, so pausing saves what is left.
+	g_vulkan_shader_cache->SavePipelineCacheIfDue(VMManager::GetState() != VMState::Running);
+#endif
 }
 
 bool GSDeviceVK::IsPresenting() const

@@ -50,5 +50,11 @@ void OrbisPauseMenuPrepare();
 // over the frame when the overlay is visible; a no-op otherwise.
 void OrbisPauseMenuDraw();
 
+// GS thread, for a renderer without a GSDevice (paraLLEl-GS), which uploads and draws the panel
+// itself. False when the overlay is hidden. Otherwise recomposes the panel for a display `height`
+// pixels tall when the view changed and returns its RGBA8 pixels (row-major, valid until the next
+// call), the dim layer's colour and a revision that changes whenever the pixels do.
+bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, uint32_t* dim, uint64_t* revision);
+
 // Session boundaries (main-boot.cpp): the menu state belongs to one VM run.
 void OrbisPauseMenuReset();

@@ -16,6 +16,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <sys/mman.h>
@@ -367,7 +368,105 @@ void test_gpu_placement()
 	std::printf("[memprobe] gpu-visible (0x33): no hint rc=0x%x -> %p; hint 0x5'0000'0000 rc=0x%x -> %p\n",
 		static_cast<unsigned>(r1), anywhere, static_cast<unsigned>(r2), high);
 }
+// One dependent load per 4 KiB page, in random order: the lines touched fit in the L2 cache, the pages don't fit in
+// the TLB, so the time per load is mostly address translation. The cache line used moves from page to page so the
+// nodes don't pile into a few sets. Nanoseconds per load.
+double chase_ns(void* base, unsigned long long bytes)
+{
+	constexpr unsigned long long kStep = 0x1000;
+	const unsigned count = static_cast<unsigned>(bytes / kStep);
+	auto* mem = static_cast<unsigned char*>(base);
+	const auto node = [mem](unsigned i) { return reinterpret_cast<void**>(mem + i * kStep + (i % 64) * 64); };
+	auto* order = static_cast<unsigned*>(std::malloc(count * sizeof(unsigned)));
+	if (!order)
+		return -1.0;
+	for (unsigned i = 0; i < count; i++)
+		order[i] = i;
+	unsigned long long seed = 0x9E3779B97F4A7C15ull; // the same order in every mapping
+	for (unsigned i = count - 1; i > 0; i--)
+	{
+		seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+		const unsigned j = static_cast<unsigned>((seed >> 32) % (i + 1));
+		const unsigned t = order[i];
+		order[i] = order[j];
+		order[j] = t;
+	}
+	for (unsigned i = 0; i < count; i++)
+		*node(order[i]) = node(order[(i + 1) % count]);
+	void** at = node(order[0]);
+	std::free(order);
+
+	constexpr unsigned kLoads = 2000000;
+	for (unsigned i = 0; i < count; i++) // warm the lines
+		at = static_cast<void**>(*at);
+	const double t0 = now_us();
+	for (unsigned i = 0; i < kLoads; i++)
+		at = static_cast<void**>(*at);
+	const double t1 = now_us();
+	static void* volatile s_sink;
+	s_sink = at;
+	return (t1 - t0) * 1000.0 / kLoads;
+}
+
+// The guest's RAM as it is mapped today against 2 MiB alignment. The data block (pcsx2/Memory.cpp) asks for 16 KiB
+// alignment, so its direct-memory offset isn't a multiple of 2 MiB and the kernel can't use large pages for it;
+// fastmem maps its views 16 KiB at a time; the EE block table is on the heap. Needs proper testing on the console.
+void test_tlb(unsigned long long bytes)
+{
+	constexpr int kProtData = kProtCpuRead | kProtCpuWrite | kProtGpuRead | kProtGpuWrite; // the data block's
+	constexpr unsigned long long kSkew = 0x10000; // 64 KiB past a 2 MiB boundary, as the console's logs show
+	double aligned = -1.0, skewed = -1.0, views = -1.0, heap = -1.0;
+	Direct direct(bytes + kTwoMiB);
+	if (direct.rc == 0)
+	{
+		void* addr = nullptr;
+		if (sceKernelMapDirectMemory(&addr, bytes, kProtData, 0, direct.phys, kTwoMiB) == 0)
+		{
+			aligned = chase_ns(addr, bytes);
+			sceKernelMunmap(addr, bytes);
+		}
+		addr = nullptr;
+		if (sceKernelMapDirectMemory(&addr, bytes, kProtData, 0, direct.phys + kSkew, kPage) == 0)
+		{
+			skewed = chase_ns(addr, bytes);
+			sceKernelMunmap(addr, bytes);
+		}
+		void* base = nullptr;
+		if (sceKernelReserveVirtualRange(&base, bytes, 0, kTwoMiB) == 0)
+		{
+			bool mapped = true;
+			for (unsigned long long at = 0; at < bytes && mapped; at += kPage)
+			{
+				void* want = static_cast<char*>(base) + at;
+				void* got = want;
+				mapped = sceKernelMapDirectMemory(&got, kPage, kProtCpuRead | kProtCpuWrite, kMapFixed,
+							 direct.phys + at, kPage) == 0 &&
+				         got == want;
+			}
+			if (mapped)
+				views = chase_ns(base, bytes);
+			sceKernelMunmap(base, bytes);
+		}
+	}
+	if (void* block = std::malloc(bytes))
+	{
+		heap = chase_ns(block, bytes);
+		std::free(block);
+	}
+	std::printf("[tlbprobe] %llu MiB, ns per load: 2 MiB aligned %.1f, 64 KiB off %.1f, 16 KiB views %.1f, heap %.1f "
+				"(alloc rc=%d; -1 = not mapped)\n",
+		bytes >> 20, aligned, skewed, views, heap, direct.rc);
+	std::fflush(stdout);
+}
 } // namespace
+
+// The flag file tlbprobe: only the translation timings, none of the probe's other tests.
+void orbis_tlbprobe()
+{
+	test_tlb(4ull << 20);
+	test_tlb(32ull << 20); // EE RAM
+	test_tlb(96ull << 20); // about the EE block table
+}
 
 void orbis_memprobe()
 {

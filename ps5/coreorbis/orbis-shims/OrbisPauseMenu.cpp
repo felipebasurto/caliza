@@ -1585,6 +1585,30 @@ GSTexture* s_panel_tex = nullptr;
 GSTexture* s_dim_tex = nullptr;
 GSDevice* s_tex_dev = nullptr;
 bool s_upload_dirty = false;
+uint64_t s_pixels_revision = 0; // changes with every recomposition (OrbisPauseMenuPanelPixels)
+
+uint32_t DimColor()
+{
+	return RgbA(0x01020A, 0.55f); // the void's black, over half strength
+}
+
+// Recomposes the panel for a display `height` pixels tall when the published view changed. True when
+// it did.
+bool ComposeIfChanged(int height)
+{
+	caliza::PauseMenuView view;
+	{
+		std::lock_guard<std::mutex> lock(s_state_mtx);
+		view = s_view;
+	}
+	if (view.revision == s_composed_revision && height == s_composed_height)
+		return false;
+	ComposePanel(s_panel, view, height);
+	s_composed_revision = view.revision;
+	s_composed_height = height;
+	s_pixels_revision++;
+	return true;
+}
 } // namespace
 
 // Outside the swapchain's render pass (OrbisPreparePanels' place, and PresentCurrentFrame's start):
@@ -1596,21 +1620,11 @@ void OrbisPauseMenuPrepare()
 	if (!g_gs_device)
 		return;
 
-	caliza::PauseMenuView view;
-	{
-		std::lock_guard<std::mutex> lock(s_state_mtx);
-		view = s_view;
-	}
 	const int height = g_gs_device->GetWindowHeight();
 	if (height <= 0)
 		return;
-	if (view.revision != s_composed_revision || height != s_composed_height)
-	{
-		ComposePanel(s_panel, view, height);
-		s_composed_revision = view.revision;
-		s_composed_height = height;
+	if (ComposeIfChanged(height))
 		s_upload_dirty = true;
-	}
 
 	if (s_tex_dev != g_gs_device.get())
 	{
@@ -1625,7 +1639,7 @@ void OrbisPauseMenuPrepare()
 		s_dim_tex = s_tex_dev->CreateTexture(1, 1, 1, GSTexture::Format::Color);
 		if (s_dim_tex)
 		{
-			const uint32_t black = RgbA(0x01020A, 0.55f); // the void's black, over half strength
+			const uint32_t black = DimColor();
 			s_dim_tex->Update(GSVector4i(0, 0, 1, 1), &black, 4);
 		}
 	}
@@ -1664,6 +1678,21 @@ void OrbisPauseMenuDraw()
 	}
 }
 
+bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, uint32_t* dim, uint64_t* revision)
+{
+	if (!s_view_visible.load(std::memory_order_acquire) || height <= 0)
+		return false;
+	ComposeIfChanged(height);
+	if (s_panel.w <= 0 || s_panel.h <= 0)
+		return false;
+	*px = s_panel.px.data();
+	*w = s_panel.w;
+	*h = s_panel.h;
+	*dim = DimColor();
+	*revision = s_pixels_revision;
+	return true;
+}
+
 #else // !ORBIS_VULKAN
 
 void OrbisPauseMenuPrepare()
@@ -1672,6 +1701,11 @@ void OrbisPauseMenuPrepare()
 
 void OrbisPauseMenuDraw()
 {
+}
+
+bool OrbisPauseMenuPanelPixels(int, const uint32_t**, int*, int*, uint32_t*, uint64_t*)
+{
+	return false;
 }
 
 #endif

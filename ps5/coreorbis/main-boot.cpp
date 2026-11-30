@@ -3372,6 +3372,8 @@ static void orbis_vk_param_json()
   fflush(stdout);
 }
 
+extern "C" void orbis_glslang_prewarm(void); // orbis-shims/ps5_shaderc.cpp
+
 static void orbis_vk_environment()
 {
   const bool hw = !g_sw_renderer;
@@ -3732,6 +3734,11 @@ int main()
     extern void orbis_memprobe();
     orbis_memprobe();
   }
+  if (orbis_flag("tlbprobe"))
+  {
+    extern void orbis_tlbprobe();
+    orbis_tlbprobe();
+  }
   // vk-285-64: the recompilers' code in direct memory (pcsx2/Memory.cpp, g_orbis_code_direct) with
   // the flag file jitdirect; without it, JIT shared memory out of the flexible budget, as before.
   //
@@ -3889,6 +3896,11 @@ int main()
   // absent: no PS5VK_FULL_STATE, WAR barrier, live flags or 8192 extent -- see
   // orbis_log_flag_access).
   orbis_vk_environment();
+  // The hardware renderer compiles GLSL during play: pay glslang's start-up now (ps5_shaderc.cpp).
+  if (!g_sw_renderer)
+  {
+    orbis_glslang_prewarm();
+  }
 #endif
   // vk-285-30: the game selector (orbis-shims/game_select.cpp): the disc images in /data/caliza on a
   // screen of their own, before PCSX2 opens the display. Ratchet & Clank when there are none.

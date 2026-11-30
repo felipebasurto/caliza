@@ -503,6 +503,11 @@ $(PGS_OBJ): $(PCSX2)/pcsx2/GS/Renderers/parallel-gs/GSRendererPGS.cpp
 	$(CXX) $(PGS_INCLUDES) $(CXXFLAGS) -DHAVE_PARALLEL_GS -DGRANITE_SHIPPING -fexceptions -Wno-shadow -c $< -o $@
 endif
 
+# The linked driver's hash (build-ps4.sh), which the saved Vulkan pipeline cache is tied to.
+ORBIS_DRIVER_ID ?=
+$(OBJDIR)/pcsx2/GS/Renderers/Vulkan/VKShaderCache.o: CXXFLAGS += -DORBIS_DRIVER_ID=\"$(ORBIS_DRIVER_ID)\"
+$(OBJDIR)/pcsx2/GS/Renderers/Vulkan/VKShaderCache.o: $(wildcard $(OBJDIR)/.driver-id)
+
 # PS4 (AI-assisted): PS5SX2's entry point (the package script compiles it there), with this build's tags.
 ORBIS_BUILD_TAG ?= ps4-poc
 MAIN_OBJ := $(OBJDIR)/shim/main-boot.o
