@@ -59,6 +59,40 @@ REC_FUNC(SQC2);
 
 using namespace Interpreter::OpcodeImpl;
 
+static bool recHasSafeLeaBaseEncoding(int x86reg)
+{
+	return (x86reg & 7) != 4 && (x86reg & 7) != 5;
+}
+
+static int recFindResidentGPRForLea(int gprreg)
+{
+	const _x86regs* entries = x86regs;
+	for (uint i = 0; i < iREGCNT_GPR; i++)
+	{
+		if (entries[i].inuse && entries[i].type == X86TYPE_GPR && entries[i].reg == gprreg && (entries[i].mode & MODE_READ) != 0)
+			return i;
+	}
+
+	return -1;
+}
+
+static void recEmitArg1EffectiveAddress()
+{
+	if (_Rs_ != 0 && !GPR_IS_CONST1(_Rs_) && _Imm_ != 0)
+	{
+		const int x86reg = recFindResidentGPRForLea(_Rs_);
+		if (x86reg >= 0 && recHasSafeLeaBaseEncoding(x86reg))
+		{
+			xLEA(arg1regd, ptr[xAddressReg(x86reg) + _Imm_], true);
+			return;
+		}
+	}
+
+	_eeMoveGPRtoR(arg1regd, _Rs_);
+	if (_Imm_ != 0)
+		xADD(arg1regd, _Imm_);
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 //
 static void recLoadQuad(u32 bits, bool sign)
@@ -124,9 +158,7 @@ static void recLoad(u32 bits, bool sign)
 	{
 		// Load arg1 with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitArg1EffectiveAddress();
 
 		x86reg = vtlb_DynGenReadNonQuad(bits, sign, false, arg1regd.GetId(), alloc_cb);
 	}
@@ -181,9 +213,7 @@ static void recStore(u32 bits)
 		if (_Rs_ != 0)
 		{
 			// TODO(Stenzek): Preload Rs when it's live. Turn into LEA.
-			_eeMoveGPRtoR(arg1regd, _Rs_);
-			if (_Imm_ != 0)
-				xADD(arg1regd, _Imm_);
+			recEmitArg1EffectiveAddress();
 		}
 		else
 		{
