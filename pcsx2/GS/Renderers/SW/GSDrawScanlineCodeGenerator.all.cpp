@@ -899,6 +899,75 @@ void GSDrawScanlineCodeGenerator::Init()
 		}
 	}
 
+	if (!m_sel.edge)
+	{
+		if (m_sel.fb && m_sel.tfx != TFX_NONE)
+		{
+			if (m_sel.fst)
+			{
+				const XYm& stq = xym0;
+				// GSVector4i stq = m_local.d4.stq;
+
+				broadcasti128(stq, _rip_local_d(stq));
+
+				XYm s = xym1;
+				pshufd(s, stq, _MM_SHUFFLE(0, 0, 0, 0));
+				movdqa(_rip_local(temp.s), s);
+
+				if (m_sel.prim != GS_SPRITE_CLASS || m_sel.mmin)
+				{
+					XYm t = xym1;
+					pshufd(t, stq, _MM_SHUFFLE(1, 1, 1, 1));
+					movdqa(_rip_local(temp.t), t);
+				}
+			}
+			else
+			{
+				const XYm& s = xym2;
+				const XYm& t = xym3;
+				const XYm& q = xym1;
+				// GSVector4 stq = m_local.d4.stq;
+
+				if (hasAVX)
+				{
+					broadcastf128(q, _rip_local_d(stq));
+
+					vshufps(s, q, q, _MM_SHUFFLE(0, 0, 0, 0));
+					vshufps(t, q, q, _MM_SHUFFLE(1, 1, 1, 1));
+					vshufps(q, q, q, _MM_SHUFFLE(2, 2, 2, 2));
+				}
+				else
+				{
+					movaps(q, _rip_local_d(stq));
+					movaps(s, q);
+					movaps(t, q);
+
+					shufps(s, s, _MM_SHUFFLE(0, 0, 0, 0));
+					shufps(t, t, _MM_SHUFFLE(1, 1, 1, 1));
+					shufps(q, q, _MM_SHUFFLE(2, 2, 2, 2));
+				}
+
+				movaps(_rip_local(temp.s), s);
+				movaps(_rip_local(temp.t), t);
+				movaps(_rip_local(temp.q), q);
+			}
+		}
+
+		if (m_sel.fb && !(m_sel.tfx == TFX_DECAL && m_sel.tcc) && m_sel.iip)
+		{
+			XYm c = xym0;
+			// GSVector4i c = m_local.d4.c;
+
+			pbroadcastqLocal(c, _rip_local_d(c));
+
+			pshufd(xym2, c, _MM_SHUFFLE(0, 0, 0, 0));
+			pshufd(xym3, c, _MM_SHUFFLE(1, 1, 1, 1));
+
+			movdqa(_rip_local(temp.rb), xym2);
+			movdqa(_rip_local(temp.ga), xym3);
+		}
+	}
+
 	if (m_sel.fwrite && m_sel.fpsm == 2 && m_sel.dthe)
 	{
 		// On linux, a2 is edx which will be used for fzm
@@ -958,58 +1027,25 @@ void GSDrawScanlineCodeGenerator::Step()
 		{
 			if (m_sel.fst)
 			{
-				const XYm& stq = xym0;
-				// GSVector4i stq = m_local.d4.stq;
-
 				// s += stq.xxxx();
 				// if (!sprite) t += st.yyyy();
 
-				broadcasti128(stq, _rip_local_d(stq));
+				paddd(_s, _rip_local(temp.s));
 
-				XYm s = xym1;
-				pshufd(s, stq, _MM_SHUFFLE(0, 0, 0, 0));
-				paddd(_s, s);
-
-				XYm t = xym1;
 				if (m_sel.prim != GS_SPRITE_CLASS || m_sel.mmin)
 				{
-					pshufd(t, stq, _MM_SHUFFLE(1, 1, 1, 1));
-					paddd(_t, t);
+					paddd(_t, _rip_local(temp.t));
 				}
 			}
 			else
 			{
-				const XYm& s = xym2;
-				const XYm& t = xym3;
-				const XYm& q = xym1;
-				// GSVector4 stq = m_local.d4.stq;
-
 				// s += stq.xxxx();
 				// t += stq.yyyy();
 				// q += stq.zzzz();
 
-				if (hasAVX)
-				{
-					broadcastf128(q, _rip_local_d(stq));
-
-					vshufps(s, q, q, _MM_SHUFFLE(0, 0, 0, 0));
-					vshufps(t, q, q, _MM_SHUFFLE(1, 1, 1, 1));
-					vshufps(q, q, q, _MM_SHUFFLE(2, 2, 2, 2));
-				}
-				else
-				{
-					movaps(q, _rip_local_d(stq));
-					movaps(s, q);
-					movaps(t, q);
-
-					shufps(s, s, _MM_SHUFFLE(0, 0, 0, 0));
-					shufps(t, t, _MM_SHUFFLE(1, 1, 1, 1));
-					shufps(q, q, _MM_SHUFFLE(2, 2, 2, 2));
-				}
-
-				addps(_s, s);
-				addps(_t, t);
-				addps(_q, q);
+				addps(_s, _rip_local(temp.s));
+				addps(_t, _rip_local(temp.t));
+				addps(_q, _rip_local(temp.q));
 			}
 		}
 
@@ -1018,18 +1054,12 @@ void GSDrawScanlineCodeGenerator::Step()
 			if (m_sel.iip)
 			{
 				XYm c = xym0;
-				// GSVector4i c = m_local.d4.c;
 
 				// rb = rb.add16(c.xxxx());
 				// ga = ga.add16(c.yyyy());
 
-				pbroadcastqLocal(c, _rip_local_d(c));
-
-				pshufd(_rb, c, _MM_SHUFFLE(0, 0, 0, 0));
-				pshufd(_ga, c, _MM_SHUFFLE(1, 1, 1, 1));
-
-				paddw(_f_rb, _rb);
-				paddw(_f_ga, _ga);
+				paddw(_f_rb, _rip_local(temp.rb));
+				paddw(_f_ga, _rip_local(temp.ga));
 
 				// FIXME: color may underflow and roll over at the end of the line, if decreasing
 
