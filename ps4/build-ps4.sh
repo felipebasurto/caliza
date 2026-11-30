@@ -22,11 +22,16 @@ esac
 # Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts:
 #   NARROW=0|1 and LTO=0|1 select Makefile.ps4's compile flags; ORBIS_ORDER=<file|none> selects the order file.
 narrow="${NARROW:-1}"
-lto="${LTO:-1}"
+lto="${LTO:-0}"
 order="${ORBIS_ORDER:-$HERE/orbis-ps4-hot.order}"
 # CMake wants a full path; a relative override is the caller's, as a shell path would be.
 if [ "$order" != none ] && [ "${order#/}" = "$order" ]; then
     order="$PWD/$order"
+fi
+
+native_lld="${PS4_NATIVE_LLD:-auto}"
+if [ "$native_lld" = auto ]; then
+    case "$(uname -m)" in aarch64|arm64) native_lld=1 ;; *) native_lld=0 ;; esac
 fi
 
 echo "[build-ps4] compiling (NARROW=$narrow LTO=$lto ORBIS_ORDER=$order)"
@@ -34,11 +39,45 @@ echo "[build-ps4] compiling (NARROW=$narrow LTO=$lto ORBIS_ORDER=$order)"
 pgs=0
 [ -s "$PSB/pgs/libs.txt" ] && pgs=1 && echo "[build-ps4] with paraLLEl-GS"
 build_commit="$(git -C "$PCSX2" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+build_tree=clean
 build_tag="caliza-$build_commit"
 if [ -n "$(git -C "$PCSX2" status --porcelain 2>/dev/null)" ]; then
-    build_commit="$build_commit + uncommitted changes"
+    build_tree=dirty
     build_tag="$build_tag-dirty"
 fi
+
+if [ -n "${JOBS:-}" ]; then
+    jobs="$JOBS"
+else
+    cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+    mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+    if [ "$mem_kb" -gt 0 ] 2>/dev/null; then
+        mem_jobs=$((mem_kb / (768 * 1024)))
+    else
+        mem_jobs="$cpus"
+    fi
+    [ "$mem_jobs" -lt 1 ] 2>/dev/null && mem_jobs=1
+    jobs="$cpus"
+    [ "$mem_jobs" -lt "$jobs" ] 2>/dev/null && jobs="$mem_jobs"
+fi
+
+cc=clang-21
+cxx=clang++-21
+cmake_compiler_launchers=()
+cmake_linker_args=()
+if [ "$native_lld" = 1 ]; then
+    native_lld_path="$(clang++-21 -print-prog-name=ld.lld)"
+    cmake_linker_args=(-DCMAKE_LINKER="$native_lld_path")
+fi
+if [ "${USE_CCACHE:-1}" != 0 ] && command -v ccache >/dev/null 2>&1; then
+    export CCACHE_DIR="${CCACHE_DIR:-$PSB/ccache}"
+    mkdir -p "$CCACHE_DIR"
+    cc="ccache clang-21"
+    cxx="ccache clang++-21"
+    cmake_compiler_launchers=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+    echo "[build-ps4] ccache: $CCACHE_DIR"
+fi
+echo "[build-ps4] jobs: $jobs"
 mkdir -p "$PSB/obj"
 tag_file="$PSB/obj/.build-tag"
 if [ ! -f "$tag_file" ] || [ "$(cat "$tag_file")" != "$build_tag" ]; then
@@ -47,7 +86,7 @@ if [ ! -f "$tag_file" ] || [ "$(cat "$tag_file")" != "$build_tag" ]; then
 fi
 objects_file="$PSB/objects.txt"
 rm -f "$objects_file"
-make -C "$HERE" -f Makefile.ps4 -j"${JOBS:-20}" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" NARROW="$narrow" LTO="$lto" all "$objects_file" > "$PSB/compile.log" 2>&1 \
+make -C "$HERE" -f Makefile.ps4 -j"$jobs" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" NARROW="$narrow" LTO="$lto" CC="$cc" CXX="$cxx" all "$objects_file" > "$PSB/compile.log" 2>&1 \
     || { grep -E "error" "$PSB/compile.log" | head -40; exit 1; }
 tail -1 "$PSB/compile.log"
 
@@ -59,12 +98,13 @@ link="$PSB/build/link"
 ps4_cmake -S "$HERE/link" -B "$link" -G "Unix Makefiles" \
     -DCMAKE_TOOLCHAIN_FILE="$PORT/toolchain/ps4-cemu.cmake" -DPS4_PORT_DIR="$PORT" \
     -DPCSX2_OBJECTS_FILE="$objects_file" -DPGS_LIBS_FILE="$PSB/pgs/libs.txt" -DPS4_PAID=0x3800000000000035 \
-    -DPS4_NARROW="$narrow" -DPS4_LTO="$lto" -DORBIS_ORDER_FILE="$order" > "$PSB/link-configure.log" 2>&1 \
+    -DPS4_NARROW="$narrow" -DPS4_LTO="$lto" -DPS4_NATIVE_LLD="$native_lld" -DORBIS_ORDER_FILE="$order" \
+    "${cmake_linker_args[@]}" "${cmake_compiler_launchers[@]}" > "$PSB/link-configure.log" 2>&1 \
     || { tail -30 "$PSB/link-configure.log"; exit 1; }
 elf="$link/pcsx2"
 eboot="$link/pcsx2_eboot/eboot.bin"
 rm -f "$eboot" "$elf" # a failed link must not leave stale artifacts to audit or package
-if ! make -C "$link" -j"${JOBS:-20}" > "$PSB/link.log" 2>&1; then
+if ! make -C "$link" -j"$jobs" > "$PSB/link.log" 2>&1; then
     tail -40 "$PSB/link.log" >&2
     echo "[build-ps4] link failed (log: $PSB/link.log)" >&2
     exit 1
@@ -108,6 +148,14 @@ grep -E "error|Failed|missing" "$PSB/link.log" | grep -v "no version information
         }
     fi
     [ -f "$eboot" ] || exit 1
+    oelf="$link/pcsx2_eboot/pcsx2.oelf"
+    segments="$(llvm-readelf-21 -lW "$oelf" 2>/dev/null)" || { echo "[build-ps4] readelf failed on $oelf" >&2; exit 1; }
+    rw_loads="$(printf '%s\n' "$segments" | awk '/^  LOAD/ && / RW / {n++} END {print n+0}')"
+    [ "$rw_loads" = 1 ] || { echo "[build-ps4] $oelf has $rw_loads RW LOAD segments (expected 1); the console will reject it" >&2; exit 1; }
+    # No pipe here: grep -q can close a pipe before printf finishes writing readelf's large output,
+    # and pipefail would then misreport a present SCE_RELRO segment as missing.
+    grep -q '0x61000010' <<<"$segments" || { echo "[build-ps4] $oelf lacks the SCE_RELRO segment (0x61000010)" >&2; exit 1; }
+    echo "[build-ps4] oelf segments: 1 RW LOAD, SCE_RELRO present"
 }
 echo "[build-ps4] eboot: $eboot ($(du -h "$eboot" | cut -f1))"
 
@@ -138,6 +186,7 @@ if [ "$mode" = package ] || [ "$mode" = upload ]; then
         echo "Corresponding source: https://github.com/felipebasurto/caliza"
         echo "Upstream PCSX2 source: https://github.com/PCSX2/pcsx2"
         echo "Build commit: $build_commit"
+        echo "Build tree: $build_tree"
     } > "$stage/SOURCE.txt"
     # BIOS files are never bundled by default. Setting CALIZA_PS4_BIOS_DIR is an explicit personal-build
     # opt-in; the implicit ~/pcsx2ps4-build/bios fallback was too easy to include accidentally.
@@ -172,7 +221,7 @@ EOF
             [ -f "$prev" ] || continue
             mv "$prev" "$keep/backups/$(basename "$prev" .pkg)_$(date -r "$prev" +%Y-%m-%d_%H%M).pkg"
         done
-        ls -1t "$keep"/backups/IV0000-ZERU*.pkg "$keep"/backups/IV0000-PCSX*.pkg 2>/dev/null | tail -n +6 | while read -r old; do rm -f "$old"; done
+        { ls -1t "$keep"/backups/IV0000-ZERU*.pkg "$keep"/backups/IV0000-PCSX*.pkg 2>/dev/null || true; } | tail -n +6 | while read -r old; do rm -f "$old"; done
         cp "$pkg" "$keep/" && echo "[build-ps4] copied to $keep (older ones in backups/, last 5 kept)"
     fi
     if [ "$mode" = upload ]; then

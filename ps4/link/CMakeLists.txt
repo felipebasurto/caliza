@@ -37,6 +37,7 @@ set_target_properties(pcsx2 PROPERTIES LINKER_LANGUAGE CXX)
 # Performance experiment inputs (build-ps4.sh passes them every time, so a changed knob reaches this cached build).
 set(PS4_NARROW "1" CACHE STRING "1 when Makefile.ps4 blocked LLVM's narrow store optimization")
 set(PS4_LTO "0" CACHE STRING "1 when Makefile.ps4 compiled the objects with -flto=thin")
+set(PS4_NATIVE_LLD "0" CACHE STRING "1 to use the ld.lld next to clang instead of OpenOrbis' LLVM 12 ld.lld")
 if (DEFINED ENV{ORBIS_ORDER})
     set(_orbis_order_default "$ENV{ORBIS_ORDER}")
 else ()
@@ -49,16 +50,18 @@ set(ORBIS_ORDER_FILE "${_orbis_order_default}" CACHE STRING "ld.lld --symbol-ord
 # ld.lld must be new enough to read clang-21's bitcode (normally the LLVM 21 ld.lld next to it). Compile the
 # runtime sources the same way and keep the backend at the compile flags' O3. Needs proper testing: LTO can change
 # both performance and the order file's effect.
-if (PS4_LTO STREQUAL "1")
+if (PS4_LTO STREQUAL "1" OR PS4_NATIVE_LLD STREQUAL "1")
     # ps4.cmake selects OpenOrbis' LLVM 12 ld.lld, which cannot read clang-21 ThinLTO bitcode.
     # Use the linker clang-21 itself names; fail configure rather than dying in the final link.
     execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-prog-name=ld.lld
                     OUTPUT_VARIABLE _ps4_lto_linker OUTPUT_STRIP_TRAILING_WHITESPACE)
     if (NOT EXISTS "${_ps4_lto_linker}")
-        message(FATAL_ERROR "PS4_LTO=1 needs the ld.lld next to ${CMAKE_CXX_COMPILER}")
+        message(FATAL_ERROR "PS4_LTO=1 or PS4_NATIVE_LLD=1 needs the ld.lld next to ${CMAKE_CXX_COMPILER}")
     endif ()
-    set(CMAKE_LINKER "${_ps4_lto_linker}" CACHE FILEPATH "linker used for clang-21 ThinLTO bitcode" FORCE)
-    message(STATUS "ThinLTO linker: ${CMAKE_LINKER}")
+    set(CMAKE_LINKER "${_ps4_lto_linker}" CACHE FILEPATH "ld.lld next to clang-21" FORCE)
+    message(STATUS "ld.lld: ${CMAKE_LINKER}")
+endif ()
+if (PS4_LTO STREQUAL "1")
     target_compile_options(pcsx2 PRIVATE -flto=thin)
     string(APPEND CMAKE_EXE_LINKER_FLAGS " --lto-O3 -z norelro") # LLVM 21 otherwise splits RELRO into a second RW PT_LOAD, which create-fself cannot represent safely
     # Without LTO this reaches the backend while each object is compiled. With LTO the backend runs here instead,
@@ -120,4 +123,9 @@ target_link_libraries(pcsx2 PRIVATE
                       ${PS4_SYSROOT}/lib/libsmb2.a
                       SceSysmodule SceSystemService SceUserService SceVideoOut SceAudioOut ScePad SceNet SceNetCtl
                       SceRandom SceImeDialog SceCommonDialog SceMouse SceKeyboard pthread)
+
+find_program(PAD_RELRO_PYTHON NAMES python3 REQUIRED)
+add_custom_command(TARGET pcsx2 POST_BUILD
+                   COMMAND ${PAD_RELRO_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/pad_relro.py $<TARGET_FILE:pcsx2>
+                   VERBATIM)
 ps4_add_eboot(pcsx2)
