@@ -232,26 +232,27 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 	if (!pgs_pipeline_cache_enabled())
 		return;
 	const std::string path = pgs_pipeline_cache_path();
-	FILE *f = std::fopen(path.c_str(), "rb");
-	if (!f)
-		return;
-	std::fseek(f, 0, SEEK_END);
-	const long size = std::ftell(f);
-	std::fseek(f, 0, SEEK_SET);
-	if (size <= 0 || size > 64 * 1024 * 1024)
+	std::vector<u8> data;
+	if (FILE *f = std::fopen(path.c_str(), "rb"))
 	{
+		std::fseek(f, 0, SEEK_END);
+		const long size = std::ftell(f);
+		std::fseek(f, 0, SEEK_SET);
+		if (size > 0 && size <= 64 * 1024 * 1024)
+		{
+			data.resize(static_cast<size_t>(size));
+			if (std::fread(data.data(), 1, data.size(), f) != data.size())
+				data.clear();
+		}
 		std::fclose(f);
-		return;
 	}
-	std::vector<u8> data(static_cast<size_t>(size));
-	const bool read_ok = std::fread(data.data(), 1, data.size(), f) == data.size();
-	std::fclose(f);
-	if (!read_ok)
-		return;
-	if (dev.init_pipeline_cache(data.data(), data.size()))
-		std::printf("[pgs] pipeline cache: loaded %ld bytes (%s)\n", size, path.c_str());
+	// A cache object must exist even on the first boot (no file yet), or nothing this
+	// session compiles is recorded and there would never be anything to save.
+	if (dev.init_pipeline_cache(data.empty() ? nullptr : data.data(), data.size()))
+		std::printf("[pgs] pipeline cache: %s (%zu bytes%s)\n", data.empty() ? "starting fresh" : "loaded", data.size(),
+			path.c_str());
 	else
-		std::printf("[pgs] pipeline cache: %s did not apply (driver changed or corrupt); starting fresh\n", path.c_str());
+		std::printf("[pgs] pipeline cache: vkCreatePipelineCache failed; pipelines are not persisted\n");
 	std::fflush(stdout);
 }
 
