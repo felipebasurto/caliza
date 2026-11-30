@@ -1222,11 +1222,16 @@ void GSDrawScanlineCodeGenerator::SampleTexture()
 			// u -= 0x8000;
 			// v -= 0x8000;
 
+#if USING_XMM
+			psubd(xym2, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_half_texel)]);
+			psubd(xym3, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_half_texel)]);
+#else
 			mov(eax, 0x8000);
 			broadcastGPRToVec(xym1, eax);
 
 			psubd(xym2, xym1);
 			psubd(xym3, xym1);
+#endif
 		}
 	}
 	else
@@ -1271,9 +1276,13 @@ void GSDrawScanlineCodeGenerator::SampleTexture()
 	{
 		// GSVector4i uv1 = uv0.add16(GSVector4i::x0001());
 
+#if USING_XMM
+		THREEARG(paddw, xym3, xym2, ptr[_m_const + offsetof(GSScanlineConstantData128B, m_one_w)]);
+#else
 		pcmpeqd(xym0, xym0);
 		psrlw(xym0, 15);
 		THREEARG(paddw, xym3, xym2, xym0);
+#endif
 
 		// uv0 = Wrap(uv0);
 		// uv1 = Wrap(uv1);

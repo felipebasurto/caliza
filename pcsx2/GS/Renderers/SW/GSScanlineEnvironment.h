@@ -299,6 +299,8 @@ struct alignas(64) GSScanlineConstantData128B
 		{ -3.0f , -2.0f , -1.0f , 0.0f},
 	};
 	alignas(16) float m_log2_coef[4][4] = {};
+	alignas(16) u32 m_half_texel[4] = {0x8000, 0x8000, 0x8000, 0x8000};
+	alignas(16) u32 m_one_w[4] = {0x00010001, 0x00010001, 0x00010001, 0x00010001};
 
 	constexpr GSScanlineConstantData128B()
 	{
