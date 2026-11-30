@@ -2351,12 +2351,14 @@ void GSDrawScanlineCodeGenerator::AlphaTFX()
 /// Output: _fm, _zm
 void GSDrawScanlineCodeGenerator::ReadMask()
 {
-	if (m_sel.fwrite)
+	const bool defer_base_masks = isXmm && !m_sel.notest && (m_sel.afail == AFAIL_KEEP || m_sel.atst == ATST_ALWAYS);
+
+	if (m_sel.fwrite && !defer_base_masks)
 	{
 		pbroadcastdLocal(_fm, _rip_global(fm));
 	}
 
-	if (m_sel.zwrite)
+	if (m_sel.zwrite && !defer_base_masks)
 	{
 		pbroadcastdLocal(_zm, _rip_global(zm));
 	}
@@ -2617,14 +2619,30 @@ void GSDrawScanlineCodeGenerator::WriteMask()
 	// fm |= test;
 	// zm |= test;
 
+	const bool defer_base_masks = isXmm && !m_sel.notest && (m_sel.afail == AFAIL_KEEP || m_sel.atst == ATST_ALWAYS);
+
 	if (m_sel.fwrite)
 	{
-		por(_fm, _test);
+		if (defer_base_masks)
+		{
+			THREEARG(por, _fm, _test, _rip_global(fm));
+		}
+		else
+		{
+			por(_fm, _test);
+		}
 	}
 
 	if (m_sel.zwrite)
 	{
-		por(_zm, _test);
+		if (defer_base_masks)
+		{
+			THREEARG(por, _zm, _test, _rip_global(zm));
+		}
+		else
+		{
+			por(_zm, _test);
+		}
 	}
 
 	// int fzm = ~(fm == GSVector4i::xffffffff()).ps32(zm == GSVector4i::xffffffff()).mask();
