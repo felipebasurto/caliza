@@ -17,6 +17,9 @@ class GSRendererPGS final : private Vulkan::WSIPlatform
 {
 public:
 	explicit GSRendererPGS(u8 *basemem);
+#ifdef ORBIS_VULKAN
+	~GSRendererPGS();
+#endif
 
 	bool Init();
 	bool UpdateWindow();

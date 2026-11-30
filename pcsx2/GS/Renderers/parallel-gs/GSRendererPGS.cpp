@@ -25,6 +25,8 @@ extern "C" {
 // (VKSwapChain.cpp). Needs proper testing on the console.
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName);
 VkSurfaceKHR CreateOrbisDisplaySurface(VkInstance instance, VkPhysicalDevice physical_device);
+#include "common/Path.h"
+#include <vector>
 #endif
 
 using namespace Vulkan;
@@ -199,6 +201,107 @@ struct ParsedSuperSampling
 	bool ordered;
 };
 
+#ifdef ORBIS_VULKAN
+// PS4 port: feeds the settings log's per-minute perf line and the [threads] load
+// measurements, which live in the HW renderer's OSD path that paraLLEl-GS never runs.
+void OrbisGSPerfTickExternal();
+
+extern bool OrbisFlag(const char *name);
+
+// PS4 port: persistent pipeline cache. Granite implements the Vulkan side
+// (Device::init_pipeline_cache/get_pipeline_cache_data, with the driver's pipelineCacheUUID
+// inside the blob, so a Mesa rebuild invalidates old copies by itself) but the standalone
+// build compiles its filesystem backend out, so the integration feeds the blob. Stutter
+// evidence: [pgs] boot logs show "Stalled compile" warnings of 30-320 ms the first time a
+// pipeline variant is needed; with the cache those variants are already compiled driverside.
+// flags/nopgscache disables persistence for A/B testing on the console. Needs proper
+// testing on the console.
+static std::string pgs_pipeline_cache_path()
+{
+	return Path::Combine(EmuFolders::Cache, "pgs_pipeline_cache.bin");
+}
+
+static bool pgs_pipeline_cache_enabled()
+{
+	static const bool enabled = !OrbisFlag("nopgscache");
+	return enabled;
+}
+
+static void pgs_load_pipeline_cache(Vulkan::Device &dev)
+{
+	if (!pgs_pipeline_cache_enabled())
+		return;
+	const std::string path = pgs_pipeline_cache_path();
+	FILE *f = std::fopen(path.c_str(), "rb");
+	if (!f)
+		return;
+	std::fseek(f, 0, SEEK_END);
+	const long size = std::ftell(f);
+	std::fseek(f, 0, SEEK_SET);
+	if (size <= 0 || size > 64 * 1024 * 1024)
+	{
+		std::fclose(f);
+		return;
+	}
+	std::vector<u8> data(static_cast<size_t>(size));
+	const bool read_ok = std::fread(data.data(), 1, data.size(), f) == data.size();
+	std::fclose(f);
+	if (!read_ok)
+		return;
+	if (dev.init_pipeline_cache(data.data(), data.size()))
+		std::printf("[pgs] pipeline cache: loaded %ld bytes (%s)\n", size, path.c_str());
+	else
+		std::printf("[pgs] pipeline cache: %s did not apply (driver changed or corrupt); starting fresh\n", path.c_str());
+	std::fflush(stdout);
+}
+
+static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
+{
+	if (!pgs_pipeline_cache_enabled())
+		return;
+	const size_t size = dev.get_pipeline_cache_size();
+	if (size == 0 || size > 64 * 1024 * 1024)
+		return;
+	std::vector<u8> data(size, 0);
+	if (!dev.get_pipeline_cache_data(data.data(), size))
+		return;
+	const std::string path = pgs_pipeline_cache_path();
+	const std::string tmp = path + ".tmp";
+	FILE *f = std::fopen(tmp.c_str(), "wb");
+	if (!f)
+		return;
+	const bool write_ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+	if (std::fclose(f) != 0 || !write_ok)
+	{
+		std::remove(tmp.c_str());
+		return;
+	}
+	if (std::rename(tmp.c_str(), path.c_str()) == 0)
+		std::printf("[pgs] pipeline cache: saved %zu bytes (%s)\n", size, why);
+	std::fflush(stdout);
+}
+#endif
+
+// PS4 port: the Caliza "Resolution" menu writes upscale_multiplier, which paraLLEl-GS does
+// not use - its image quality control is super sampling. When pgsSuperSampling is not set
+// in the ini (0), derive the closest visual equivalent from the menu value: Nx linear
+// resolution is ~N^2 samples per pixel, so 2x -> X4, 3x -> X8, 4x and up -> X16. An explicit
+// pgsSuperSampling ini value always wins (1=X2 vertical, 2=X4, 3=X4 ordered, 4=X8, 5=X16),
+// which keeps the cheaper X2 mode reachable for testing on the console.
+static u8 effective_super_sampling_setting()
+{
+	if (GSConfig.PGSSuperSampling != 0)
+		return GSConfig.PGSSuperSampling;
+	const float m = GSConfig.UpscaleMultiplier;
+	if (m >= 3.5f)
+		return 5;
+	if (m >= 2.5f)
+		return 4;
+	if (m >= 1.5f)
+		return 2;
+	return 0;
+}
+
 static ParsedSuperSampling parse_super_sampling_options(u8 super_sampling)
 {
 	ParsedSuperSampling parsed = {};
@@ -243,6 +346,10 @@ bool GSRendererPGS::Init()
 	if (!ret)
 		return false;
 
+#ifdef ORBIS_VULKAN
+	pgs_load_pipeline_cache(wsi.get_device());
+#endif
+
 	// We will cycle through many memory contexts per frame most likely.
 	wsi.get_device().init_frame_contexts(12);
 
@@ -255,7 +362,7 @@ bool GSRendererPGS::Init()
 	GSOptions opts = {};
 	opts.vram_size = GSLocalMemory::m_vmsize;
 
-	auto parsed = parse_super_sampling_options(GSConfig.PGSSuperSampling);
+	auto parsed = parse_super_sampling_options(effective_super_sampling_setting());
 	opts.super_sampling = parsed.super_sampling;
 	opts.ordered_super_sampling = parsed.ordered;
 
@@ -283,9 +390,18 @@ void GSRendererPGS::Reset(bool /*hardware_reset*/)
 	iface.reset_context_state();
 }
 
+#ifdef ORBIS_VULKAN
+GSRendererPGS::~GSRendererPGS()
+{
+	// PS4 port: keep the pipelines this session compiled for the next boot. Vulkan object
+	// teardown happens after this in the member destructors, so the device is still valid.
+	pgs_save_pipeline_cache(wsi.get_device(), "renderer closed");
+}
+#endif
+
 void GSRendererPGS::UpdateConfig()
 {
-	auto parsed = parse_super_sampling_options(GSConfig.PGSSuperSampling);
+	auto parsed = parse_super_sampling_options(effective_super_sampling_setting());
 
 	if (parsed.super_sampling != current_super_sampling || parsed.ordered != current_ordered_super_sampling ||
 	    current_super_sample_textures != bool(GSConfig.PGSSuperSampleTextures))
@@ -552,6 +668,13 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	static u64 s_pgs_total_shown = 0;
 	s_pgs_vs++;
 	s_pgs_rp += stats.num_render_passes;
+	static u32 s_pgs_cache_vs = 0;
+	s_pgs_cache_vs++;
+	if (s_pgs_cache_vs >= 30000) // ~10 min at 50/60 Hz; cheap insurance against power-offs
+	{
+		s_pgs_cache_vs = 0;
+		pgs_save_pipeline_cache(wsi.get_device(), "10 minutes in");
+	}
 	if (s_pgs_vs >= 50)
 	{
 		std::printf("[pgs] last %u vsyncs: shown=%u (with game image %u) skipped_dup=%u begin_frame_failed=%u render_passes=%u | total shown %llu\n",
@@ -604,6 +727,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 #ifdef ORBIS_VULKAN
 	s_pgs_shown++;
 	s_pgs_total_shown++;
+	OrbisGSPerfTickExternal();
 	if (!vsync.image)
 		s_pgs_noimg++;
 	if (s_pgs_total_shown == 1)

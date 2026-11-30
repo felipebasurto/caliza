@@ -2120,6 +2120,15 @@ static void OrbisOsdSampleTick(bool generated)
 	}
 }
 
+// PS4 port: per-frame feed for the perf/load machinery when the game renders through a
+// backend with no GSDevice OSD path (paraLLEl-GS creates no g_gs_renderer, so OrbisGLOSD
+// never runs there and the settings log's minute line never appeared). The ticking itself
+// is renderer-independent: it counts EE/VU/GS wait counters and PerformanceMetrics.
+void OrbisGSPerfTickExternal()
+{
+	OrbisOsdSampleTick(false);
+}
+
 static void OrbisPrepareOsdPills()
 {
 	s_osd_prep.pill_visible = false;

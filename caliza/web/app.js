@@ -87,7 +87,7 @@ const GROUPS = [
     item(calizaKey("CheatDiscStart"), "Start from the cheat disc", "toggle", "false", { restart: true, short: "Cheat disc %", hint: "Starts supported games through the cheat disc selected in the all-games settings, then continues with the game's own discs." }),
   ]},
   { title: "Display", tab: "settings", items: [
-    item("upscale_multiplier", "Internal resolution", "seg", "1", { short: "%", cols: 4, options: [["1","1x"],["2","2x"],["3","3x"],["4","4x"],["5","5x"],["6","6x"],["8","8x"]], hint: "Higher resolutions sharpen the image and cost more GPU time. 6x is roughly 4K." }),
+    item("upscale_multiplier", "Internal resolution", "seg", "1", { short: "%", cols: 4, options: [["1","1x"],["2","2x"],["3","3x"],["4","4x"],["5","5x"],["6","6x"],["8","8x"]], hint: "Higher resolutions sharpen the image and cost more GPU time. 6x is roughly 4K. With the paraLLEl-GS renderer this selects super sampling instead: 2x is 4 samples per pixel, 3x is 8, 4x and up is 16." }),
     item("AspectRatio", "Aspect ratio", "seg", "Auto 4:3/3:2", { short: "Aspect %", options: [["Auto 4:3/3:2","Auto"],["4:3","4:3"],["16:9","16:9"],["Stretch","Stretch"]] }),
     item("EmuCore/EnableWideScreenPatches", "Widescreen patches", "toggle", "false", { short: "Widescreen %", hint: "Uses a 16:9 patch when one exists for the game." }),
     item("deinterlace_mode", "Deinterlacing", "seg", "0", { short: "Deinterlace %", cols: 5, options: [["0","Auto"],["8","Adaptive"],["4","Bob"],["6","Blend"],["1","Off"]], hint: "Removes combing lines and flicker from interlaced PS2 games." }),
@@ -97,7 +97,7 @@ const GROUPS = [
     item(calizaKey("FrameGeneration"), "Frame generation", "toggle", "false", { restart: true, short: "Frame gen %", hint: "Experimental frame interpolation for displays that accept the higher rate. Applies when the game starts." }),
   ]},
   { title: "Graphics", tab: "settings", items: [
-    item(calizaKey("Renderer"), "Renderer", "seg", "Hardware", { restart: true, short: "%", options: [["Hardware","Hardware"],["Software","Software"]], hint: "Software rendering is slower but can be more faithful for effects the hardware renderer gets wrong." }),
+    item(calizaKey("Renderer"), "Renderer", "seg", "Hardware", { restart: true, short: "%", options: [["Hardware","Hardware"],["paraLLEl","paraLLEl-GS"],["Software","Software"]], hint: "paraLLEl-GS is an alternative GPU renderer that is often faster and more faithful; in builds that include it, it is the recommended choice. Software rendering is slower but can fix effects the GPU renderers get wrong." }),
     item("filter", "Texture filtering", "seg", "2", { short: "% filtering", options: [["0","Nearest"],["2","PS2"],["1","Bilinear"],["3","Not sprites"]] }),
     item("MaxAnisotropy", "Anisotropic filtering", "seg", "0", { short: "AF %", cols: 5, options: [["0","Off"],["2","2x"],["4","4x"],["8","8x"],["16","16x"]] }),
     item("accurate_blending_unit", "Blending accuracy", "seg", "1", { short: "Blending %", options: [["0","Minimum"],["1","Basic"],["2","Medium"],["3","High"]], hint: "Higher accuracy fixes more effects and costs speed." }),
