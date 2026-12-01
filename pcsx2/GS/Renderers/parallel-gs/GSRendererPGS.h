@@ -96,6 +96,10 @@ private:
 	uint32_t bezel_generation = 0;
 	void prepare_bezel_overlay();
 	void draw_bezel_overlay(Vulkan::CommandBuffer& cmd);
+	Vulkan::ImageHandle qr_image;
+	uint64_t qr_revision = 0;
+	void prepare_qr_overlay();
+	void draw_qr_overlay(Vulkan::CommandBuffer& cmd);
 	static constexpr unsigned MaxChallengeIcons = 8;
 	Vulkan::ImageHandle challenge_icons[MaxChallengeIcons];
 	unsigned challenge_icon_count = 0;

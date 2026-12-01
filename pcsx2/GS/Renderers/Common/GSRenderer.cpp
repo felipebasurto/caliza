@@ -1529,27 +1529,33 @@ static void OrbisWatermark()
 // vk-285-113: the settings page's address as a QR code over the game while g_orbis_qr_show is set (the pad thread
 // toggles it: L2 + D-pad down held for 2 s). A white panel with black modules and the address under it, right of
 // the middle of the screen; the game goes on behind it. Made once per showing, at a size for the display's height.
-static void OrbisDrawQrPanel()
+// The settings QR's pixels, composed on the CPU once per showing and window height. Shared by
+// the GSDevice draw (OrbisDrawQrPanel) and the paraLLEl-GS present path, which has no GSDevice.
+struct OrbisQrComposed
 {
-	static GSTexture* s_tex = nullptr;
-	static GSDevice* s_dev = nullptr;
-	static GSDevice* s_tex_dev = nullptr; // the device s_tex came from
-	static int s_w = 0, s_h = 0, s_for_height = 0;
-	static bool s_showing = false, s_ok = false;
+	std::vector<u32> pix;
+	int w = 0, h = 0;
+	int for_height = 0;
+	uint64_t rev = 0;
+	bool valid = false;
+};
+static OrbisQrComposed s_qr;
+static bool s_qr_showing = false;
+
+// Composes when newly shown or when the window height changes; otherwise keeps the current pixels.
+static bool OrbisComposeQrPanel(int wh)
+{
 	if (!g_orbis_qr_show.load(std::memory_order_relaxed))
 	{
-		s_showing = false;
-		return;
+		s_qr_showing = false;
+		s_qr.valid = false;
+		return false;
 	}
-	if (!g_gs_device)
-		return;
-	const int wh = static_cast<int>(g_gs_device->GetWindowHeight());
-	if (!s_showing || s_dev != g_gs_device.get() || s_for_height != wh)
+	if (s_qr_showing && s_qr.valid && s_qr.for_height == wh)
+		return true;
+	s_qr_showing = true;
+	s_qr.for_height = wh;
 	{
-		s_showing = true;
-		s_dev = g_gs_device.get();
-		s_for_height = wh;
-		s_ok = false;
 		std::vector<unsigned char> modules;
 		int size = 0;
 		std::string shown;
@@ -1567,8 +1573,8 @@ static void OrbisDrawQrPanel()
 			text_w(hint, std::max(1, ts - 1)) + 2 * quiet});
 		const int line = 9 * ts;
 		const int h = quiet + line + (have ? qr_px + quiet / 2 : 0) + line + std::max(1, ts - 1) * 9 + quiet;
-		s_w = w;
-		s_h = h;
+		s_qr.w = w;
+		s_qr.h = h;
 		std::vector<u32> pix(static_cast<size_t>(w) * h, 0xFFFFFFFFu);
 		const auto centered = [&](int y, const char* str, int scale, u32 color) {
 			orbis_text_rgba(pix.data(), static_cast<unsigned>(w), static_cast<unsigned>(h),
@@ -1591,24 +1597,62 @@ static void OrbisDrawQrPanel()
 		centered(y, addr.c_str(), ts, 0xFF000000u);
 		y += line;
 		centered(y, hint, std::max(1, ts - 1), 0xFF606060u);
-		if (s_tex && s_tex_dev == s_dev)
-			s_dev->Recycle(s_tex); // back to the device's pool (a new showing may need another size)
-		s_tex = s_dev->CreateTexture(w, h, 1, GSTexture::Format::Color);
-		s_tex_dev = s_dev;
-		if (s_tex)
-		{
-			s_tex->Update(GSVector4i(0, 0, w, h), pix.data(), w * 4);
-			s_ok = true;
-		}
-		printf("[present] settings QR %dx%d (%s): %s\n", w, h, have ? shown.c_str() : "no address", s_tex ? "on" : "no texture");
+		s_qr.pix = std::move(pix);
+		s_qr.valid = true;
+		s_qr.rev++;
+		printf("[present] settings QR %dx%d (%s)\n", w, h, have ? shown.c_str() : "no address");
 		fflush(stdout);
 	}
-	if (!s_ok || !s_tex)
+	return true;
+}
+
+// Drives the shared composition from the paraLLEl-GS present path (no GSDevice there, so
+// OrbisDrawQrPanel never runs). Needs proper testing on the console.
+void OrbisQrPrepareExternal(int window_height)
+{
+	OrbisComposeQrPanel(window_height);
+}
+
+// The QR panel's CPU pixels for the paraLLEl-GS present path. Needs proper testing on the console.
+bool OrbisQrOverlayPixels(const uint32_t** px, int* w, int* h, uint64_t* rev)
+{
+	if (!s_qr.valid)
+		return false;
+	*px = s_qr.pix.data();
+	*w = s_qr.w;
+	*h = s_qr.h;
+	*rev = s_qr.rev;
+	return true;
+}
+
+static void OrbisDrawQrPanel()
+{
+	static GSTexture* s_tex = nullptr;
+	static GSDevice* s_tex_dev = nullptr; // the device s_tex came from
+	static uint64_t s_tex_rev = 0;
+	if (!g_gs_device)
+		return;
+	const int wh = static_cast<int>(g_gs_device->GetWindowHeight());
+	if (!OrbisComposeQrPanel(wh))
+		return;
+	if (!s_tex || s_tex_dev != g_gs_device.get() || s_tex_rev != s_qr.rev)
+	{
+		if (s_tex && s_tex_dev == g_gs_device.get())
+			g_gs_device->Recycle(s_tex); // back to the device's pool (a new showing may need another size)
+		s_tex = g_gs_device->CreateTexture(s_qr.w, s_qr.h, 1, GSTexture::Format::Color);
+		s_tex_dev = g_gs_device.get();
+		if (s_tex)
+		{
+			s_tex->Update(GSVector4i(0, 0, s_qr.w, s_qr.h), s_qr.pix.data(), s_qr.w * 4);
+			s_tex_rev = s_qr.rev;
+		}
+	}
+	if (!s_tex)
 		return;
 	const float ww = static_cast<float>(g_gs_device->GetWindowWidth());
 	const float whf = static_cast<float>(wh);
-	const float x1 = ww - 60.0f * whf / 2160.0f, x0 = x1 - static_cast<float>(s_w);
-	const float y0 = std::floor((whf - static_cast<float>(s_h)) * 0.5f), y1 = y0 + static_cast<float>(s_h);
+	const float x1 = ww - 60.0f * whf / 2160.0f, x0 = x1 - static_cast<float>(s_qr.w);
+	const float y0 = std::floor((whf - static_cast<float>(s_qr.h)) * 0.5f), y1 = y0 + static_cast<float>(s_qr.h);
 	g_gs_device->PresentRect(s_tex, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), nullptr, GSVector4(x0, y0, x1, y1), PresentShader::COPY, 0.0f, Nearest);
 }
 

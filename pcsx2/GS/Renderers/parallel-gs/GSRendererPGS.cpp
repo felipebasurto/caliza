@@ -824,6 +824,7 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	prepare_pause_overlay();
 	prepare_bezel_overlay();
 	prepare_challenge_icons();
+	prepare_qr_overlay();
 #endif
 	auto cmd = dev.request_command_buffer();
 	// No need to do the upscaling twice when duping frames.
@@ -843,6 +844,7 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	draw_pause_overlay(*cmd);
 	draw_osd_overlay(*cmd);
 	draw_challenge_icons(*cmd);
+	draw_qr_overlay(*cmd); // last: over everything, as in the GSDevice path
 #endif
 	cmd->end_render_pass();
 	dev.submit(cmd);
@@ -862,6 +864,8 @@ bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, 
 void OrbisGSPrepareOsdExternal();
 bool OrbisBezelOverlayPixels(const uint32_t** px, int* w, int* h, uint32_t* gen);
 int OrbisChallengeIconPixels(int max, const uint32_t** px, int* w, int* h, uint32_t* gen);
+void OrbisQrPrepareExternal(int window_height);
+bool OrbisQrOverlayPixels(const uint32_t** px, int* w, int* h, uint64_t* rev);
 bool OrbisOsdOverlayPixels(int swapchain_height,
                            const uint32_t** pill_px, int* pill_w, int* pill_h, uint64_t* pill_rev,
                            const uint32_t** box_px, int* box_w, int* box_h, uint64_t* box_rev,
@@ -1016,11 +1020,58 @@ void GSRendererPGS::draw_bezel_overlay(CommandBuffer &cmd)
 	cmd.draw(3);
 }
 
+// The settings QR panel is CPU-composed in GSRenderer.cpp once per showing; here it becomes an
+// image when the revision changes. The composition is driven from the OSD prepare hook's frame.
+void GSRendererPGS::prepare_qr_overlay()
+{
+	const uint32_t* px = nullptr;
+	int w = 0, h = 0;
+	uint64_t rev = 0;
+	if (!OrbisQrOverlayPixels(&px, &w, &h, &rev))
+	{
+		qr_image.reset();
+		qr_revision = 0;
+		return;
+	}
+	if (qr_image && qr_revision == rev)
+		return;
+	// Already tightly packed, and create_image copies the initial data synchronously.
+	const ImageInitialData init = { px, 0, 0 };
+	qr_image = wsi.get_device().create_image(
+		ImageCreateInfo::immutable_2d_image(unsigned(w), unsigned(h), VK_FORMAT_R8G8B8A8_SRGB), &init);
+	qr_revision = rev;
+}
+
+// Same layout as the GSDevice draw (OrbisDrawQrPanel): flush to the right edge minus a small
+// margin, vertically centered. Drawn last, over everything, as in the GSDevice path.
+void GSRendererPGS::draw_qr_overlay(CommandBuffer& cmd)
+{
+	if (!qr_image)
+		return;
+	const auto& view = wsi.get_device().get_swapchain_view();
+	const float ww = float(view.get_view_width());
+	const float whf = float(view.get_view_height());
+	const float x1 = ww - 60.0f * whf / 2160.0f;
+	const float x0 = x1 - float(qr_image->get_width());
+	const float y0 = std::floor((whf - float(qr_image->get_height())) * 0.5f);
+	cmd.set_opaque_state();
+	cmd.set_depth_test(false, false);
+	cmd.set_blend_enable(true);
+	cmd.set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE,
+	                      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+	cmd.set_blend_op(VK_BLEND_OP_ADD);
+	cmd.set_program(blit_program);
+	cmd.set_texture(0, 0, qr_image->get_view(), StockSampler::NearestClamp);
+	cmd.set_viewport({ x0, y0, float(qr_image->get_width()), float(qr_image->get_height()), 0.0f, 1.0f });
+	cmd.draw(3);
+}
+
 // The OSD (toast pills, fps/loads box) is CPU-composed in GSRenderer.cpp even without a GSDevice;
 // here the composed subrects are packed tightly and re-uploaded only when their revision changes.
 void GSRendererPGS::prepare_osd_overlay()
 {
 	OrbisGSPrepareOsdExternal();
+	OrbisQrPrepareExternal(int(wsi.get_device().get_swapchain_view().get_view_height()));
 	const uint32_t *pill_px = nullptr, *box_px = nullptr;
 	int pill_w = 0, pill_h = 0, box_w = 0, box_h = 0, pill_stride = 0, box_stride = 0;
 	uint64_t pill_rev = 0, box_rev = 0;
