@@ -65,7 +65,7 @@ for prog in programs:
     for ssaa, (sx, sy) in variants.items():
         for fmt, (fb, zb) in formats.items():
             flags = 0
-            if sy or (sx == 0 and sy == 0):
+            if sy:
                 flags |= FLAG_SUPER_SAMPLE_REFERENCE
             if feedback_color:
                 flags |= FLAG_FEEDBACK
@@ -85,6 +85,13 @@ for prog in programs:
             with open(os.path.join(out, "spec", name + ".spec"), "w") as f:
                 for key, value in values.items():
                     f.write(f"{key} {value & 0xffffffff}\n")
+            if ssaa == "x1":
+                # A single-rate pass inside an SSAA mode still needs reference writes; the
+                # global-X1 pipeline above does not. Measure both because both exist at runtime.
+                values[5] |= FLAG_SUPER_SAMPLE_REFERENCE
+                with open(os.path.join(out, "spec", name + "_demoted.spec"), "w") as f:
+                    for key, value in values.items():
+                        f.write(f"{key} {value & 0xffffffff}\n")
 PY
 
 export LD_PRELOAD="$SHIM" AMDGPU_GPU_ID=bonaire VK_ICD_FILENAMES="$ICD" RADV_DEBUG=cs,asm,ir,shaderstats,nocache
