@@ -820,8 +820,10 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	}
 
 #ifdef ORBIS_VULKAN
+	prepare_osd_overlay(); // first: it drives the shared CPU-side composition of all the panels
 	prepare_pause_overlay();
-	prepare_osd_overlay();
+	prepare_bezel_overlay();
+	prepare_challenge_icons();
 #endif
 	auto cmd = dev.request_command_buffer();
 	// No need to do the upscaling twice when duping frames.
@@ -837,8 +839,10 @@ bool GSRendererPGS::present(bool frame_is_duped)
 			render_blit(*cmd, vsync.image->get_view(), vp_offset_x, vp_offset_y, vp_width, vp_height);
 	}
 #ifdef ORBIS_VULKAN
+	draw_bezel_overlay(*cmd);
 	draw_pause_overlay(*cmd);
 	draw_osd_overlay(*cmd);
+	draw_challenge_icons(*cmd);
 #endif
 	cmd->end_render_pass();
 	dev.submit(cmd);
@@ -856,6 +860,8 @@ bool GSRendererPGS::present(bool frame_is_duped)
 // testing on the console.
 bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, uint32_t* dim, uint64_t* revision);
 void OrbisGSPrepareOsdExternal();
+bool OrbisBezelOverlayPixels(const uint32_t** px, int* w, int* h, uint32_t* gen);
+int OrbisChallengeIconPixels(int max, const uint32_t** px, int* w, int* h, uint32_t* gen);
 bool OrbisOsdOverlayPixels(int swapchain_height,
                            const uint32_t** pill_px, int* pill_w, int* pill_h, uint64_t* pill_rev,
                            const uint32_t** box_px, int* box_w, int* box_h, uint64_t* box_rev,
@@ -909,6 +915,106 @@ void GSRendererPGS::draw_pause_overlay(CommandBuffer &cmd)
 	cmd.draw(3);
 }
 #endif
+
+// The RetroAchievements challenge badges: CPU pixels per badge in GSRenderer.cpp, one image
+// per badge here, re-uploaded only when the generation bumps (downloads finish rarely).
+void GSRendererPGS::prepare_challenge_icons()
+{
+	const uint32_t *px[MaxChallengeIcons] = {};
+	int w[MaxChallengeIcons] = {}, h[MaxChallengeIcons] = {};
+	uint32_t gen = 0;
+	const int n = OrbisChallengeIconPixels(MaxChallengeIcons, px, w, h, &gen);
+	if (n == 0)
+	{
+		for (auto &img : challenge_icons)
+			img.reset();
+		challenge_icon_count = 0;
+		challenge_icons_generation = gen;
+		return;
+	}
+	if (gen == challenge_icons_generation && unsigned(n) == challenge_icon_count)
+		return;
+	auto &dev = wsi.get_device();
+	const unsigned count = unsigned(std::min(n, int(MaxChallengeIcons)));
+	for (unsigned i = 0; i < count; i++)
+	{
+		const ImageInitialData init = { px[i], 0, 0 };
+		challenge_icons[i] = dev.create_image(
+			ImageCreateInfo::immutable_2d_image(unsigned(w[i]), unsigned(h[i]), VK_FORMAT_R8G8B8A8_SRGB), &init);
+	}
+	for (unsigned i = count; i < MaxChallengeIcons; i++)
+		challenge_icons[i].reset();
+	challenge_icon_count = count;
+	challenge_icons_generation = gen;
+}
+
+// Bottom right corner, newest on the left, same layout as the GSDevice draw (OrbisDrawChallengeIcons).
+void GSRendererPGS::draw_challenge_icons(CommandBuffer &cmd)
+{
+	if (!challenge_icon_count)
+		return;
+	const auto &view = wsi.get_device().get_swapchain_view();
+	const float ww = float(view.get_view_width()), wh = float(view.get_view_height());
+	const float k = wh / 2160.0f;
+	const float size = floorf(112.0f * k), gap = floorf(16.0f * k), margin = floorf(48.0f * k);
+	const float y0 = wh - margin - size;
+	float x1 = ww - margin;
+	cmd.set_opaque_state();
+	cmd.set_depth_test(false, false);
+	cmd.set_blend_enable(true);
+	cmd.set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE,
+	                      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+	cmd.set_blend_op(VK_BLEND_OP_ADD);
+	cmd.set_program(blit_program);
+	for (unsigned i = 0; i < challenge_icon_count; i++)
+	{
+		if (!challenge_icons[i])
+			continue;
+		cmd.set_texture(0, 0, challenge_icons[i]->get_view(), StockSampler::LinearClamp);
+		cmd.set_viewport({ x1 - size, y0, size, size, 0.0f, 1.0f });
+		cmd.draw(3);
+		x1 -= size + gap;
+	}
+}
+
+// The bezel (PNG overlay over the whole screen, alpha-blended) is loaded asynchronously into
+// CPU pixels in GSRenderer.cpp; here it becomes an image once per (re)load or settings change.
+void GSRendererPGS::prepare_bezel_overlay()
+{
+	const uint32_t *px = nullptr;
+	int w = 0, h = 0;
+	uint32_t gen = 0;
+	if (!OrbisBezelOverlayPixels(&px, &w, &h, &gen))
+	{
+		bezel_image.reset();
+		bezel_generation = 0;
+		return;
+	}
+	if (bezel_image && bezel_generation == gen)
+		return;
+	const ImageInitialData init = { px, 0, 0 };
+	bezel_image = wsi.get_device().create_image(
+		ImageCreateInfo::immutable_2d_image(unsigned(w), unsigned(h), VK_FORMAT_R8G8B8A8_SRGB), &init);
+	bezel_generation = gen;
+}
+
+// Full-screen, over the game and under the pause menu and the OSD, as in the GSDevice path.
+void GSRendererPGS::draw_bezel_overlay(CommandBuffer &cmd)
+{
+	if (!bezel_image)
+		return;
+	const auto &view = wsi.get_device().get_swapchain_view();
+	cmd.set_opaque_state();
+	cmd.set_depth_test(false, false);
+	cmd.set_blend_enable(true);
+	cmd.set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE,
+	                      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+	cmd.set_blend_op(VK_BLEND_OP_ADD);
+	cmd.set_program(blit_program);
+	cmd.set_texture(0, 0, bezel_image->get_view(), StockSampler::LinearClamp);
+	cmd.set_viewport({ 0.0f, 0.0f, float(view.get_view_width()), float(view.get_view_height()), 0.0f, 1.0f });
+	cmd.draw(3);
+}
 
 // The OSD (toast pills, fps/loads box) is CPU-composed in GSRenderer.cpp even without a GSDevice;
 // here the composed subrects are packed tightly and re-uploaded only when their revision changes.

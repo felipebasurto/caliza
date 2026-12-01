@@ -92,6 +92,16 @@ private:
 	std::vector<uint32_t> osd_staging;
 	void prepare_osd_overlay();
 	void draw_osd_overlay(Vulkan::CommandBuffer& cmd);
+	Vulkan::ImageHandle bezel_image;
+	uint32_t bezel_generation = 0;
+	void prepare_bezel_overlay();
+	void draw_bezel_overlay(Vulkan::CommandBuffer& cmd);
+	static constexpr unsigned MaxChallengeIcons = 8;
+	Vulkan::ImageHandle challenge_icons[MaxChallengeIcons];
+	unsigned challenge_icon_count = 0;
+	uint32_t challenge_icons_generation = 0;
+	void prepare_challenge_icons();
+	void draw_challenge_icons(Vulkan::CommandBuffer& cmd);
 #endif
 	ParallelGS::ScanoutResult vsync;
 

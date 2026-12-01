@@ -1714,9 +1714,13 @@ struct OrbisIcon
 	int tries = 0;
 	double retry_at = 0;
 	bool given_up = false;
+	// CPU copy of the badge's pixels when there is no GSDevice (paraLLEl-GS): the only copy then.
+	std::vector<u32> rgba;
+	int w = 0, h = 0;
 };
 std::vector<OrbisIcon> s_orbis_icons;
 GSDevice* s_orbis_icons_dev = nullptr;
+static u32 s_orbis_icons_pixels_gen = 0; // bumps when the PGS-visible set or any badge's pixels change
 } // namespace
 
 static void OrbisPrepareChallengeIcons()
@@ -1724,11 +1728,16 @@ static void OrbisPrepareChallengeIcons()
 #ifdef PS5SX2_ACHIEVEMENTS
 	static u32 s_gen = 0;
 	static bool s_on = false, s_listed = false;
-	if (s_orbis_icons_dev != g_gs_device.get())
+	GSDevice* const icons_dev = g_gs_device ? g_gs_device.get() : nullptr; // null with paraLLEl-GS
+	if (s_orbis_icons_dev != icons_dev)
 	{
 		for (OrbisIcon& icon : s_orbis_icons)
+		{
 			icon.tex = nullptr; // the textures went with the old device
-		s_orbis_icons_dev = g_gs_device.get();
+			if (!icons_dev && !icon.rgba.empty())
+				s_orbis_icons_pixels_gen++; // the CPU copy is the only one now: re-upload
+		}
+		s_orbis_icons_dev = icons_dev;
 	}
 	const bool on = g_orbis_ra_challenge.load(std::memory_order_relaxed) != 0;
 	const u32 gen = Achievements::OrbisChallengeGeneration();
@@ -1753,8 +1762,9 @@ static void OrbisPrepareChallengeIcons()
 			next.push_back(std::move(icon));
 		}
 		for (OrbisIcon& old : s_orbis_icons)
-			if (old.tex)
+			if (old.tex && s_orbis_icons_dev)
 				s_orbis_icons_dev->Recycle(old.tex);
+		s_orbis_icons_pixels_gen++;
 		if (next.size() != s_orbis_icons.size())
 		{
 			printf("[present] RetroAchievements challenge icons: %zu%s\n", next.size(), on ? "" : " (Caliza/RAChallengeIcons off)");
@@ -1765,12 +1775,20 @@ static void OrbisPrepareChallengeIcons()
 	const double now = OrbisPanelNow();
 	for (OrbisIcon& icon : s_orbis_icons)
 	{
-		if (icon.tex || icon.given_up)
+		// icon.rgba: with paraLLEl-GS the CPU pixels are the loaded state (there is no texture).
+		if (icon.tex || icon.given_up || !icon.rgba.empty())
 			continue;
 		if (icon.job && icon.job->done.load(std::memory_order_acquire))
 		{
-			icon.tex = OrbisImageTexture(s_orbis_icons_dev, *icon.job);
-			if (!icon.tex && ++icon.tries >= 15)
+			if (!s_orbis_icons_dev && icon.job->ok && icon.job->w > 0 && icon.job->h > 0)
+			{
+				icon.rgba = icon.job->rgba;
+				icon.w = icon.job->w;
+				icon.h = icon.job->h;
+				s_orbis_icons_pixels_gen++;
+			}
+			icon.tex = s_orbis_icons_dev ? OrbisImageTexture(s_orbis_icons_dev, *icon.job) : nullptr;
+			if (!icon.tex && icon.rgba.empty() && ++icon.tries >= 15)
 			{
 				icon.given_up = true;
 				printf("[present] challenge icon %s: %s; not tried again\n", icon.path.c_str(), icon.job->why.c_str());
@@ -1824,6 +1842,11 @@ static std::string s_orbis_bezel_serial; // the GS thread's copy of the game's s
 static bool s_orbis_bezel_serial_new = false;
 static GSTexture* s_orbis_bezel_tex = nullptr;
 static GSDevice* s_orbis_bezel_dev = nullptr;
+// CPU copy of the bezel pixels, kept whatever the renderer: with paraLLEl-GS there is no
+// GSDevice to upload them to, and the PGS present path reads them from here instead.
+static std::vector<u32> s_orbis_bezel_pixels;
+static int s_orbis_bezel_w = 0, s_orbis_bezel_h = 0;
+static u32 s_orbis_bezel_pixels_gen = 0; // bumps when s_orbis_bezel_pixels changes; 0 = no bezel
 
 // GS.cpp GSGameChanged, on the GS thread when the game (its serial) changes while the GS is open.
 void OrbisBezelGameChanged(const std::string& serial)
@@ -1840,12 +1863,13 @@ static void OrbisPrepareBezel()
 	static u32 s_gen = 0;
 	static bool s_asked = false; // a read was started (or done) since the last change
 	static std::shared_ptr<OrbisImageJob> s_job;
-	if (g_gs_device->GetRenderAPI() != RenderAPI::Vulkan)
+	GSDevice* const dev = g_gs_device ? g_gs_device.get() : nullptr; // null with paraLLEl-GS
+	if (dev && dev->GetRenderAPI() != RenderAPI::Vulkan)
 		return;
-	if (s_orbis_bezel_dev != g_gs_device.get())
+	if (s_orbis_bezel_dev != dev)
 	{
 		s_orbis_bezel_tex = nullptr; // the texture went with the old device
-		s_orbis_bezel_dev = g_gs_device.get();
+		s_orbis_bezel_dev = dev;
 		s_asked = false;
 	}
 	const u32 gen = g_orbis_bezel_gen.load(std::memory_order_acquire);
@@ -1860,6 +1884,9 @@ static void OrbisPrepareBezel()
 			s_orbis_bezel_dev->Recycle(s_orbis_bezel_tex);
 			s_orbis_bezel_tex = nullptr;
 		}
+		std::vector<u32>().swap(s_orbis_bezel_pixels);
+		s_orbis_bezel_w = s_orbis_bezel_h = 0;
+		s_orbis_bezel_pixels_gen = 0;
 	}
 	if (!g_orbis_bezel.load(std::memory_order_relaxed))
 		return;
@@ -1889,8 +1916,15 @@ static void OrbisPrepareBezel()
 	}
 	if (s_job && s_job->done.load(std::memory_order_acquire))
 	{
-		s_orbis_bezel_tex = OrbisImageTexture(s_orbis_bezel_dev, *s_job);
-		if (s_orbis_bezel_tex)
+		if (s_job->ok && s_job->w > 0 && s_job->h > 0 && !s_orbis_bezel_dev) // PGS: the pixels are the only copy
+		{
+			s_orbis_bezel_pixels = s_job->rgba;
+			s_orbis_bezel_w = s_job->w;
+			s_orbis_bezel_h = s_job->h;
+			s_orbis_bezel_pixels_gen++;
+		}
+		s_orbis_bezel_tex = s_orbis_bezel_dev ? OrbisImageTexture(s_orbis_bezel_dev, *s_job) : nullptr;
+		if (s_orbis_bezel_tex || s_orbis_bezel_pixels_gen)
 			printf("[present] overlay %s (%dx%d)\n", s_job->path.c_str(), s_job->w, s_job->h);
 		else
 			printf("[present] overlay for %s: none (%s)\n", s_orbis_bezel_serial.empty() ? "no serial" : s_orbis_bezel_serial.c_str(),
@@ -2383,6 +2417,49 @@ static void OrbisPrepareOsdPills(bool tick)
 void OrbisGSPrepareOsdExternal()
 {
 	OrbisPrepareOsdPills(false);
+	OrbisPrepareBezel(); // device-independent since the bezel pixels are kept CPU-side too
+	OrbisPrepareChallengeIcons(); // same for the badges
+}
+
+// The RetroAchievements challenge badges for the paraLLEl-GS present path (no GSDevice there).
+// Fills up to `max` visible icons (those with CPU pixels, newest first, same order as the
+// GSDevice draw). gen bumps when the set or any badge changes. Needs proper testing on the console.
+int OrbisChallengeIconPixels(int max, const uint32_t** px, int* w, int* h, uint32_t* gen)
+{
+	*gen = s_orbis_icons_pixels_gen;
+	int n = 0;
+#ifdef PS5SX2_ACHIEVEMENTS
+	for (const OrbisIcon& icon : s_orbis_icons)
+	{
+		if (icon.rgba.empty() || icon.w <= 0 || icon.h <= 0)
+			continue;
+		if (n < max)
+		{
+			px[n] = icon.rgba.data();
+			w[n] = icon.w;
+			h[n] = icon.h;
+		}
+		n++;
+	}
+#endif
+	return n;
+}
+
+// The bezel overlay's CPU pixels for the paraLLEl-GS present path (no GSDevice there).
+// gen is 0 when there is no bezel and bumps whenever the pixels change. Needs proper
+// testing on the console.
+bool OrbisBezelOverlayPixels(const uint32_t** px, int* w, int* h, uint32_t* gen)
+{
+	if (!s_orbis_bezel_pixels_gen || s_orbis_bezel_pixels.empty() || !g_orbis_bezel.load(std::memory_order_relaxed))
+	{
+		*gen = 0;
+		return false;
+	}
+	*px = s_orbis_bezel_pixels.data();
+	*w = s_orbis_bezel_w;
+	*h = s_orbis_bezel_h;
+	*gen = s_orbis_bezel_pixels_gen;
+	return true;
 }
 
 bool OrbisOsdOverlayPixels(int swapchain_height,
