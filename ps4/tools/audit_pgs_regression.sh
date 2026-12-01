@@ -10,7 +10,8 @@
 # Determinism was verified with LP_NUM_THREADS=1 on Mesa lavapipe (PNG and JSON
 # byte-identical across runs). Rebuilding parallel-gs or changing Mesa can
 # legitimately change output; regenerate goldens with UPDATE_GOLDENS=1 and
-# justify it in the commit message.
+# justify it in the commit message. References are mode-specific because X1 and
+# SSAA output/state are not expected to be the same artifact.
 #
 # Usage: bash ps4/tools/audit_pgs_regression.sh
 #        UPDATE_GOLDENS=1 bash ps4/tools/audit_pgs_regression.sh   # refresh references
@@ -28,6 +29,7 @@ set -u
 CORPUS="'"$CORPUS_CONT"'"
 BUILD="'"$BUILD_CONT"'"
 REPRO="$BUILD/tools/parallel-gs-repro"
+MODES="x1:1 x4:4 x8:8"
 
 for f in "$REPRO" /usr/share/vulkan/icd.d/lvp_icd.json; do
   [ -e "$f" ] || { echo "[pgs-regression] MISSING: $f (build host tools first)"; exit 2; }
@@ -42,11 +44,17 @@ WORK=/tmp/pgs-regression-run
 rm -rf "$WORK" && mkdir -p "$WORK"
 
 if [ "${UPDATE_GOLDENS:-0}" = 1 ]; then
-  cp "$CORPUS"/*.gs "$WORK"/
-  timeout 600 "$REPRO" --dir "$WORK" --update > "$WORK/log.txt" 2>&1 || {
-    echo "[pgs-regression] repro failed during golden update"; tail -20 "$WORK/log.txt"; exit 1; }
-  cp "$WORK"/*.reference.png "$WORK"/*.reference.json "$CORPUS"/
-  echo "[pgs-regression] goldens updated in $CORPUS"
+  for mode in $MODES; do
+    tag=${mode%%:*}
+    rate=${mode##*:}
+    rm -rf "$WORK/update-$tag" && mkdir -p "$WORK/update-$tag"
+    cp "$CORPUS"/*.gs "$WORK/update-$tag"/
+    timeout 600 "$REPRO" --dir "$WORK/update-$tag" --update --ssaa "$rate" --reference-tag "$tag" \
+      > "$WORK/update-$tag.log" 2>&1 || {
+        echo "[pgs-regression] repro failed during $tag golden update"; tail -20 "$WORK/update-$tag.log"; exit 1; }
+    cp "$WORK/update-$tag"/*.reference.png "$WORK/update-$tag"/*.reference.json "$CORPUS"/
+  done
+  echo "[pgs-regression] mode-specific goldens updated in $CORPUS"
   exit 0
 fi
 
@@ -54,21 +62,55 @@ fail=0
 for dump in "$CORPUS"/*.gs; do
   base=$(basename "$dump")
   name=${base%.gs}
-  for suffix in reference.png reference.json; do
-    [ -f "$CORPUS/$base.$suffix" ] || { echo "[pgs-regression] missing golden $base.$suffix"; fail=1; }
-  done
-  [ "$fail" = 0 ] || continue
-  rm -rf "$WORK/case" && mkdir -p "$WORK/case"
-  cp "$dump" "$WORK/case/"
-  cp "$CORPUS/$base.reference.png" "$CORPUS/$base.reference.json" "$WORK/case/"
-  if timeout 600 "$REPRO" --dir "$WORK/case" > "$WORK/case.log" 2>&1; then
-    if ls "$WORK/case"/*.fault.png >/dev/null 2>&1; then
-      echo "[pgs-regression] FAULT image written for $name"; fail=1
+  for mode in $MODES; do
+    tag=${mode%%:*}
+    rate=${mode##*:}
+    missing=0
+    for suffix in reference.png reference.json; do
+      [ -f "$CORPUS/$base.$tag.$suffix" ] || { echo "[pgs-regression] missing golden $base.$tag.$suffix"; missing=1; fail=1; }
+    done
+    [ "$missing" = 0 ] || continue
+
+    case_dir="$WORK/case-$name-$tag"
+    rm -rf "$case_dir" && mkdir -p "$case_dir"
+    cp "$dump" "$case_dir/"
+    cp "$CORPUS/$base.$tag.reference.png" "$CORPUS/$base.$tag.reference.json" "$case_dir/"
+    if timeout 600 "$REPRO" --dir "$case_dir" --ssaa "$rate" --reference-tag "$tag" > "$case_dir.log" 2>&1; then
+      if ls "$case_dir"/*.fault.png >/dev/null 2>&1; then
+        echo "[pgs-regression] FAULT image written for $name $tag"; fail=1
+      else
+        echo "[pgs-regression] PASS $name $tag"
+      fi
     else
-      echo "[pgs-regression] PASS $name"
+      echo "[pgs-regression] repro FAILED for $name $tag"; tail -10 "$case_dir.log"; fail=1
     fi
+  done
+
+  # Sensitivity check: a one-pixel x8 mutation must fail. This proves the audit is
+  # really bit-exact and cannot silently regenerate or tolerate a broken reference.
+  mut_dir="$WORK/mutate-$name"
+  rm -rf "$mut_dir" && mkdir -p "$mut_dir"
+  cp "$dump" "$mut_dir/"
+  cp "$CORPUS/$base.x8.reference.png" "$CORPUS/$base.x8.reference.json" "$mut_dir/"
+  MUTPNG="$mut_dir/$base.x8.reference.png" python3 - <<"PYMUT"
+import os
+from PIL import Image
+path = os.environ["MUTPNG"]
+im = Image.open(path).convert("RGBA")
+px = list(im.getpixel((0, 0)))
+px[0] ^= 1
+im.putpixel((0, 0), tuple(px))
+im.save(path)
+PYMUT
+  set +e
+  timeout 600 "$REPRO" --dir "$mut_dir" --ssaa 8 --reference-tag x8 > "$WORK/mutate-$name.log" 2>&1
+  mut_rc=$?
+  set -e
+  if [ "$mut_rc" = 0 ]; then
+    echo "[pgs-regression] FAIL: one-pixel reference mutation still passed for $name x8"
+    fail=1
   else
-    echo "[pgs-regression] repro FAILED for $name"; tail -10 "$WORK/case.log"; fail=1
+    echo "[pgs-regression] one-pixel mutation detected for $name x8"
   fi
 done
 
@@ -76,5 +118,5 @@ if [ "$fail" != 0 ]; then
   echo "[pgs-regression] FAIL"
   exit 1
 fi
-echo "[pgs-regression] PASS: all corpus cases match goldens"
+echo "[pgs-regression] PASS: all corpus cases match mode-specific goldens bit-exactly"
 ' 2>&1

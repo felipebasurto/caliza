@@ -48,6 +48,7 @@ def main() -> int:
     parser.add_argument("stage", type=pathlib.Path)
     parser.add_argument("--pkg", type=pathlib.Path)
     parser.add_argument("--expect-commit", help="exact commit hash required in SOURCE.txt")
+    parser.add_argument("--expect-pgs-commit", help="exact parallel-gs commit hash required in SOURCE.txt")
     args = parser.parse_args()
 
     stage = args.stage
@@ -75,6 +76,12 @@ def main() -> int:
             fail(errors, "SOURCE.txt lacks an exact clean build-commit line")
         elif args.expect_commit and commit_match.group(1) != args.expect_commit.lower():
             fail(errors, f"SOURCE.txt commit {commit_match.group(1)} does not match expected {args.expect_commit.lower()}")
+        if args.expect_pgs_commit:
+            pgs_match = re.search(r"^Parallel-GS commit: ([0-9a-f]{12,40})$", text, re.MULTILINE)
+            if not pgs_match:
+                fail(errors, "SOURCE.txt lacks an exact clean parallel-gs commit line")
+            elif pgs_match.group(1) != args.expect_pgs_commit.lower():
+                fail(errors, f"SOURCE.txt parallel-gs commit {pgs_match.group(1)} does not match expected {args.expect_pgs_commit.lower()}")
 
     bios_dir = stage / "bios"
     personal = bios_dir.is_dir()

@@ -67,7 +67,7 @@ done
 if [ -e spv/qword_clear.program.spv ]; then
   "$ISA/dumpisa" spv/qword_clear.program.spv spv/qword_clear.program.layout meta \
     > isa/meta.txt 2>&1 || echo "[isa-audit] WARN: meta-op capture failed"
-  grep -q "pipeline ok" isa/meta.txt || echo "[isa-audit] WARN: meta pipeline did not build"
+  grep -q "pipeline ok" isa/meta.txt || { echo "[isa-audit] meta pipeline did not build"; fail=1; }
 fi
 
 [ "$fail" = 0 ] || { echo "[isa-audit] compile failures present"; exit 1; }
@@ -75,7 +75,7 @@ fi
 # 4. Scan final ISA lines (indented mnemonics) for forbidden/suspect instructions.
 #    NIR pseudo-ops like @global_atomic_amd never appear at line start, so this
 #    pattern matches only real emitted machine instructions.
-scan() { grep -hE "^[[:space:]]+$2" isa/*.txt 2>/dev/null | wc -l | tr -d " "; }
+scan() { grep -hE "^[[:space:]]+([vs][0-9]+:[^=]*=[[:space:]]*)?$2" isa/*.txt 2>/dev/null | wc -l | tr -d " "; }
 flat=$(scan x "(flat|global|scratch)_[a-z0-9_]+")
 a64=$(scan x "(buffer|flat|global)_atomic_[a-z0-9_]*x2")
 fminmax=$(scan x "(buffer|flat|global|image)_atomic_(fmin|fmax|smin|smax|umin|umax)_?(f32|f64)?")
@@ -83,7 +83,7 @@ imgat=$(scan x "image_atomic[a-z0-9_]*")
 echo "[isa-audit] flat_or_global=$flat atomic64=$a64 atomic_minmax=$fminmax image_atomic=$imgat"
 if [ "$flat" != 0 ]; then
   echo "[isa-audit] FAIL: FLAT/GLOBAL/SCRATCH instructions present in final ISA"
-  grep -nHE "^[[:space:]]+(flat|global|scratch)_[a-z0-9_]+" isa/*.txt | head -20
+  grep -nHE "(flat|global|scratch)_[a-z0-9_]+" isa/*.txt | head -20
   exit 1
 fi
 echo "[isa-audit] PASS: zero FLAT-class instructions in final ISA"

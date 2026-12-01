@@ -80,6 +80,13 @@ def main() -> int:
         stage = make_stage(root / "commit-mismatch")
         ok &= expect("mismatched expected commit is rejected", run(stage, "--expect-commit", "fedcba987654"), 1, "does not match expected")
 
+        stage = make_stage(root / "pgs-good")
+        (stage / "SOURCE.txt").write_text((stage / "SOURCE.txt").read_text() + "Parallel-GS commit: aabbccddeeff\n")
+        ok &= expect("matching expected parallel-gs commit passes", run(stage, "--expect-pgs-commit", "aabbccddeeff"), 0, "PASS (redistributable BIOS-free build")
+
+        stage = make_stage(root / "pgs-missing")
+        ok &= expect("missing expected parallel-gs commit is rejected", run(stage, "--expect-pgs-commit", "aabbccddeeff"), 1, "parallel-gs commit")
+
         stage = make_stage(root / "missing-license")
         (stage / "licenses/libnfs-LGPL-2.1.txt").unlink()
         ok &= expect("missing LGPL license is rejected", run(stage), 1, "missing required file: licenses/libnfs-LGPL-2.1.txt")

@@ -51,7 +51,18 @@ else
 fi
 # CALIZA_BUILD_COMMIT overrides the commit probe for containerized worktree builds, where the
 # worktree's .git pointer targets a host path the container cannot see (git then says "unknown").
-build_commit="${CALIZA_BUILD_COMMIT:-$(git -C "$PCSX2" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
+build_commit="${CALIZA_BUILD_COMMIT:-$(git -C "$PCSX2" rev-parse HEAD 2>/dev/null || echo unknown)}"
+pgs_commit="${CALIZA_PGS_COMMIT:-}"
+if [[ "$mode" = package || "$mode" = upload ]]; then
+    if [[ ! "$build_commit" =~ ^[0-9a-f]{12,40}$ ]]; then
+        echo "[build-ps4] refusing to package without an exact 12+ hex Caliza commit (set CALIZA_BUILD_COMMIT)" >&2
+        exit 1
+    fi
+    if [ "$pgs" = 1 ] && [[ ! "$pgs_commit" =~ ^[0-9a-f]{12,40}$ ]]; then
+        echo "[build-ps4] refusing to package a paraLLEl-GS build without an exact 12+ hex parallel-gs commit (set CALIZA_PGS_COMMIT)" >&2
+        exit 1
+    fi
+fi
 build_tag="caliza-$build_commit"
 if [ -n "$(git -C "$PCSX2" status --porcelain 2>/dev/null)" ]; then
     build_commit="$build_commit + uncommitted changes"
@@ -178,6 +189,10 @@ if [ "$mode" = package ] || [ "$mode" = upload ]; then
         echo "Corresponding source: https://github.com/felipebasurto/caliza"
         echo "Upstream PCSX2 source: https://github.com/PCSX2/pcsx2"
         echo "Build commit: $build_commit"
+        if [ "$pgs" = 1 ]; then
+            echo "Parallel-GS source: https://github.com/Arntzen-Software/parallel-gs"
+            echo "Parallel-GS commit: $pgs_commit"
+        fi
     } > "$stage/SOURCE.txt"
     # BIOS files are never bundled by default. Setting CALIZA_PS4_BIOS_DIR is an explicit personal-build
     # opt-in; the implicit ~/pcsx2ps4-build/bios fallback was too easy to include accidentally.
@@ -202,7 +217,11 @@ EOF
     pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
         DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
         "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" | tail -1)"
-    python3 "$HERE/tools/validate_package_stage.py" "$stage" --pkg "$pkg" --expect-commit "$build_commit"
+    validator_extra=()
+    if [ "$pgs" = 1 ]; then
+        validator_extra+=(--expect-pgs-commit "$pgs_commit")
+    fi
+    python3 "$HERE/tools/validate_package_stage.py" "$stage" --pkg "$pkg" --expect-commit "$build_commit" "${validator_extra[@]}"
     echo "[build-ps4] package: $pkg ($(du -h "$pkg" | cut -f1))"
     # Optionally a copy elsewhere (CALIZA_PS4_PKG_DIR, e.g. a Windows folder): the current package, and the one it replaces
     # moved into backups/ with its date, keeping the last 5. Personal builds carry your BIOS: keep them to yourself.
