@@ -17,9 +17,24 @@ TOOLCHAIN=${TOOLCHAIN:-$HOME/cemups4/toolchain/ps4-deps.cmake}
 
 mkdir -p "$DEPS" "$BUILD"
 # A copy on the Linux side: the build reads thousands of headers, slow over /mnt.
-rsync -a --delete --exclude .git "$PGS_SRC"/ "$SRC"/
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --delete --exclude .git "$PGS_SRC"/ "$SRC"/
+else
+  rm -rf "$SRC" && mkdir -p "$SRC"
+  tar -C "$PGS_SRC" --exclude=.git -cf - . | tar -C "$SRC" -xf -
+fi
 
-cmake -S "$SRC" -B "$BUILD" -G Ninja \
+gen="Unix Makefiles"
+if command -v ninja >/dev/null 2>&1; then
+  gen="Ninja"
+fi
+
+cmake_extra=()
+if [ "${USE_CCACHE:-1}" != 0 ] && command -v ccache >/dev/null 2>&1; then
+  cmake_extra+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+fi
+
+cmake -S "$SRC" -B "$BUILD" -G "$gen" \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
   -DCMAKE_BUILD_TYPE=Release \
   -DPARALLEL_GS_STANDALONE=ON \
@@ -28,9 +43,10 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DGRANITE_INSTALL_TARGETS=OFF \
   -DGRANITE_VULKAN_DXGI_INTEROP=OFF \
   -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
-  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
+  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
+  "${cmake_extra[@]}"
 
-cmake --build "$BUILD" --target parallel-gs -j"$(nproc)"
+cmake --build "$BUILD" --target parallel-gs -j"${JOBS:-$(nproc)}"
 
 # The static libraries the eboot needs, in link order.
 find "$BUILD" -name 'libparallel-gs.a' -o -name 'libgranite-vulkan.a' -o -name 'libgranite-math.a' \

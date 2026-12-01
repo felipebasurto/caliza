@@ -36,7 +36,18 @@ run_args=(--rm --platform linux/arm64
     -e CCACHE_DIR=/ccache
     -e CALIZA_PS4_PKG_DIR=/out)
 
-for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH; do
+if [ -z "${CALIZA_BUILD_COMMIT:-}" ]; then
+    CALIZA_BUILD_COMMIT="$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)"
+fi
+if [ -n "${PGS_SRC:-}" ]; then
+    pgs_src_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PGS_SRC")"
+    run_args+=(-v "$pgs_src_real:/pgs-src:ro" -e PGS_SRC=/pgs-src)
+    if [ -z "${CALIZA_PGS_COMMIT:-}" ]; then
+        CALIZA_PGS_COMMIT="$(git -C "$pgs_src_real" rev-parse HEAD 2>/dev/null || true)"
+    fi
+fi
+
+for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH CALIZA_BUILD_COMMIT CALIZA_PGS_COMMIT REBUILD_PGS; do
     if [ -n "${!var+x}" ]; then
         run_args+=(-e "$var=${!var}")
     fi
@@ -64,6 +75,9 @@ ln -sfn /toolchain/root/pcsx2ps4-build/deps /root/pcsx2ps4-build/deps
 ln -sfn /toolchain/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu
 ln -sfn /toolchain/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
 cd /src
+if [ -n "${PGS_SRC:-}" ] && { [ "${REBUILD_PGS:-0}" = 1 ] || [ ! -s /build/pgs/libs.txt ]; }; then
+    PS4DEPS=/build/pgs-deps PGS_BUILD=/build/pgs bash ps4/build-pgs.sh
+fi
 exec bash ps4/build-ps4.sh "$1"
 '
 
