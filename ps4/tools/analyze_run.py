@@ -58,7 +58,19 @@ def main():
         print(f"segundos exigentes (<97%): {len(exigentes)}"
               + (f" | su media {st.mean([s[1] for s in exigentes]):.1f}%" if exigentes else ""))
         print(f"segundos holgados (>=99.5%): {len(holgados)}")
-        if exigentes:
+        # segundos a 0% sostenidos = pausa/emulacion detenida, no tirones: se excluyen del analisis
+        pausa = [s for s in speeds if s[1] < 1.0]
+        jugando = [s for s in speeds if s[1] >= 1.0]
+        if pausa:
+            print(f"segundos a ~0% (pausa o emulacion detenida): {len(pausa)} — excluidos del analisis de tirones")
+        if jugando:
+            exig_j = [s for s in jugando if s[1] < 97]
+            if exig_j != exigentes:
+                print(f"segundos exigentes JUGANDO (<97%, sin pausas): {len(exig_j)}"
+                      + (f" | su media {st.mean([s[1] for s in exig_j]):.1f}%" if exig_j else ""))
+            peor = min(jugando, key=lambda s: s[1])
+            print(f"peor segundo jugando: t+{peor[0]}s a {peor[1]:.0f}%")
+        elif exigentes:
             peor = min(speeds, key=lambda s: s[1])
             print(f"peor segundo: t+{peor[0]}s a {peor[1]:.0f}%")
     else:
@@ -103,20 +115,29 @@ def main():
     # --- timestamps gpu por pasada (flag pgsts) ---
     ts = []
     for l in boot + stderr:
-        m = re.search(r"\[pgs-ts\] (.+)", l)
+        m = re.search(r"\[pgs-ts\] gpu ms: (.+)", l)
         if m:
             ts.append(m.group(1))
     print("\n== GPU POR PASADA (pgsts) ==")
     if ts:
-        # agrega por nombre de fase: "shading 4.2ms binning 1.1ms ..."
+        # formato real: "[pgs-ts] gpu ms: shading=12.3 binning=4.5 ..." -> ms ACUMULADOS
+        # por ventana de ~50 vsyncs (~1 s). ms/frame = valor / frames_mostrados de esa ventana.
         acum = {}
         for row in ts:
-            for name, val in re.findall(r"([A-Za-z_]+)=([\d.]+)ms", row):
+            for name, val in re.findall(r"([a-z_]+)=([\d.]+)", row):
                 acum.setdefault(name, []).append(float(val))
+        print(f"ventanas con datos: {len(ts)} (valores = ms de GPU por ventana de ~1 s)")
         for name, vals in sorted(acum.items(), key=lambda kv: -st.mean(kv[1])):
-            print(f"{name}: {pct_stats(vals)} ms/frame")
-        total = sum(st.mean(v) for v in acum.values())
-        print(f"GPU total aprox por frame: {total:.1f} ms (PAL frame = 20ms; >20 = GPU-bound)")
+            print(f"  {name}: {pct_stats(vals)} ms/ventana")
+        if acum:
+            total = sum(st.mean(v) for v in acum.values())
+            print(f"  TOTAL GPU por ventana: {total:.0f} ms de cada ~1000 ms ({total/10:.0f}% del tiempo GPU)")
+            if total < 400:
+                print("  lectura: GPU muy holgada -> el SSAA alto probablemente entra; el cuello es CPU")
+            elif total < 800:
+                print("  lectura: GPU ocupada a medias -> SSAA 2x posible, 3x justo")
+            else:
+                print("  lectura: GPU cerca del limite -> subir SSAA costara velocidad")
     else:
         print("sin datos — activa /data/caliza/flags/pgsts y repite una sesion de combate")
 
@@ -153,7 +174,7 @@ def main():
 
     print("\n== VEREDICTO RAPIDO ==")
     if speeds and th:
-        exig = [s[1] for s in speeds if s[1] < 97]
+        exig = [s[1] for s in speeds if 1.0 <= s[1] < 97]
         wgs = st.mean([t[1] for t in th])
         if exig and wgs < 5:
             print("combate bajo de velocidad + EE sin esperas = cuello EE. Prueba 'CPU speed mode' fast o Auto-tune.")
