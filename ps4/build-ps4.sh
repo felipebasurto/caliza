@@ -33,7 +33,14 @@ fi
 echo "[build-ps4] compiling (NARROW=$narrow LTO=$lto ORBIS_ORDER=$order)"
 # paraLLEl-GS as a second renderer when ps4/build-pgs.sh has built its libraries.
 pgs=0
-[ -s "$PSB/pgs/libs.txt" ] && pgs=1 && echo "[build-ps4] with paraLLEl-GS"
+if [ -s "$PSB/pgs/libs.txt" ]; then
+    pgs=1
+    echo "[build-ps4] with paraLLEl-GS"
+else
+    echo "[build-ps4] WARNING: building WITHOUT paraLLEl-GS ($PSB/pgs/libs.txt missing or empty)."
+    echo "[build-ps4] WARNING: BT3 falls back to the hardware renderer silently. If that is not"
+    echo "[build-ps4] WARNING: intended, check CALIZA_PS4_BUILD points at the tree build-pgs.sh used."
+fi
 # CALIZA_BUILD_COMMIT overrides the commit probe for containerized worktree builds, where the
 # worktree's .git pointer targets a host path the container cannot see (git then says "unknown").
 build_commit="${CALIZA_BUILD_COMMIT:-$(git -C "$PCSX2" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
