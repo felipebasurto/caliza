@@ -33,6 +33,6 @@ run_py console_log_analyzer ps4/tools/test_analyze_console_logs.py
 run_py run_analyzer ps4/tools/test_analyze_run.py
 run_py console_smoke_runner ps4/tools/test_smoke_console.py
 echo '== shell_tool_syntax =='
-bash -n "$ROOT/ps4/build-ps4.sh" "$ROOT/ps4/make-pkg.sh" "$ROOT/ps4/tools/collect-console-logs.sh" "$ROOT/ps4/tools/measure_pgs_shader_stats.sh"
+bash -n "$ROOT/ps4/build-ps4.sh" "$ROOT/ps4/make-pkg.sh" "$ROOT/ps4/tools/collect-console-logs.sh" "$ROOT/ps4/tools/measure_pgs_shader_stats.sh" "$ROOT/ps4/tools/test_spu2mix_harness.sh"
 echo 'shell syntax: PASS'
 echo "host test binaries: $OUT"

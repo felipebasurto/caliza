@@ -1,0 +1,7 @@
+full_reverb_voices seed=1 samples=4096 hash=e2fd807cafbd4944 ns_per_sample=omitted irq=26/26 dmairq=1/1
+noise_cache_release seed=2 samples=3072 hash=c94a99f75bee671b ns_per_sample=omitted irq=6/6 dmairq=0/0
+dry_input_external seed=3 samples=2048 hash=cc094f53b8880966 ns_per_sample=omitted irq=4/4 dmairq=1/1
+reverb_sparse_release seed=4 samples=2048 hash=d93c11760269266d ns_per_sample=omitted irq=0/26 dmairq=0/0
+cdda_hifi_input seed=5 samples=1024 hash=3ab62247e24ae9bd ns_per_sample=omitted irq=2/0 dmairq=1/1
+bypass_input_irq seed=6 samples=1024 hash=8465dcbb7f0efcfa ns_per_sample=omitted irq=2/2 dmairq=1/1
+combined=f9c8c8bcc3fe4711
