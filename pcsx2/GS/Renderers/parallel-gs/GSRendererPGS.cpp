@@ -321,6 +321,16 @@ static ParsedSuperSampling parse_super_sampling_options(u8 super_sampling)
 
 #ifdef ORBIS_VULKAN
 extern bool OrbisFlag(const char* name);
+
+// PS4 port: flags/pgsts turns on parallel-gs's own GPU timestamps (per render pass), logged in
+// the [pgs] stats line as ms per window. The query consumption is non-blocking by design, so a
+// winsys that never signals them cannot hang the GS thread (it only grows the pending deque
+// slowly, which is acceptable for a diagnostic flag). Needs proper testing on the console.
+static bool pgs_gpu_timestamps_enabled()
+{
+	static const bool enabled = OrbisFlag("pgsts");
+	return enabled;
+}
 #endif
 
 bool GSRendererPGS::Init()
@@ -389,6 +399,22 @@ bool GSRendererPGS::Init()
 void GSRendererPGS::Reset(bool /*hardware_reset*/)
 {
 	iface.reset_context_state();
+
+#ifdef ORBIS_VULKAN
+	if (pgs_gpu_timestamps_enabled())
+	{
+		DebugMode dbg = {};
+		dbg.timestamps = true;
+		iface.set_debug_mode(dbg);
+		static bool s_pgsts_logged = false;
+		if (!s_pgsts_logged)
+		{
+			s_pgsts_logged = true;
+			std::printf("[pgs] GPU timestamps enabled (flags/pgsts)\n");
+			std::fflush(stdout);
+		}
+	}
+#endif
 }
 
 #ifdef ORBIS_VULKAN
@@ -680,6 +706,27 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	{
 		std::printf("[pgs] last %u vsyncs: shown=%u (with game image %u) skipped_dup=%u begin_frame_failed=%u render_passes=%u | total shown %llu\n",
 			s_pgs_vs, s_pgs_shown, s_pgs_shown - s_pgs_noimg, s_pgs_skip, s_pgs_nobegin, s_pgs_rp, (unsigned long long)s_pgs_total_shown);
+		if (pgs_gpu_timestamps_enabled())
+		{
+			// GPU ms per pass over the window (accumulated counters, diffed). If the winsys never
+			// signals timestamps these stay 0.0, which is itself the diagnostic.
+			static double s_prev[int(TimestampType::Count)] = {};
+			double cur[int(TimestampType::Count)];
+			for (int i = 0; i < int(TimestampType::Count); i++)
+				cur[i] = iface.get_accumulated_timestamps(TimestampType(i));
+			std::printf("[pgs-ts] gpu ms: shading=%.1f binning=%.1f tri=%.1f upload=%.1f copy=%.1f sync=%.1f palette=%.1f readback=%.1f vsync=%.1f\n",
+				(cur[int(TimestampType::Shading)] - s_prev[int(TimestampType::Shading)]) * 1000.0,
+				(cur[int(TimestampType::Binning)] - s_prev[int(TimestampType::Binning)]) * 1000.0,
+				(cur[int(TimestampType::TriangleSetup)] - s_prev[int(TimestampType::TriangleSetup)]) * 1000.0,
+				(cur[int(TimestampType::TextureUpload)] - s_prev[int(TimestampType::TextureUpload)]) * 1000.0,
+				(cur[int(TimestampType::CopyVRAM)] - s_prev[int(TimestampType::CopyVRAM)]) * 1000.0,
+				(cur[int(TimestampType::SyncHostToVRAM)] - s_prev[int(TimestampType::SyncHostToVRAM)]) * 1000.0,
+				(cur[int(TimestampType::PaletteUpdate)] - s_prev[int(TimestampType::PaletteUpdate)]) * 1000.0,
+				(cur[int(TimestampType::Readback)] - s_prev[int(TimestampType::Readback)]) * 1000.0,
+				(cur[int(TimestampType::VSync)] - s_prev[int(TimestampType::VSync)]) * 1000.0);
+			for (int i = 0; i < int(TimestampType::Count); i++)
+				s_prev[i] = cur[i];
+		}
 		std::fflush(stdout);
 		s_pgs_vs = s_pgs_rp = s_pgs_noimg = s_pgs_nobegin = s_pgs_shown = s_pgs_skip = 0;
 	}
