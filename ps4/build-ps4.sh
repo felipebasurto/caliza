@@ -30,6 +30,14 @@ if [ "$order" != none ] && [ "${order#/}" = "$order" ]; then
     order="$PWD/$order"
 fi
 
+# The parallel-gs includes default to $PS4DEPS/parallel-gs (Makefile.ps4), a path inside the
+# container layer that vanishes when the container is recreated. The real source is the
+# host-mounted tree; keep an idempotent symlink so incremental builds never lose it.
+if [ ! -e "$HOME/pcsx2ps4-build/deps/parallel-gs/gs/gs_interface.hpp" ] && [ -f /work/ideas/parallel-gs/gs/gs_interface.hpp ]; then
+    mkdir -p "$HOME/pcsx2ps4-build/deps"
+    ln -sfn /work/ideas/parallel-gs "$HOME/pcsx2ps4-build/deps/parallel-gs"
+fi
+
 echo "[build-ps4] compiling (NARROW=$narrow LTO=$lto ORBIS_ORDER=$order)"
 # paraLLEl-GS as a second renderer when ps4/build-pgs.sh has built its libraries.
 pgs=0
