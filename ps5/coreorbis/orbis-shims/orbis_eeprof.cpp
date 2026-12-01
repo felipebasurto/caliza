@@ -11,8 +11,8 @@
 //    with their PS2 PC, VU0/VU1 micro programs, VIF unpackers, dispatchers and the SW
 //    renderer's code. Those registrations are logged with their host ranges, so a sample in
 //    recompiled code maps back to a PS2 block.
-//  - A writer thread appends samples and registrations to /data/caliza/eeprof.bin every few
-//    seconds, so no file I/O runs on the EE thread.
+//  - A writer thread appends samples and registrations to a session-unique eeprof-<date>-<pid>.bin
+//    in logs/ every few seconds, so no file I/O runs on the EE thread.
 //  - Each [load] line is followed by "[eeprof] n=<samples so far>", which ties each second's
 //    samples to its [perf]/[load] figures.
 // The analysis is offline (tools/eeprof.py in the port). vk-285-12: opt-in, a file
@@ -56,6 +56,7 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include <string>
 #include <vector>
 
 extern std::atomic<int> g_orbis_ee_waiting; // pcsx2/MTGS.cpp
@@ -146,6 +147,7 @@ struct ProfileSession
 	uint64_t thread_stack = 0;
 	uint64_t stack_lo = 0;
 	uint64_t stack_hi = 0;
+	std::string output_path;
 	std::vector<JitEntry> jit_pending;
 };
 
@@ -420,14 +422,35 @@ void Flush(ProfileSession& sess, FILE* f, uint32_t& written, uint32_t& lib_writt
 	std::fflush(f);
 }
 
+// One profile file per session. The old fixed eeprof.bin was overwritten every run,
+// which made it impossible to compare combat and menu windows after another test boot.
+// Include the process id as well as wall time because the console may re-exec twice in
+// the same second. We intentionally do not delete old profiles: they are opt-in evidence.
+std::string MakeSessionProfilePath(int mode)
+{
+	const char* base = ModePath(mode);
+	char stem[32] = {};
+	std::snprintf(stem, sizeof(stem), "%s", base);
+	char* dot = std::strrchr(stem, '.');
+	if (dot)
+		*dot = '\0';
+	time_t now = time(nullptr);
+	struct tm tm_now = {};
+	localtime_r(&now, &tm_now);
+	char name[96];
+	std::snprintf(name, sizeof(name), "%s-%04d%02d%02d-%02d%02d%02d-p%d.bin", stem,
+		tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
+		tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, static_cast<int>(getpid()));
+	return OrbisLogPath(name);
+}
+
 void* WriterThread(void* arg)
 {
 	ProfileSession& sess = *static_cast<ProfileSession*>(arg);
 #ifdef ORBIS_PS4
 	scePthreadSetprio(pthread_self(), 740);
 #endif
-	const std::string out = OrbisLogPath(ModePath(sess.mode)); // vk-285-33
-	const char* const path = out.c_str();
+	const char* const path = sess.output_path.c_str();
 	FILE* f = std::fopen(path, "wb");
 	if (!f)
 	{
@@ -559,6 +582,7 @@ void StartOnThisThread(int mode)
 		std::fflush(stdout);
 		return;
 	}
+	sess.output_path = MakeSessionProfilePath(mode);
 	sess.running.store(true, std::memory_order_relaxed);
 	pthread_t writer, sampler;
 	const int rw = pthread_create(&writer, nullptr, WriterThread, &sess);
@@ -573,7 +597,7 @@ void StartOnThisThread(int mode)
 	std::printf("[%s] start: %s thread %#llx, code %p + %#x, eboot fn %p, every %ld us, writer %d sampler %d -> %s\n",
 		ModeTag(mode), ModeName(mode), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(sess.target)),
 		SysMemory::GetCodePtr(0), HostMemoryMap::CodeSize, reinterpret_cast<void*>(&OrbisEEProfStart), kPeriodUs, rw, rs,
-		OrbisLogPath(ModePath(mode)).c_str());
+		sess.output_path.c_str());
 	std::fflush(stdout);
 }
 } // namespace

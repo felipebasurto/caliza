@@ -76,13 +76,54 @@ def main():
     else:
         print("sin lineas eecy (¿la sesion fue muy corta?)")
 
+    # Las lineas [pgs], [pgs-ts] y [threads] no llevan timestamp propio. Se recorre boot.log
+    # en orden y se marca si caen dentro de una pausa. Ademas, la primera ventana tras
+    # "vm resumed" cubre vsyncs anteriores a la reanudacion (el contador es de 50 vsyncs),
+    # asi que tambien se excluye para no atribuir el menu de pausa al combate.
+    paused = False
+    exclude_next_pgs_window = False
+    exclude_next_thread = False
+    current_pgs_window_excluded = False
+    line_state = []
+    pause_stats = {"pgs_windows": 0, "threads": 0}
+    for l in boot:
+        if "[pause] opened" in l:
+            paused = True
+        elif "[pause] vm resumed" in l:
+            paused = False
+            exclude_next_pgs_window = True
+            exclude_next_thread = True
+
+        pgs_window = "[pgs] last " in l
+        pgs_ts = "[pgs-ts]" in l
+        thread_line = "[threads]" in l
+        excluded = False
+        if pgs_window:
+            excluded = paused or exclude_next_pgs_window
+            exclude_next_pgs_window = False
+            current_pgs_window_excluded = excluded
+            if excluded:
+                pause_stats["pgs_windows"] += 1
+        elif pgs_ts:
+            excluded = paused or current_pgs_window_excluded
+        elif thread_line:
+            excluded = paused or exclude_next_thread
+            exclude_next_thread = False
+            if excluded:
+                pause_stats["threads"] += 1
+        line_state.append((l, excluded))
+
     # --- cargas de hilos ---
     th = []
-    for l in boot:
+    th_excluded = 0
+    for l, excluded in line_state:
         if "[threads]" not in l:
             continue
         m = re.search(r"gs_idle_ms=([\d.]+).*?ee_waitgs_ms=([\d.]+).*?ee_ringfull_ms=([\d.]+).*?ee_waitvu_ms=([\d.]+).*?ee_vuring_ms=([\d.]+)", l)
         if m:
+            if excluded:
+                th_excluded += 1
+                continue
             th.append(tuple(float(x) for x in m.groups()))
     print("\n== HILOS (ms por segundo) ==")
     if th:
@@ -95,13 +136,19 @@ def main():
         if wgs < 5:
             print("lectura: el EE casi no espera al GS -> si la velocidad baja, el cuello es el propio EE (CPU) o la GPU")
     else:
-        print("sin lineas [threads]")
+        print("sin lineas [threads] fuera de pausa")
+    if th_excluded:
+        print(f"muestras de hilos excluidas por pausa/transicion: {th_excluded}")
 
     # --- pgs por ventana ---
     pgs = []
-    for l in boot:
+    pgs_excluded = 0
+    for l, excluded in line_state:
         m = re.search(r"\[pgs\] last (\d+) vsyncs: shown=(\d+).*?render_passes=(\d+)", l)
         if m:
+            if excluded:
+                pgs_excluded += 1
+                continue
             pgs.append(tuple(int(x) for x in m.groups()))
     print("\n== PGS ==")
     if pgs:
@@ -110,14 +157,28 @@ def main():
         print(f"ventanas: {len(pgs)} | render_passes/vsync media {st.mean(rp):.1f} max {max(rp):.1f}")
         print(f"shown/vsync media {st.mean(sh):.2f} (0.5 = cap interno 25fps en PAL50, 1.0 = 50fps)")
     else:
-        print("sin lineas [pgs] (¿renderer hardware o sesion corta?)")
+        print("sin lineas [pgs] fuera de pausa (¿renderer hardware o sesion corta?)")
+    if pgs_excluded:
+        print(f"ventanas PGS excluidas por pausa/transicion: {pgs_excluded}")
 
     # --- timestamps gpu por pasada (flag pgsts) ---
     ts = []
-    for l in boot + stderr:
+    ts_excluded = 0
+    for l, excluded in line_state:
         m = re.search(r"\[pgs-ts\] gpu ms: (.+)", l)
         if m:
+            if excluded:
+                ts_excluded += 1
+                continue
             ts.append(m.group(1))
+    # Normalmente [pgs-ts] va a stdout/boot.log. Si aparece en stderr no hay orden compartido
+    # para cruzarlo con las pausas; se conserva y se dice explicitamente.
+    ts_stderr = []
+    for l in stderr:
+        m = re.search(r"\[pgs-ts\] gpu ms: (.+)", l)
+        if m:
+            ts_stderr.append(m.group(1))
+    ts.extend(ts_stderr)
     print("\n== GPU POR PASADA (pgsts) ==")
     if ts:
         # formato real: "[pgs-ts] gpu ms: shading=12.3 binning=4.5 ..." -> ms ACUMULADOS
@@ -139,7 +200,11 @@ def main():
             else:
                 print("  lectura: GPU cerca del limite -> subir SSAA costara velocidad")
     else:
-        print("sin datos — activa /data/caliza/flags/pgsts y repite una sesion de combate")
+        print("sin datos fuera de pausa — activa /data/caliza/flags/pgsts y repite una sesion de combate")
+    if ts_excluded:
+        print(f"ventanas pgsts excluidas por pausa/transicion: {ts_excluded}")
+    if ts_stderr:
+        print(f"aviso: {len(ts_stderr)} ventanas pgsts venian por stderr y no se pueden cruzar con pausas")
 
     # --- stalls de compilacion y cache ---
     stalls = [l for l in stderr + boot if "Stalled" in l]

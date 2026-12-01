@@ -11,7 +11,11 @@
 #include "VMManager.h"
 #include "command_buffer.hpp"
 #include <cerrno>
+#include <atomic>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
+#include <thread>
 
 // Workaround because msbuild is broken when mixing C and C++ it seems ...
 #ifdef _MSC_VER
@@ -233,8 +237,8 @@ static bool pgs_pipeline_cache_enabled()
 }
 
 // Size of the last blob written (or loaded), so the periodic check only writes when this
-// session compiled something new.
-static size_t s_pgs_cache_saved_size = 0;
+// session compiled something new. The writer thread updates it only after the rename succeeds.
+static std::atomic<size_t> s_pgs_cache_saved_size{0};
 
 static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 {
@@ -259,7 +263,7 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 	// session compiles is recorded and there would never be anything to save.
 	if (dev.init_pipeline_cache(data.empty() ? nullptr : data.data(), data.size()))
 	{
-		s_pgs_cache_saved_size = dev.get_pipeline_cache_size();
+		s_pgs_cache_saved_size.store(dev.get_pipeline_cache_size(), std::memory_order_relaxed);
 		std::printf("[pgs] pipeline cache: %s, %zu bytes in %s\n", data.empty() ? "starting fresh" : "loaded", data.size(),
 			path.c_str());
 	}
@@ -268,35 +272,132 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 	std::fflush(stdout);
 }
 
-static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
+// vkGetPipelineCacheData is inherently racy while compile threads add variants: the size can
+// grow between the size query and the data query. Retry a few times with a fresh size instead
+// of dropping the whole save ("Failed to get pipeline cache data" in Granite otherwise).
+static bool pgs_snapshot_pipeline_cache(Vulkan::Device &dev, std::vector<u8> &data, size_t &size)
 {
-	if (!pgs_pipeline_cache_enabled())
-		return;
-	const size_t size = dev.get_pipeline_cache_size();
-	if (size == 0 || size > 64 * 1024 * 1024 || size == s_pgs_cache_saved_size)
-		return;
-	std::vector<u8> data(size, 0);
-	if (!dev.get_pipeline_cache_data(data.data(), size))
-		return;
+	for (unsigned attempt = 0; attempt < 4; attempt++)
+	{
+		size = dev.get_pipeline_cache_size();
+		if (size == 0 || size > 64 * 1024 * 1024 || size == s_pgs_cache_saved_size.load(std::memory_order_relaxed))
+			return false;
+
+		data.assign(size, 0);
+		if (dev.get_pipeline_cache_data(data.data(), size))
+			return true;
+	}
+	std::printf("[pgs] pipeline cache: snapshot did not stabilize; save skipped\n");
+	std::fflush(stdout);
+	return false;
+}
+
+static bool pgs_write_cache_file(const std::vector<u8> &data)
+{
 	const std::string path = pgs_pipeline_cache_path();
 	const std::string tmp = path + ".tmp";
 	FILE *f = std::fopen(tmp.c_str(), "wb");
 	if (!f)
-		return;
+		return false;
 	const bool write_ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
 	if (std::fclose(f) != 0 || !write_ok)
 	{
 		std::remove(tmp.c_str());
-		return;
+		return false;
 	}
-	if (std::rename(tmp.c_str(), path.c_str()) == 0)
+	return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// The blob can be tens of MiB. The GS thread only snapshots it into memory; the file write,
+// close and atomic rename happen here so disk latency does not become GS/renderer latency.
+// The object is intentionally leaked: the process may exit through the console's re-exec path
+// without running the renderer destructor, and a detached writer must never use a destroyed
+// condition variable. Saves are infrequent (about once per 30 s, only when the blob changed).
+struct PGSPipelineCacheWriter
+{
+	PGSPipelineCacheWriter()
 	{
-		s_pgs_cache_saved_size = size;
-		std::printf("[pgs] pipeline cache: saved %zu bytes (%s)\n", size, why);
+		std::thread([this]() { Run(); }).detach();
 	}
-	else
-		std::printf("[pgs] pipeline cache: rename to %s failed (errno %d)\n", path.c_str(), errno);
-	std::fflush(stdout);
+
+	void Submit(std::vector<u8> &&data, const char *reason)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		pending = std::move(data);
+		why = reason ? reason : "new pipelines";
+		has_pending = true;
+		cv.notify_one();
+	}
+
+	void WaitIdle()
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		done_cv.wait(lock, [this]() { return !has_pending && !active; });
+	}
+
+	void Run()
+	{
+		for (;;)
+		{
+			std::vector<u8> data;
+			std::string reason;
+			{
+				std::unique_lock<std::mutex> lock(mutex);
+				cv.wait(lock, [this]() { return has_pending; });
+				data = std::move(pending);
+				pending.clear();
+				reason = why;
+				has_pending = false;
+				active = true;
+			}
+
+			const bool ok = pgs_write_cache_file(data);
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				active = false;
+				if (ok)
+					s_pgs_cache_saved_size.store(data.size(), std::memory_order_relaxed);
+				done_cv.notify_all();
+			}
+			if (ok)
+				std::printf("[pgs] pipeline cache: saved %zu bytes (%s)\n", data.size(), reason.c_str());
+			else
+				std::printf("[pgs] pipeline cache: write or rename failed (%s, errno %d)\n", reason.c_str(), errno);
+			std::fflush(stdout);
+		}
+	}
+
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::condition_variable done_cv;
+	std::vector<u8> pending;
+	std::string why;
+	bool has_pending = false;
+	bool active = false;
+};
+
+static PGSPipelineCacheWriter &pgs_cache_writer()
+{
+	static PGSPipelineCacheWriter *writer = new PGSPipelineCacheWriter();
+	return *writer;
+}
+
+static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
+{
+	if (!pgs_pipeline_cache_enabled())
+		return;
+	std::vector<u8> data;
+	size_t size = 0;
+	if (!pgs_snapshot_pipeline_cache(dev, data, size) || size == s_pgs_cache_saved_size.load(std::memory_order_relaxed))
+		return;
+	pgs_cache_writer().Submit(std::move(data), why);
+}
+
+static void pgs_wait_pipeline_cache_writes()
+{
+	if (!pgs_pipeline_cache_enabled())
+		return;
+	pgs_cache_writer().WaitIdle();
 }
 #endif
 
@@ -445,6 +546,7 @@ GSRendererPGS::~GSRendererPGS()
 	// PS4 port: keep the pipelines this session compiled for the next boot. Vulkan object
 	// teardown happens after this in the member destructors, so the device is still valid.
 	pgs_save_pipeline_cache(wsi.get_device(), "renderer closed");
+	pgs_wait_pipeline_cache_writes();
 }
 #endif
 
