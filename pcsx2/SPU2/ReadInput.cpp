@@ -8,6 +8,8 @@
 #include "SPU2/defs.h"
 #include "SPU2/spu2.h"
 
+#include <cstring>
+
 // Core 0 Input is "SPDIF mode" - Source audio is AC3 compressed.
 
 // Core 1 Input is "CDDA mode" - Source audio data is 32 bits.
@@ -24,9 +26,11 @@ StereoOut32 V_Core::ReadInput_HiFi()
 
 	const u16 ReadIndex = (OutPos * 2) & 0x1FF;
 
-	StereoOut32 retval(
-		(s32&)(*GetMemPtr(0x2000 + (Index << 10) + ReadIndex)),
-		(s32&)(*GetMemPtr(0x2200 + (Index << 10) + ReadIndex)));
+	s32 left = 0;
+	s32 right = 0;
+	std::memcpy(&left, GetMemPtr(0x2000 + (Index << 10) + ReadIndex), sizeof(left));
+	std::memcpy(&right, GetMemPtr(0x2200 + (Index << 10) + ReadIndex), sizeof(right));
+	StereoOut32 retval(left, right);
 
 	if (Index == 1)
 	{
@@ -86,7 +90,7 @@ StereoOut32 V_Core::ReadInput_HiFi()
 
 StereoOut32 V_Core::ReadInput()
 {
-	StereoOut32 retval;
+	StereoOut32 retval = StereoOut32::Empty;
 	u16 ReadIndex = OutPos;
 
 	for (int i = 0; i < 2; i++)

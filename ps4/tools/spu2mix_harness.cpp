@@ -3,6 +3,7 @@
 
 #include "SPU2/defs.h"
 #include "MemoryTypes.h"
+#include "IopHw.h"
 
 #include <chrono>
 #include <cinttypes>
@@ -40,7 +41,10 @@ V_VolumeSlideLR V_VolumeSlideLR::Max(0x3FFF, 0x7FFF);
 
 static u32 g_irq_calls[2];
 static u32 g_dma_irq_calls[2];
+static u32 g_iop_irq_calls;
+static bool g_dma_irq_pending[2];
 static uint64_t g_output_hash;
+static uint64_t g_event_hash;
 static bool g_capture_output;
 
 static constexpr uint64_t FNV_OFFSET = 14695981039346656037ull;
@@ -81,6 +85,18 @@ static inline void hash_bytes(uint64_t& h, const void* data, size_t size)
 		hash_byte(h, p[i]);
 }
 
+static inline void hash_irq_event(uint8_t type, int core)
+{
+	hash_byte(g_event_hash, type);
+	hash_byte(g_event_hash, uint8_t(core));
+	hash_u32(g_event_hash, Cycles);
+	hash_u16(g_event_hash, OutPos);
+	hash_u16(g_event_hash, InputPos);
+	hash_u16(g_event_hash, Spdif.Info);
+	hash_u32(g_event_hash, core ? HW_DMA7_MADR : HW_DMA4_MADR);
+	hash_u32(g_event_hash, core ? HW_DMA7_CHCR : HW_DMA4_CHCR);
+}
+
 void spu2Output(StereoOut32 out)
 {
 	if (g_capture_output)
@@ -90,9 +106,36 @@ void spu2Output(StereoOut32 out)
 	}
 }
 
-void spu2Irq() {}
-void spu2DMA4Irq() { g_dma_irq_calls[0]++; }
-void spu2DMA7Irq() { g_dma_irq_calls[1]++; }
+void spu2Irq()
+{
+	g_iop_irq_calls++;
+}
+
+static void dma_irq(int core)
+{
+	g_dma_irq_calls[core]++;
+	hash_irq_event(2, core);
+
+	V_Core& thiscore = Cores[core];
+	if (thiscore.DmaMode)
+		thiscore.Regs.STATX |= 0x80;
+	thiscore.Regs.STATX &= ~0x400;
+	thiscore.TSA = thiscore.ActiveTSA;
+
+	u32& chcr = core ? HW_DMA7_CHCR : HW_DMA4_CHCR;
+	if (chcr & 0x01000000)
+		chcr &= ~0x01000000;
+}
+
+void spu2DMA4Irq()
+{
+	dma_irq(0);
+}
+
+void spu2DMA7Irq()
+{
+	dma_irq(1);
+}
 
 namespace SPU2
 {
@@ -104,12 +147,19 @@ bool IsRunningPSXMode()
 
 void SetIrqCall(int core)
 {
-	g_irq_calls[core & 1]++;
+	core &= 1;
+	if (!(Spdif.Info & (4 << core)) && Cores[core].IRQEnable)
+	{
+		Spdif.Info |= (4 << core);
+		g_irq_calls[core]++;
+		hash_irq_event(1, core);
+		spu2Irq();
+	}
 }
 
 void SetIrqCallDMA(int core)
 {
-	g_dma_irq_calls[core & 1]++;
+	g_dma_irq_pending[core & 1] = true;
 }
 
 void V_Core::AutoDMAReadBuffer(int)
@@ -305,8 +355,18 @@ static void setup_scenario(const Scenario& sc)
 	PlayMode = sc.playmode;
 	g_irq_calls[0] = g_irq_calls[1] = 0;
 	g_dma_irq_calls[0] = g_dma_irq_calls[1] = 0;
+	g_iop_irq_calls = 0;
+	g_dma_irq_pending[0] = g_dma_irq_pending[1] = false;
 	g_output_hash = FNV_OFFSET;
+	g_event_hash = FNV_OFFSET;
 	g_capture_output = true;
+
+	HW_DMA4_MADR = 0x100000 + sc.seed * 0x40;
+	HW_DMA7_MADR = 0x180000 + sc.seed * 0x40;
+	HW_DMA4_TADR = HW_DMA4_MADR + 0x800;
+	HW_DMA7_TADR = HW_DMA7_MADR + 0x800;
+	HW_DMA4_CHCR = sc.input_dma_progress ? 0x01000000 : 0;
+	HW_DMA7_CHCR = sc.input_dma_progress ? 0x01000000 : 0;
 
 	Rng rng(0x123456789abcdef0ull + sc.seed);
 
@@ -323,6 +383,7 @@ static void setup_scenario(const Scenario& sc)
 		core.NoiseClk = uint8_t((sc.seed + c * 11) & 0x3f);
 		core.NoiseOut = 0x5a5a + c * 977;
 		core.InputDataTransferred = sc.input_dma_progress ? 0x20 + c * 0x11 : 0;
+		core.TSA = core.ActiveTSA = c ? 0x5000 : 0x4000;
 		core.MasterVol.Left.RegSet(0x2800 + c * 0x120);
 		core.MasterVol.Right.RegSet(0x2a00 + c * 0x100);
 		core.ExtVol = V_VolumeLR(0x5000 - c * 0x300);
@@ -443,6 +504,67 @@ static void hash_volume_slide(uint64_t& h, const V_VolumeSlide& v)
 	hash_s32(h, v.Value);
 }
 
+static void hash_core_gate(uint64_t& h, const V_CoreGates& gate)
+{
+	hash_s32(h, gate.InpL);
+	hash_s32(h, gate.InpR);
+	hash_s32(h, gate.SndL);
+	hash_s32(h, gate.SndR);
+	hash_s32(h, gate.ExtL);
+	hash_s32(h, gate.ExtR);
+}
+
+static void hash_core_regs(uint64_t& h, const V_CoreRegs& regs)
+{
+	hash_u32(h, regs.PMON);
+	hash_u32(h, regs.NON);
+	hash_u32(h, regs.VMIXL);
+	hash_u32(h, regs.VMIXR);
+	hash_u32(h, regs.VMIXEL);
+	hash_u32(h, regs.VMIXER);
+	hash_u32(h, regs.ENDX);
+	hash_u16(h, regs.MMIX);
+	hash_u16(h, regs.STATX);
+	hash_u16(h, regs.ATTR);
+	hash_u16(h, regs._1AC);
+}
+
+static void hash_reverb_regs(uint64_t& h, const V_Reverb& r)
+{
+	hash_s16(h, r.IN_COEF_L);
+	hash_s16(h, r.IN_COEF_R);
+	hash_u32(h, r.APF1_SIZE);
+	hash_u32(h, r.APF2_SIZE);
+	hash_s16(h, r.APF1_VOL);
+	hash_s16(h, r.APF2_VOL);
+	hash_u32(h, r.SAME_L_SRC);
+	hash_u32(h, r.SAME_R_SRC);
+	hash_u32(h, r.DIFF_L_SRC);
+	hash_u32(h, r.DIFF_R_SRC);
+	hash_u32(h, r.SAME_L_DST);
+	hash_u32(h, r.SAME_R_DST);
+	hash_u32(h, r.DIFF_L_DST);
+	hash_u32(h, r.DIFF_R_DST);
+	hash_s16(h, r.IIR_VOL);
+	hash_s16(h, r.WALL_VOL);
+	hash_u32(h, r.COMB1_L_SRC);
+	hash_u32(h, r.COMB1_R_SRC);
+	hash_u32(h, r.COMB2_L_SRC);
+	hash_u32(h, r.COMB2_R_SRC);
+	hash_u32(h, r.COMB3_L_SRC);
+	hash_u32(h, r.COMB3_R_SRC);
+	hash_u32(h, r.COMB4_L_SRC);
+	hash_u32(h, r.COMB4_R_SRC);
+	hash_s16(h, r.COMB1_VOL);
+	hash_s16(h, r.COMB2_VOL);
+	hash_s16(h, r.COMB3_VOL);
+	hash_s16(h, r.COMB4_VOL);
+	hash_u32(h, r.APF1_L_DST);
+	hash_u32(h, r.APF1_R_DST);
+	hash_u32(h, r.APF2_L_DST);
+	hash_u32(h, r.APF2_R_DST);
+}
+
 static void hash_state(uint64_t& h)
 {
 	hash_u16(h, OutPos);
@@ -453,6 +575,26 @@ static void hash_state(uint64_t& h)
 	hash_u32(h, g_irq_calls[1]);
 	hash_u32(h, g_dma_irq_calls[0]);
 	hash_u32(h, g_dma_irq_calls[1]);
+	hash_u32(h, g_iop_irq_calls);
+	hash_u32(h, g_dma_irq_pending[0]);
+	hash_u32(h, g_dma_irq_pending[1]);
+	hash_u32(h, uint32_t(g_event_hash));
+	hash_u32(h, uint32_t(g_event_hash >> 32));
+	hash_u16(h, Spdif.Out);
+	hash_u16(h, Spdif.Info);
+	hash_u16(h, Spdif.Unknown1);
+	hash_u16(h, Spdif.Mode);
+	hash_u16(h, Spdif.Media);
+	hash_u16(h, Spdif.Unknown2);
+	hash_u16(h, Spdif.Protection);
+	hash_u32(h, HW_DMA4_MADR);
+	hash_u32(h, HW_DMA4_BCR);
+	hash_u32(h, HW_DMA4_CHCR);
+	hash_u32(h, HW_DMA4_TADR);
+	hash_u32(h, HW_DMA7_MADR);
+	hash_u32(h, HW_DMA7_BCR);
+	hash_u32(h, HW_DMA7_CHCR);
+	hash_u32(h, HW_DMA7_TADR);
 	hash_bytes(h, _spu2mem, sizeof(_spu2mem));
 
 	for (int c = 0; c < 2; c++)
@@ -474,18 +616,26 @@ static void hash_state(uint64_t& h)
 		hash_u32(h, core.NoiseClk);
 		hash_u32(h, core.NoiseCnt);
 		hash_u32(h, core.NoiseOut);
+		hash_u32(h, core.TSA);
+		hash_u32(h, core.ActiveTSA);
 		hash_u32(h, core.InputDataLeft);
 		hash_u32(h, core.InputDataTransferred);
 		hash_u32(h, core.InputPosWrite);
+		hash_u32(h, core.InputDataProgress);
+		hash_u32(h, uint32_t(core.DMAICounter));
+		hash_u32(h, uint32_t(core.LastClock));
+		hash_u32(h, core.AdmaInProgress);
+		hash_u32(h, core.DmaMode);
+		hash_u32(h, core.CoreEnabled);
 		hash_u32(h, core.EffectsStartA);
 		hash_u32(h, core.EffectsEndA);
 		hash_u32(h, core.RevbSampleBufPos);
 		hash_bytes(h, core.RevbDownBuf, sizeof(core.RevbDownBuf));
 		hash_bytes(h, core.RevbUpBuf, sizeof(core.RevbUpBuf));
-		hash_bytes(h, &core.Revb, sizeof(core.Revb));
-		hash_bytes(h, &core.DryGate, sizeof(core.DryGate));
-		hash_bytes(h, &core.WetGate, sizeof(core.WetGate));
-		hash_bytes(h, &core.Regs, sizeof(core.Regs));
+		hash_reverb_regs(h, core.Revb);
+		hash_core_gate(h, core.DryGate);
+		hash_core_gate(h, core.WetGate);
+		hash_core_regs(h, core.Regs);
 		hash_s32(h, core.LastEffect.Left);
 		hash_s32(h, core.LastEffect.Right);
 
@@ -579,6 +729,7 @@ int main(int argc, char** argv)
 		{"reverb_sparse_release", 4, 2048, true, false, true, 10, 12, 0, 0x8800, 0x9400},
 		{"cdda_hifi_input", 5, 1024, false, true, true, 8, 8, 8, 0x2000, 0x2400},
 		{"bypass_input_irq", 6, 1024, false, true, true, 12, 12, 2, 0x2000, 0x2400},
+		{"voice_irq_header_word", 7, 1536, false, false, true, 12, 12, 0, 0x3000, 0xb001},
 	};
 
 	uint64_t combined = FNV_OFFSET;
