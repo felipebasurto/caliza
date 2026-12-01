@@ -640,7 +640,6 @@ extern std::atomic<u32> g_orbis_mtvu_ring_kb;
 extern "C" unsigned long long orbis_fault_count;
 #ifdef ORBIS_VULKAN
 extern std::atomic<int> g_orbis_widescreen, g_orbis_ws_active; // vk-285-12 (pcsx2/OrbisWidescreen.cpp)
-void OrbisEEProfMark(); // vk-285-8 (the port's orbis_eeprof.cpp)
 void OrbisGSProfStart(); // vk-285-24: the same profiler on the GS thread (/data/caliza/gsprof)
 void OrbisAutoProfSecond(float speed, float ee, float gs, float vu); // vk-285-118 (orbis_eeprof.cpp)
 std::atomic<int> g_orbis_rb_auto_request{0}; // vk-285-118: StubHost.cpp hands it to main-boot.cpp's OrbisReadbackAutoCpu
@@ -1105,7 +1104,7 @@ static void OrbisPrintLoad()
 	}
 #ifdef ORBIS_VULKAN
 	OrbisGSProfStart(); // vk-285-24: starts sampling this (GS) thread once /data/caliza/gsprof exists
-	OrbisEEProfMark(); // vk-285-8: the profiler's sample count at this [load] line
+	// OrbisEEProfMark runs in main-boot's one-second ticker: with paraLLEl-GS there may be no [load].
 	extern void OrbisVkGpuProfSecond(); // GSDeviceVK.cpp
 	OrbisVkGpuProfSecond(); // vk-285-94: the GPU profiler's lines (flags/gpuprof)
 #endif

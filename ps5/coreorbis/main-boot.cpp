@@ -4837,6 +4837,11 @@ int main()
       OrbisFlagsRefresh();
       g_orbis_ticker_step.store(2, std::memory_order_relaxed);
       const TickClock::time_point t_drain = TickClock::now();
+      // The profiler marks belong to this one-second ticker, not to [load]: paraLLEl-GS can
+      // present or re-present pause frames without producing one. Emitting here keeps one
+      // [eeprof] n= line per second for combat/menu windows even when [load] is absent.
+      extern void OrbisEEProfMark();
+      OrbisEEProfMark();
       // vk-285-104: the GS thread's deferred lines (OrbisDeferredLog.h) out first, from this thread.
       orbis_log_drain();
       g_orbis_ticker_step.store(3, std::memory_order_relaxed);

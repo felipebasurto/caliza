@@ -539,6 +539,9 @@ void GSRendererPGS::Reset(bool /*hardware_reset*/)
 void GSRendererPGS::SavePipelineCache(const char *why)
 {
 	pgs_save_pipeline_cache(wsi.get_device(), why);
+	// Explicit saves happen when the VM is stopping or the renderer is going away. Unlike the
+	// periodic gameplay save, these must include the background disk write before returning.
+	pgs_wait_pipeline_cache_writes();
 }
 
 GSRendererPGS::~GSRendererPGS()
