@@ -214,13 +214,16 @@ EOF
     rm -f "$out"/IV0000-ZERU*.pkg "$out"/IV0000-PCSX*.pkg # only the newest package is kept (PCSX*: the development identity's, drop once no build root has them)
     # CALIZA00 is the content label: make-pkg.sh keeps A-Z0-9 only and zero-pads it to 16, so the content id
     # comes out IV0000-ZERU00001_00-CALIZA0000000000 and the pkg IV0000-ZERU00001_00-CALIZA0000000000.pkg.
-    pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
-        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
-        "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" | tail -1)"
     validator_extra=()
     if [ "$pgs" = 1 ]; then
         validator_extra+=(--expect-pgs-commit "$pgs_commit")
     fi
+    # Validate the staged payload before creating any artifact: a failed validation must not
+    # leave behind a package that looks deliverable.
+    python3 "$HERE/tools/validate_package_stage.py" "$stage" --expect-commit "$build_commit" "${validator_extra[@]}"
+    pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
+        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
+        "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" | tail -1)"
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --pkg "$pkg" --expect-commit "$build_commit" "${validator_extra[@]}"
     echo "[build-ps4] package: $pkg ($(du -h "$pkg" | cut -f1))"
     # Optionally a copy elsewhere (CALIZA_PS4_PKG_DIR, e.g. a Windows folder): the current package, and the one it replaces
