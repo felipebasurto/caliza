@@ -141,6 +141,8 @@ static void orbis_rotate_log(const std::string& path, int keep)
 // nothing was kept of what the app printed until it could write. Now, when boot.log can't be created at the start,
 // stdout and stderr go into a pipe that a thread empties into memory (8 MiB at most, then it just throws the rest
 // away), and orbis_boot_log_release() writes what was held at the top of boot.log as soon as /data is there.
+static void orbis_boot_log_stdio();
+
 static bool orbis_boot_log_open(bool rotate)
 {
   const std::string boot_log = OrbisLogPath("boot.log");
@@ -161,17 +163,28 @@ static bool orbis_boot_log_open(bool rotate)
     // PS4 port (AI-assisted): OpenOrbis' freopen() (musl's) moves the new file onto the stream with dup3(), which the
     // PS4's kernel doesn't have: it closed stdout instead, and boot.log stayed empty. One file description, put under
     // both streams with the kernel's dup2(), does what the two freopen()s and the dup2() below do.
-    const int fd = open(boot_log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
+    // O_TRUNC belongs on this same description. fopen("w") above already emptied the file, but
+    // that FILE is gone; truncating again here leaves the offset at 0 on the fd both streams share.
+    const int fd = open(boot_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
     if (fd < 0)
       return false;
+    // Two FILEs share this fd, and each keeps its own offset. stderr starts unbuffered, so it
+    // write()s one byte at a time while stdout flushes a line. Those byte writes splice a line
+    // ("[boot] game ini" becomes "[bootgame ini"). musl's fflush also lseek()s when a FILE's read
+    // pointers differ; a seek past EOF then a write leaves a hole that reads back as NULs (an
+    // 8-byte gap). Hold both locks across the switch, keep O_APPEND on the shared description so
+    // write() ignores that seek, and line-buffer both streams so each finished line is one write.
+    flockfile(stdout);
+    flockfile(stderr);
     fflush(stdout);
     fflush(stderr);
     dup2(fd, fileno(stdout));
     dup2(fd, fileno(stderr));
     if (fd != fileno(stdout) && fd != fileno(stderr))
       close(fd);
-    clearerr(stdout);
-    clearerr(stderr);
+    orbis_boot_log_stdio();
+    funlockfile(stderr);
+    funlockfile(stdout);
     return true;
   }
 #endif
@@ -182,7 +195,12 @@ static bool orbis_boot_log_open(bool rotate)
   // boot header). Merge them onto one description: everything appends in
   // order. NOTE: use fileno(), not assumed 1/2 (no console here, so the fds
   // are whatever was free - dup2(1,2) aliased the wrong pair).
+  flockfile(stdout);
+  flockfile(stderr);
   dup2(fileno(stdout), fileno(stderr));
+  orbis_boot_log_stdio();
+  funlockfile(stderr);
+  funlockfile(stdout);
   return true;
 }
 
@@ -252,9 +270,18 @@ static void orbis_boot_log_hold()
     pthread_detach(pump);
   else
     close(rd); // nobody reads: writes now fail (SIGPIPE is ignored) instead of filling the pipe and blocking
+  // Same tear as the file path: unbuffered stderr byte-writes into the pipe, and the pump later
+  // copies that torn text to the top of boot.log. Line-buffer both streams before anyone prints.
+  flockfile(stdout);
+  flockfile(stderr);
+  fflush(stdout);
+  fflush(stderr);
   dup2(wr, fileno(stdout));
   dup2(wr, fileno(stderr));
   close(wr);
+  orbis_boot_log_stdio();
+  funlockfile(stderr);
+  funlockfile(stdout);
   g_boot_hold = h;
   g_boot_held.store(true, std::memory_order_release);
 }
@@ -269,6 +296,19 @@ static void orbis_boot_log_hold()
 #else
 #define ORBIS_STDOUT_BUFFERING _IOFBF
 #endif
+
+static void orbis_boot_log_stdio()
+{
+  const int fd = fileno(stdout);
+  if (fd >= 0)
+  {
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0)
+      fcntl(fd, F_SETFL, flags | O_APPEND);
+  }
+  clearerr(stdout);
+  clearerr(stderr);
+}
 
 static constexpr char kOrbisDataRoot[] = "/data/caliza";
 static constexpr char kOrbisLegacyDataRoot[] = "/data/PCSX2";
@@ -367,7 +407,25 @@ static void orbis_boot_log_release(const char* when)
   printf("[boot] the next %zu bytes were printed before /data could be written to and are written here (%s)\n", text.size(), when);
   if (dropped)
     printf("[boot] (%zu more bytes of them were dropped: the hold is 8 MiB)\n", dropped);
-  fwrite(text.data(), 1, text.size(), stdout);
+  fflush(stdout);
+  // One O_APPEND write, not fwrite: stdio would lseek the shared fd to its own offset first.
+  {
+    const int out = fileno(stdout);
+    flockfile(stdout);
+    flockfile(stderr);
+    size_t off = 0;
+    while (out >= 0 && off < text.size())
+    {
+      const ssize_t n = write(out, text.data() + off, text.size() - off);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      off += static_cast<size_t>(n);
+    }
+    funlockfile(stderr);
+    funlockfile(stdout);
+  }
   printf("[boot] end of the held lines; boot.log goes on directly from here (%s)\n", when);
   // pf.log: the page-fault handler's file, named in logs/ now that it's visible; a fresh one, as at a normal start.
   snprintf(g_orbis_pf_log, sizeof(g_orbis_pf_log), "%s", OrbisLogPath("pf.log").c_str());
@@ -4848,14 +4906,15 @@ int main()
       const TickClock::time_point t_lines = TickClock::now();
       {
         extern unsigned long long g_orbis_gs_idle_ticks, g_orbis_ee_waitgs_ticks, g_orbis_ee_stall_ticks, g_orbis_ee_waitgs_n, g_orbis_ee_stall_n;
-        extern unsigned long long g_orbis_ee_waitvu_ticks, g_orbis_ee_vuring_ticks;
+        extern unsigned long long g_orbis_ee_waitvu_ticks, g_orbis_ee_vuring_ticks, g_orbis_ee_vsyncq_ticks;
         extern unsigned long long g_orbis_hwdraw_n;
-        static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7;
-        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ticker_cpu=%d\n",
+        static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7, p8;
+        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ticker_cpu=%d\n",
           g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
           (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
-          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0, cpu_start);
-        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks;
+          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0,
+          (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0, cpu_start);
+        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks; p8 = g_orbis_ee_vsyncq_ticks;
       }
 #ifdef ORBIS_VULKAN
       {

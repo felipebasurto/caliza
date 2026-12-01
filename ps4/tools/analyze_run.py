@@ -26,6 +26,124 @@ def pct_stats(values):
     return f"media={st.mean(values):.1f} mediana={st.median(values):.1f} p90={p90:.1f} max={max(values):.1f}"
 
 
+# One emulated second at 50 Hz is 294912000 EE cycles. [pgs-ts] accumulates GPU ms
+# over 50 vsyncs, which is that emulated second on PAL, not one wall second.
+EE_CYCLES_PER_SECOND = 294912000.0
+# A savestate restores eecy, so one wall second can look like thousands of percent.
+# 4x still counts (fast-forward). Above that the counter jumped; it is not a speed.
+MAX_BELIEVABLE_SPEED = 400.0
+THREAD_RE = re.compile(
+    r"gs_idle_ms=([\d.]+).*?ee_waitgs_ms=([\d.]+).*?ee_ringfull_ms=([\d.]+).*?"
+    r"ee_waitvu_ms=([\d.]+).*?ee_vuring_ms=([\d.]+)")
+VSYNCQ_RE = re.compile(r"ee_vsyncq_ms=([\d.]+)")
+PGS_TS_RE = re.compile(r"\[pgs-ts\] gpu ms: (.+)")
+# heur= and clear= are letters/underscores, so this already matches them.
+# It must not be used on [pgs-diag]: 1x_disp would be swallowed as x_disp.
+PGS_FIELD_RE = re.compile(r"([a-z_]+)=([\d.]+)")
+BOOT_T_RE = re.compile(r"\[boot\] t\+(\d+)s")
+# state is optional so older lines without it still parse. 2 is running.
+EECY_RE = re.compile(r"\[boot\] t\+(\d+)s(?: state=(\d+))?.*?eecy=(\d+)")
+DIAG_RE = re.compile(r"\[pgs-diag\]\s*(.*)")
+DIAG_NUM_RE = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=([\d.]+)")
+DIAG_ORDER = ("submits", "fence_wait_ms", "ss_disp", "1x_disp", "alias", "step")
+
+
+def speed_near(speeds, boot_t):
+    """Speed of the eecy interval that contains a line stamped at boot_t.
+
+    The sample (t, speed) covers the wall second that ends at t. A [pgs-ts]
+    printed just after t+N and before t+(N+1) belongs to the open second, so
+    the sample at N+1 wins, then N, then the nearest stamp.
+    """
+    if boot_t is None or not speeds:
+        return None
+    by_t = {t: sp for t, sp in speeds}
+    for delta in (1, 0, -1):
+        sp = by_t.get(boot_t + delta)
+        if sp is not None:
+            return sp
+    return min(speeds, key=lambda s: abs(s[0] - boot_t))[1]
+
+
+def parse_threads(line):
+    m = THREAD_RE.search(line)
+    if not m:
+        return None
+    vals = [float(x) for x in m.groups()]
+    vq = VSYNCQ_RE.search(line)
+    vals.append(float(vq.group(1)) if vq else None)
+    return vals
+
+
+def parse_diag(line):
+    m = DIAG_RE.search(line)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    reasons = ""
+    # reasons= is last: its value may contain commas and is not a single number.
+    rm = re.search(r"(?:^|\s)reasons=(.*)$", body)
+    if rm:
+        reasons = rm.group(1).strip()
+        body = body[:rm.start()].strip()
+    fields = {name: float(val) for name, val in DIAG_NUM_RE.findall(body)}
+    return fields, reasons
+
+
+def attach_wall_time(windows, speeds):
+    """Seconds of wall per 50-vsync window.
+
+    Prefer the eecy speed: dt_wall = 1 / (speed/100), because 50 vsyncs are one
+    emulated second at 50 Hz. Integer [boot] t+Ns stamps quantize a 1.55 s
+    window to 1 or 2 and must not be the per-window divisor. They are the
+    fallback when that interval has no eecy sample.
+    """
+    prev_t = None
+    for w in windows:
+        speed = speed_near(speeds, w["boot_t"])
+        from_speed = 100.0 / speed if speed is not None and speed >= 1.0 else None
+        measured = None
+        if (from_speed is None and prev_t is not None and w["boot_t"] is not None
+                and w["boot_t"] > prev_t):
+            measured = float(w["boot_t"] - prev_t)
+        if from_speed is not None:
+            w["dt_wall"] = from_speed
+            w["dt_source"] = "eecy"
+        elif measured is not None:
+            w["dt_wall"] = measured
+            w["dt_source"] = "t+"
+        else:
+            w["dt_wall"] = None
+            w["dt_source"] = None
+        if w["boot_t"] is not None:
+            prev_t = w["boot_t"]
+
+
+def gs_saturation_note(mean, med):
+    """Which gs_idle statistic is under 50 ms. The mean can stay high while the
+    median is 0: a few idle seconds must not hide a saturated GS."""
+    bits = []
+    if med < 50:
+        bits.append(f"gs_idle mediana {med:.1f} ms < 50")
+    if mean < 50:
+        bits.append(f"gs_idle media {mean:.1f} ms < 50")
+    return " y ".join(bits) + " (GS saturado)"
+
+
+def gpu_lectura(busy, normalized, demanding=False):
+    if demanding:
+        basis = "p90 por segundo de pared"
+    elif normalized:
+        basis = "por segundo de pared"
+    else:
+        basis = "por 50 vsyncs (sin normalizar a pared)"
+    if busy < 400:
+        return f"  lectura: GPU muy holgada ({basis}) -> el SSAA alto probablemente entra; el cuello es CPU"
+    if busy < 800:
+        return f"  lectura: GPU ocupada a medias ({basis}) -> SSAA 2x posible, 3x justo"
+    return f"  lectura: GPU cerca del limite ({basis}) -> subir SSAA costara velocidad"
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -40,14 +158,27 @@ def main():
     # --- velocidad por segundo (eecy) ---
     ev = []
     for l in boot:
-        m = re.search(r"\[boot\] t\+(\d+)s.*?eecy=(\d+)", l)
+        m = EECY_RE.search(l)
         if m:
-            ev.append((int(m.group(1)), int(m.group(2))))
+            state = int(m.group(2)) if m.group(2) is not None else None
+            ev.append((int(m.group(1)), state, int(m.group(3))))
     speeds = []
+    dropped_jump = 0
+    dropped_pause = 0
     for i in range(1, len(ev)):
         dt = ev[i][0] - ev[i - 1][0]
-        if dt > 0:
-            speeds.append((ev[i][0], (ev[i][1] - ev[i - 1][1]) / dt / 294912000.0 * 100))
+        if dt <= 0:
+            continue
+        sp = (ev[i][2] - ev[i - 1][2]) / dt / EE_CYCLES_PER_SECOND * 100
+        # state other than 2 is paused (or unknown-not-running). A missing state
+        # stays in, so logs from before the state field still analyse.
+        if ev[i][1] not in (None, 2):
+            dropped_pause += 1
+            continue
+        if sp < 0 or sp > MAX_BELIEVABLE_SPEED:
+            dropped_jump += 1
+            continue
+        speeds.append((ev[i][0], sp))
 
     print("== VELOCIDAD ==")
     if speeds:
@@ -75,6 +206,10 @@ def main():
             print(f"peor segundo: t+{peor[0]}s a {peor[1]:.0f}%")
     else:
         print("sin lineas eecy (¿la sesion fue muy corta?)")
+    if dropped_jump:
+        print(f"saltos de eecy descartados (carga de estado u otro corte del contador): {dropped_jump}")
+    if dropped_pause:
+        print(f"segundos con la VM en pausa (state!=2): {dropped_pause} — excluidos del analisis")
 
     # Las lineas [pgs], [pgs-ts] y [threads] no llevan timestamp propio. Se recorre boot.log
     # en orden y se marca si caen dentro de una pausa. Ademas, la primera ventana tras
@@ -85,8 +220,12 @@ def main():
     exclude_next_thread = False
     current_pgs_window_excluded = False
     line_state = []
-    pause_stats = {"pgs_windows": 0, "threads": 0}
+    pause_stats = {"pgs_windows": 0, "threads": 0, "diags": 0}
+    boot_t = None
     for l in boot:
+        stamp = BOOT_T_RE.search(l)
+        if stamp:
+            boot_t = int(stamp.group(1))
         if "[pause] opened" in l:
             paused = True
         elif "[pause] vm resumed" in l:
@@ -97,6 +236,7 @@ def main():
         pgs_window = "[pgs] last " in l
         pgs_ts = "[pgs-ts]" in l
         thread_line = "[threads]" in l
+        diag_line = "[pgs-diag]" in l
         excluded = False
         if pgs_window:
             excluded = paused or exclude_next_pgs_window
@@ -111,29 +251,72 @@ def main():
             exclude_next_thread = False
             if excluded:
                 pause_stats["threads"] += 1
-        line_state.append((l, excluded))
+        elif diag_line:
+            excluded = paused
+            if excluded:
+                pause_stats["diags"] += 1
+        line_state.append((l, excluded, boot_t))
 
     # --- cargas de hilos ---
     th = []
     th_excluded = 0
-    for l, excluded in line_state:
+    for l, excluded, boot_t in line_state:
         if "[threads]" not in l:
             continue
-        m = re.search(r"gs_idle_ms=([\d.]+).*?ee_waitgs_ms=([\d.]+).*?ee_ringfull_ms=([\d.]+).*?ee_waitvu_ms=([\d.]+).*?ee_vuring_ms=([\d.]+)", l)
-        if m:
-            if excluded:
-                th_excluded += 1
-                continue
-            th.append(tuple(float(x) for x in m.groups()))
+        parsed = parse_threads(l)
+        if not parsed:
+            continue
+        if excluded:
+            th_excluded += 1
+            continue
+        th.append((parsed, boot_t))
+    gs_saturated = False
+    vsyncq_hi = False
+    vsyncq_vals = []
+    wgs = None
     print("\n== HILOS (ms por segundo) ==")
     if th:
-        print(f"gs_idle:    {pct_stats([t[0] for t in th])}")
-        print(f"ee_waitgs:  {pct_stats([t[1] for t in th])}")
-        print(f"ringfull:   {pct_stats([t[2] for t in th])}")
-        print(f"ee_waitvu:  {pct_stats([t[3] for t in th])}")
-        print(f"ee_vuring:  {pct_stats([t[4] for t in th])}")
-        wgs = st.mean([t[1] for t in th])
-        if wgs < 5:
+        values = [t[0] for t in th]
+        print(f"gs_idle:    {pct_stats([t[0] for t in values])}")
+        print(f"ee_waitgs:  {pct_stats([t[1] for t in values])}")
+        print(f"ringfull:   {pct_stats([t[2] for t in values])}")
+        print(f"ee_waitvu:  {pct_stats([t[3] for t in values])}")
+        print(f"ee_vuring:  {pct_stats([t[4] for t in values])}")
+        vsyncq_all = [t[5] for t in values if t[5] is not None]
+        if vsyncq_all:
+            print(f"ee_vsyncq:  {pct_stats(vsyncq_all)}")
+        # The whole-session median hides a saturated GS: full-speed seconds sit
+        # at hundreds of ms idle, and the slow seconds sit at ~0. The verdict
+        # has to look at the seconds that are actually below 97%.
+        slow_values = []
+        for parsed, bt in th:
+            sp = speed_near(speeds, bt)
+            if sp is not None and 1.0 <= sp < 97:
+                slow_values.append(parsed)
+        if slow_values:
+            print(f"en segundos exigentes (<97%): n={len(slow_values)} | "
+                  f"gs_idle {pct_stats([t[0] for t in slow_values])} | "
+                  f"ee_waitgs {pct_stats([t[1] for t in slow_values])}")
+            slow_vq = [t[5] for t in slow_values if t[5] is not None]
+            if slow_vq:
+                print(f"  ee_vsyncq en esos segundos: {pct_stats(slow_vq)}")
+        pool = slow_values if slow_values else values
+        wgs = st.mean([t[1] for t in pool])
+        gs_idle_mean = st.mean([t[0] for t in pool])
+        gs_idle_med = st.median([t[0] for t in pool])
+        vsyncq_vals = [t[5] for t in pool if t[5] is not None]
+        # gs_idle under 50 ms means the GS thread is saturated. ee_vsyncq is where
+        # the EE waits for that GS, not ee_waitgs.
+        gs_saturated = gs_idle_mean < 50 or gs_idle_med < 50
+        vsyncq_hi = bool(vsyncq_vals) and (st.mean(vsyncq_vals) >= 5 or st.median(vsyncq_vals) >= 5)
+        if wgs < 5 and (gs_saturated or vsyncq_hi):
+            why = []
+            if gs_saturated:
+                why.append(gs_saturation_note(gs_idle_mean, gs_idle_med))
+            if vsyncq_hi:
+                why.append("el EE espera en vsyncq")
+            print("lectura: ee_waitgs bajo, pero " + " y ".join(why) + ". No es un cuello de EE; mira pgsts.")
+        elif wgs < 5:
             print("lectura: el EE casi no espera al GS -> si la velocidad baja, el cuello es el propio EE (CPU) o la GPU")
     else:
         print("sin lineas [threads] fuera de pausa")
@@ -143,7 +326,7 @@ def main():
     # --- pgs por ventana ---
     pgs = []
     pgs_excluded = 0
-    for l, excluded in line_state:
+    for l, excluded, _boot in line_state:
         m = re.search(r"\[pgs\] last (\d+) vsyncs: shown=(\d+).*?render_passes=(\d+)", l)
         if m:
             if excluded:
@@ -162,49 +345,156 @@ def main():
         print(f"ventanas PGS excluidas por pausa/transicion: {pgs_excluded}")
 
     # --- timestamps gpu por pasada (flag pgsts) ---
-    ts = []
+    # [pgs-ts] is GPU milliseconds accumulated over 50 emulated vsyncs, not over
+    # one wall second. At 64% speed those 50 vsyncs take ~1.56 s of wall time.
+    ts_windows = []
     ts_excluded = 0
-    for l, excluded in line_state:
-        m = re.search(r"\[pgs-ts\] gpu ms: (.+)", l)
-        if m:
-            if excluded:
-                ts_excluded += 1
-                continue
-            ts.append(m.group(1))
-    # Normalmente [pgs-ts] va a stdout/boot.log. Si aparece en stderr no hay orden compartido
-    # para cruzarlo con las pausas; se conserva y se dice explicitamente.
-    ts_stderr = []
+    for l, excluded, bt in line_state:
+        m = PGS_TS_RE.search(l)
+        if not m:
+            continue
+        if excluded:
+            ts_excluded += 1
+            continue
+        fields = {name: float(val) for name, val in PGS_FIELD_RE.findall(m.group(1))}
+        ts_windows.append({"fields": fields, "boot_t": bt, "source": "boot"})
+    # Normally [pgs-ts] is on stdout/boot.log. stderr has no shared order with
+    # the pause markers or the [boot] t+Ns clock; those windows stay in the raw
+    # totals and are called out.
+    ts_stderr = 0
     for l in stderr:
-        m = re.search(r"\[pgs-ts\] gpu ms: (.+)", l)
-        if m:
-            ts_stderr.append(m.group(1))
-    ts.extend(ts_stderr)
+        m = PGS_TS_RE.search(l)
+        if not m:
+            continue
+        fields = {name: float(val) for name, val in PGS_FIELD_RE.findall(m.group(1))}
+        ts_windows.append({"fields": fields, "boot_t": None, "source": "stderr"})
+        ts_stderr += 1
+    attach_wall_time(ts_windows, speeds)
     print("\n== GPU POR PASADA (pgsts) ==")
-    if ts:
-        # formato real: "[pgs-ts] gpu ms: shading=12.3 binning=4.5 ..." -> ms ACUMULADOS
-        # por ventana de ~50 vsyncs (~1 s). ms/frame = valor / frames_mostrados de esa ventana.
+    if ts_windows:
         acum = {}
-        for row in ts:
-            for name, val in re.findall(r"([a-z_]+)=([\d.]+)", row):
-                acum.setdefault(name, []).append(float(val))
-        print(f"ventanas con datos: {len(ts)} (valores = ms de GPU por ventana de ~1 s)")
+        wall_fields = {}
+        raw_totals = []
+        wall_totals = []
+        dts = []
+        for w in ts_windows:
+            total = sum(w["fields"].values())
+            w["raw"] = total
+            raw_totals.append(total)
+            for name, val in w["fields"].items():
+                acum.setdefault(name, []).append(val)
+            if w["dt_wall"]:
+                scale = 1.0 / w["dt_wall"]
+                wall_totals.append(total * scale)
+                dts.append(w["dt_wall"])
+                for name, val in w["fields"].items():
+                    wall_fields.setdefault(name, []).append(val * scale)
+        n_eecy = sum(1 for w in ts_windows if w["dt_source"] == "eecy")
+        n_stamp = sum(1 for w in ts_windows if w["dt_source"] == "t+")
+        print(f"ventanas con datos: {len(ts_windows)} "
+              f"(ms de GPU por 50 vsyncs emulados, no por segundo de pared)")
+        if n_eecy or n_stamp:
+            print(f"normalizacion: {n_eecy} ventanas por velocidad eecy "
+                  f"(50 vsyncs = 1 s emulado), {n_stamp} por reloj t+")
         for name, vals in sorted(acum.items(), key=lambda kv: -st.mean(kv[1])):
-            print(f"  {name}: {pct_stats(vals)} ms/ventana")
-        if acum:
-            total = sum(st.mean(v) for v in acum.values())
-            print(f"  TOTAL GPU por ventana: {total:.0f} ms de cada ~1000 ms ({total/10:.0f}% del tiempo GPU)")
-            if total < 400:
-                print("  lectura: GPU muy holgada -> el SSAA alto probablemente entra; el cuello es CPU")
-            elif total < 800:
-                print("  lectura: GPU ocupada a medias -> SSAA 2x posible, 3x justo")
-            else:
-                print("  lectura: GPU cerca del limite -> subir SSAA costara velocidad")
+            line = f"  {name}: {pct_stats(vals)} ms/50 vsyncs"
+            if wall_fields.get(name):
+                line += f" | media {st.mean(wall_fields[name]):.0f} ms/s pared"
+            print(line)
+        raw_mean = st.mean(raw_totals)
+        wall_mean = st.mean(wall_totals) if wall_totals else None
+        wall_p90 = None
+        if wall_totals:
+            ordered = sorted(wall_totals)
+            wall_p90 = ordered[int(len(ordered) * 0.9)] if len(ordered) > 1 else ordered[0]
+        if wall_mean is None:
+            print(f"  TOTAL GPU: {raw_mean:.0f} ms/50 vsyncs | sin velocidad ni reloj t+ para ms/s pared")
+        else:
+            dt_mean = st.mean(dts)
+            print(f"  TOTAL GPU: {raw_mean:.0f} ms/50 vsyncs | {wall_mean:.0f} ms/s pared "
+                  f"({wall_mean / 10:.0f}% GPU ocupada, {dt_mean:.2f} s de pared por 50 vsyncs)"
+                  f" | p90 {wall_p90:.0f} ms/s pared")
+        if len(wall_totals) != len(raw_totals):
+            print(f"  ventanas sin velocidad para normalizar: {len(raw_totals) - len(wall_totals)}")
+        measured_gpu = 0.0
+        measured_dt = 0
+        prev_stamp = None
+        for w in ts_windows:
+            if w["source"] != "boot" or w["boot_t"] is None:
+                continue
+            if prev_stamp is not None and w["boot_t"] > prev_stamp:
+                measured_gpu += w["raw"]
+                measured_dt += w["boot_t"] - prev_stamp
+            prev_stamp = w["boot_t"]
+        if measured_dt > 0:
+            print(f"  reloj t+ (dt entero entre ventanas): {measured_gpu / measured_dt:.0f} ms/s "
+                  f"sobre {measured_dt}s de pared")
+        # The mean mixes easy 1x seconds with the heavy ones. The advice follows
+        # the p90 window, which is what a higher SSAA setting has to survive.
+        busy = wall_p90 if wall_p90 is not None else (wall_mean if wall_mean is not None else raw_mean)
+        print(gpu_lectura(busy, wall_mean is not None, demanding=wall_p90 is not None))
     else:
         print("sin datos fuera de pausa — activa /data/caliza/flags/pgsts y repite una sesion de combate")
     if ts_excluded:
         print(f"ventanas pgsts excluidas por pausa/transicion: {ts_excluded}")
     if ts_stderr:
-        print(f"aviso: {len(ts_stderr)} ventanas pgsts venian por stderr y no se pueden cruzar con pausas")
+        print(f"aviso: {ts_stderr} ventanas pgsts venian por stderr y no se pueden cruzar con pausas")
+
+    # --- [pgs-diag], optional. Old logs omit the section entirely. ---
+    diags = []
+    for l, excluded, _boot in line_state:
+        parsed = parse_diag(l)
+        if not parsed:
+            continue
+        if excluded:
+            continue
+        diags.append(parsed)
+    stderr_diags = 0
+    for l in stderr:
+        parsed = parse_diag(l)
+        if not parsed:
+            continue
+        diags.append(parsed)
+        stderr_diags += 1
+    if diags:
+        print("\n== PGS DIAG ==")
+        print(f"muestras: {len(diags)}")
+        present = {k for fields, _reason in diags for k in fields}
+        ordered = [k for k in DIAG_ORDER if k in present]
+        ordered += sorted(present - set(ordered))
+        for key in ordered:
+            vals = [fields[key] for fields, _reason in diags if key in fields]
+            print(f"  {key}: {pct_stats(vals)}")
+        reasons = {}
+        for _fields, reason in diags:
+            if not reason or reason.lower() in {"none", "-", "0"}:
+                continue
+            for part in re.split(r"[,|]", reason):
+                part = part.strip()
+                if not part:
+                    continue
+                # The renderer prints reasons=sub:N,tex:N,... (counts). A bare
+                # token still counts as one, so older or partial lines parse.
+                name, sep, num = part.partition(":")
+                name = name.strip()
+                if not name:
+                    continue
+                if sep:
+                    try:
+                        n = int(float(num))
+                    except ValueError:
+                        n = 1
+                else:
+                    n = 1
+                if n:
+                    reasons[name] = reasons.get(name, 0) + n
+        if reasons:
+            bits = [f"{name} x{n}" for name, n in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))]
+            print("  reasons: " + ", ".join(bits))
+        if pause_stats["diags"]:
+            print(f"lineas pgs-diag excluidas por pausa: {pause_stats['diags']}")
+        if stderr_diags:
+            print(f"aviso: {stderr_diags} lineas pgs-diag venian por stderr y no se pueden cruzar con pausas")
 
     # --- stalls de compilacion y cache ---
     stalls = [l for l in stderr + boot if "Stalled" in l]
@@ -240,13 +530,20 @@ def main():
     print("\n== VEREDICTO RAPIDO ==")
     if speeds and th:
         exig = [s[1] for s in speeds if 1.0 <= s[1] < 97]
-        wgs = st.mean([t[1] for t in th])
-        if exig and wgs < 5:
-            print("combate bajo de velocidad + EE sin esperas = cuello EE. Prueba 'CPU speed mode' fast o Auto-tune.")
-        if exig and wgs >= 5:
-            print("el EE espera al GS en combate = cuello en el hilo GS/renderer. Mira pgsts para GPU.")
         if not exig:
             print("velocidad completa en toda la sesion. Margen para subir calidad (Resolucion en el menu de pausa).")
+        elif wgs < 5 and not gs_saturated and not vsyncq_hi:
+            print("combate bajo de velocidad + EE sin esperas = cuello EE. Prueba 'CPU speed mode' fast o Auto-tune.")
+        elif gs_saturated or vsyncq_hi:
+            bits = []
+            if gs_saturated:
+                bits.append(gs_saturation_note(gs_idle_mean, gs_idle_med))
+            if vsyncq_hi:
+                bits.append(f"ee_vsyncq_ms media {st.mean(vsyncq_vals):.1f} ms (>=5; el EE espera en vsyncq, no en ee_waitgs)")
+            print("combate bajo de velocidad, pero " + "; ".join(bits)
+                  + ". No es un cuello de EE: el cuello es el GS/GPU. Mira pgsts.")
+        else:
+            print("el EE espera al GS en combate = cuello en el hilo GS/renderer. Mira pgsts para GPU.")
     return 0
 
 

@@ -233,8 +233,11 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
         const uint64_t rip = regs[kRipIndex];
         const uint64_t rsp = regs[kRspIndex];
         const uint64_t address = *reinterpret_cast<const uint64_t*>(reinterpret_cast<char*>(info) + 24);
-        writeFormat(fd, "\n=== signal %d (code %d), fault address 0x%llx\n", sig,
+        struct timespec mono{};
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        writeFormat(fd, "\n=== signal %d (code %d), pid %d, mono_s %llu, fault address 0x%llx\n", sig,
                     *reinterpret_cast<const int*>(reinterpret_cast<char*>(info) + 8),
+                    static_cast<int>(getpid()), static_cast<unsigned long long>(mono.tv_sec),
                     static_cast<unsigned long long>(address));
         writeFormat(fd, "rip 0x%llx%s elf 0x%llx, rsp 0x%llx, text at %p\n",
                     static_cast<unsigned long long>(rip), isCode(rip) ? "" : " (not eboot code)",

@@ -1,7 +1,13 @@
 // Caliza in-game graphics auto-tuner (launched from the in-game pause menu).
 // Never modifies aesthetic display filters (CRT/TVShader). Tunes real quality and speed settings:
-// resolution (1x..4x), GPU readbacks (if 1x is readback-limited), anisotropic filtering (8x),
-// FXAA anti-aliasing, clean deinterlacing (Auto) and VSync.
+// resolution, GPU readbacks (if 1x is readback-limited), anisotropic filtering (8x, hardware
+// renderer only), FXAA (hardware renderer only), clean deinterlacing (Auto) and VSync.
+// Hardware renderer: 1x, then 2x, 3x, 4x. paraLLEl-GS ignores MaxAnisotropy and fxaa, so those
+// candidates are not measured there. Its ladder is 1x, explicit X2, then 2x (which is X4 when
+// pgsSuperSampling is 0). X8/X16 stay manual. X2 writes EmuCore/GS/pgsSuperSampling=1 with
+// upscale_multiplier=1. 1x and 2x write pgsSuperSampling=0 so an explicit X2 cannot stick.
+// Measure and settle lengths are unchanged: nothing tests them, and the noisy 1x+AF8/FXAA
+// results came from settings this renderer does not read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
@@ -234,16 +240,31 @@ MeasureResult Measure(int seconds)
 	return r;
 }
 
+// Hardware rungs are internal resolution. paraLLEl-GS rungs are super sampling:
+// X2 is explicit (pgsSuperSampling=1, multiplier stays 1). 2x with pgsSuperSampling=0
+// is X4, because effective_super_sampling_setting derives 2x -> X4, 3x -> X8, 4x -> X16.
+// The unattended PGS ladder stops at that X4.
+struct ResRung
+{
+	float upscale;
+	int pgs_ss;
+	const char* tag;
+	const char* osd;
+};
+
 struct Candidate
 {
 	float upscale = 1.0f;
 	int readbacks = 0;   // HWDownloadMode: 0 Accurate, 3 Don't wait
 	int ee_rate = 0;     // EmuCore/Speedhacks/EECycleRate: 0=100%, -1=75%
 	int ee_skip = 0;     // EmuCore/Speedhacks/EECycleSkip: 0=Off, 1=Mild
-	int aniso = 0;       // MaxAnisotropy
-	bool fxaa = false;
+	int aniso = 0;       // MaxAnisotropy (hardware renderer only; paraLLEl-GS never reads it)
+	bool fxaa = false;   // hardware renderer only; paraLLEl-GS never reads it
 	int deinterlace = 0; // GSInterlaceMode::Automatic
 	bool vsync = true;
+	// EmuCore/GS/pgsSuperSampling. 0 derives from upscale_multiplier (1x -> off, 2x -> X4).
+	// 1 is explicit X2 and wins over the multiplier, so 1x and 2x must write 0 or X2 sticks.
+	int pgs_ss = 0;
 };
 
 class AutoPerfAssistGuard
@@ -293,6 +314,9 @@ bool WaitApplied(const Candidate& c)
 	{
 		if (g_tune_cancel.load(std::memory_order_acquire))
 			return false;
+		// pgsSuperSampling is live on paraLLEl-GS (GSRendererPGS::UpdateConfig). The hardware
+		// renderer does not consume it, and this tuner only writes the key while PGS is active.
+		const bool pgs_ss_ok = !g_orbis_pgs || static_cast<int>(GSConfig.PGSSuperSampling) == c.pgs_ss;
 		if (GSConfig.UpscaleMultiplier == c.upscale &&
 			static_cast<int>(GSConfig.HWDownloadMode) == c.readbacks &&
 			static_cast<int>(EmuConfig.Speedhacks.EECycleRate) == c.ee_rate &&
@@ -300,7 +324,8 @@ bool WaitApplied(const Candidate& c)
 			static_cast<int>(GSConfig.MaxAnisotropy) == c.aniso &&
 			GSConfig.FXAA == c.fxaa &&
 			static_cast<int>(GSConfig.InterlaceMode) == c.deinterlace &&
-			GSConfig.VsyncEnable == c.vsync)
+			GSConfig.VsyncEnable == c.vsync &&
+			pgs_ss_ok)
 		{
 			return SleepCancelableMs(1200);
 		}
@@ -353,7 +378,7 @@ void TuneThread(int lead_in_seconds)
 	auto apply = [&](const Candidate& c) -> bool {
 		char up[16];
 		snprintf(up, sizeof(up), "%g", static_cast<double>(c.upscale));
-		const std::vector<std::pair<std::string, std::string>> updates = {
+		std::vector<std::pair<std::string, std::string>> updates = {
 			{"upscale_multiplier", up},
 			{"HWDownloadMode", std::to_string(c.readbacks)},
 			{"EmuCore/Speedhacks/EECycleRate", std::to_string(c.ee_rate)},
@@ -364,6 +389,11 @@ void TuneThread(int lead_in_seconds)
 			{"VsyncEnable", c.vsync ? "true" : "false"},
 			{"Caliza/AutoPerfAssist", "false"},
 		};
+		// Bare key: WriteIniKeyMap stores it as EmuCore/GS/pgsSuperSampling, the same name
+		// Pcsx2Config wraps (settings_schema has no separate key for this). Always written
+		// on PGS, including 0, so X2 cannot survive a later 1x or 2x choice.
+		if (g_orbis_pgs)
+			updates.emplace_back("pgsSuperSampling", std::to_string(c.pgs_ss));
 		const std::string cur = ReadFile(ini);
 		if (!WriteIniKeyMap(ini, cur.empty() ? original : cur, updates))
 			return false;
@@ -475,21 +505,26 @@ void TuneThread(int lead_in_seconds)
 		return;
 	}
 
-	// Step 2: Resolution ladder (2x -> 3x -> 4x), pruning at the first failure.
-	// paraLLEl-GS maps the multiplier to super sampling squared (2x -> X4, 3x -> X8,
-	// 4x -> X16): X16 is a GPU-hang risk on Liverpool, so the unattended ladder
-	// stops at 2x there. Higher SSAA stays reachable manually after console validation.
-	static const float ladder_hw[] = { 2.0f, 3.0f, 4.0f };
-	static const float ladder_pgs[] = { 2.0f };
-	const float* ladder = g_orbis_pgs ? ladder_pgs : ladder_hw;
-	const int ladder_n = g_orbis_pgs ? 1 : 3;
+	// Step 2: Resolution ladder, pruning at the first failure.
+	// Each PGS rung writes pgsSuperSampling, so falling back from X2 to 1x or 2x cannot leave X2 set.
+	static const ResRung ladder_hw[] = {
+		{2.0f, 0, "2x", "TUNE: 2x RESOLUTION"},
+		{3.0f, 0, "3x", "TUNE: 3x RESOLUTION"},
+		{4.0f, 0, "4x", "TUNE: 4x RESOLUTION"},
+	};
+	static const ResRung ladder_pgs[] = {
+		{1.0f, 1, "X2", "TUNE: X2 SSAA"},
+		{2.0f, 0, "2x", "TUNE: 2x (X4)"},
+	};
+	const ResRung* ladder = g_orbis_pgs ? ladder_pgs : ladder_hw;
+	const int ladder_n = g_orbis_pgs ? 2 : 3;
 	for (int li = 0; li < ladder_n; li++)
 	{
-		const float mult = ladder[li];
+		const ResRung& rung = ladder[li];
 		Candidate trial = best;
-		trial.upscale = mult;
-		snprintf(line1, sizeof(line1), "TUNE: %gx RESOLUTION", static_cast<double>(mult));
-		TuneStatus(line1, "MEASURING - PLAY!");
+		trial.upscale = rung.upscale;
+		trial.pgs_ss = rung.pgs_ss;
+		TuneStatus(rung.osd, "MEASURING - PLAY!");
 		if (!apply(trial))
 		{
 			if (g_tune_cancel.load(std::memory_order_acquire))
@@ -500,7 +535,7 @@ void TuneThread(int lead_in_seconds)
 			break;
 		}
 		MeasureResult m = Measure(kMeasureSeconds);
-		printf("[smarttune] %gx: avg %.1f%%, dips %d -> %s\n", static_cast<double>(mult), m.avg, m.dips, m.Passes() ? "pass" : "fail");
+		printf("[smarttune] %s: avg %.1f%%, dips %d -> %s\n", rung.tag, m.avg, m.dips, m.Passes() ? "pass" : "fail");
 		fflush(stdout);
 		if (g_tune_cancel.load(std::memory_order_acquire))
 		{
@@ -513,47 +548,53 @@ void TuneThread(int lead_in_seconds)
 			break;
 	}
 
-	// Step 3: Anisotropic 8x at winning resolution.
+	// Steps 3-4 are hardware-renderer only. paraLLEl-GS never reads MaxAnisotropy or fxaa,
+	// so measuring 1x+AF8 / 1x+FXAA there is noise (a failed AF8 and a passed FXAA can be
+	// the same picture).
+	if (!g_orbis_pgs)
 	{
-		Candidate trial = best;
-		trial.aniso = 8;
-		snprintf(line1, sizeof(line1), "TUNE: %gx + ANISO 8x", static_cast<double>(best.upscale));
-		TuneStatus(line1, "MEASURING - PLAY!");
-		if (apply(trial))
+		// Step 3: Anisotropic 8x at winning resolution.
 		{
-			MeasureResult m = Measure(kMeasureSeconds);
-			printf("[smarttune] %gx+AF8: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
-				m.Passes() ? "pass" : "fail");
-			fflush(stdout);
-			if (m.Passes())
-				best = trial;
+			Candidate trial = best;
+			trial.aniso = 8;
+			snprintf(line1, sizeof(line1), "TUNE: %gx + ANISO 8x", static_cast<double>(best.upscale));
+			TuneStatus(line1, "MEASURING - PLAY!");
+			if (apply(trial))
+			{
+				MeasureResult m = Measure(kMeasureSeconds);
+				printf("[smarttune] %gx+AF8: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
+					m.Passes() ? "pass" : "fail");
+				fflush(stdout);
+				if (m.Passes())
+					best = trial;
+			}
+			if (g_tune_cancel.load(std::memory_order_acquire))
+			{
+				restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+				return;
+			}
 		}
-		if (g_tune_cancel.load(std::memory_order_acquire))
-		{
-			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
-			return;
-		}
-	}
 
-	// Step 4: FXAA anti-aliasing at winning resolution.
-	{
-		Candidate trial = best;
-		trial.fxaa = true;
-		snprintf(line1, sizeof(line1), "TUNE: %gx + FXAA", static_cast<double>(best.upscale));
-		TuneStatus(line1, "MEASURING - PLAY!");
-		if (apply(trial))
+		// Step 4: FXAA anti-aliasing at winning resolution.
 		{
-			MeasureResult m = Measure(kMeasureSeconds);
-			printf("[smarttune] %gx+FXAA: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
-				m.Passes() ? "pass" : "fail");
-			fflush(stdout);
-			if (m.Passes())
-				best = trial;
-		}
-		if (g_tune_cancel.load(std::memory_order_acquire))
-		{
-			restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
-			return;
+			Candidate trial = best;
+			trial.fxaa = true;
+			snprintf(line1, sizeof(line1), "TUNE: %gx + FXAA", static_cast<double>(best.upscale));
+			TuneStatus(line1, "MEASURING - PLAY!");
+			if (apply(trial))
+			{
+				MeasureResult m = Measure(kMeasureSeconds);
+				printf("[smarttune] %gx+FXAA: avg %.1f%%, dips %d -> %s\n", static_cast<double>(best.upscale), m.avg, m.dips,
+					m.Passes() ? "pass" : "fail");
+				fflush(stdout);
+				if (m.Passes())
+					best = trial;
+			}
+			if (g_tune_cancel.load(std::memory_order_acquire))
+			{
+				restore_original("AUTO-TUNE CANCELLED", "SETTINGS RESTORED");
+				return;
+			}
 		}
 	}
 
@@ -563,12 +604,20 @@ void TuneThread(int lead_in_seconds)
 		restore_original("TUNE FAILED", "CANNOT SAVE SETTINGS");
 		return;
 	}
-	snprintf(line1, sizeof(line1), "SAVED: %gx%s%s", static_cast<double>(best.upscale),
+	char res[32];
+	if (best.pgs_ss == 1)
+		snprintf(res, sizeof(res), "X2");
+	else if (g_orbis_pgs && best.upscale >= 1.5f)
+		snprintf(res, sizeof(res), "2x (X4)");
+	else
+		snprintf(res, sizeof(res), "%gx", static_cast<double>(best.upscale));
+	snprintf(line1, sizeof(line1), "SAVED: %s%s%s", res,
 		best.aniso ? " + AF8" : "", best.fxaa ? " + FXAA" : "");
 	snprintf(line2, sizeof(line2), "VSYNC + AUTO DEINTERLACE%s", best.readbacks == 3 ? " + FAST RB" : "");
 	TuneStatus(line1, line2);
-	printf("[smarttune] winner: upscale=%gx readbacks=%d aniso=%d fxaa=%d deinterlace=%d vsync=%d\n",
-		static_cast<double>(best.upscale), best.readbacks, best.aniso, best.fxaa ? 1 : 0, best.deinterlace, best.vsync ? 1 : 0);
+	printf("[smarttune] winner: upscale=%gx pgsSuperSampling=%d readbacks=%d aniso=%d fxaa=%d deinterlace=%d vsync=%d\n",
+		static_cast<double>(best.upscale), best.pgs_ss, best.readbacks, best.aniso, best.fxaa ? 1 : 0, best.deinterlace,
+		best.vsync ? 1 : 0);
 	fflush(stdout);
 	SleepCancelableMs(6000);
 	TuneStatusOff();

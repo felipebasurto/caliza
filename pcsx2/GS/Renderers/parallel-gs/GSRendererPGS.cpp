@@ -480,7 +480,15 @@ bool GSRendererPGS::Init()
 #endif
 
 	// We will cycle through many memory contexts per frame most likely.
+#ifdef ORBIS_VULKAN
+	// 32 in flight by default. flags/pgs12ctx keeps the old depth for an A/B on the same package.
+	const unsigned frame_contexts = OrbisFlag("pgs12ctx") ? 12u : 32u;
+	wsi.get_device().init_frame_contexts(frame_contexts);
+	std::printf("[pgs] frame contexts: %u (flags/pgs12ctx)\n", frame_contexts);
+	std::fflush(stdout);
+#else
 	wsi.get_device().init_frame_contexts(12);
+#endif
 
 	ResourceLayout layout;
 	Shaders<> suite(wsi.get_device(), layout, 0);
@@ -490,6 +498,13 @@ bool GSRendererPGS::Init()
 
 	GSOptions opts = {};
 	opts.vram_size = GSLocalMemory::m_vmsize;
+#ifdef ORBIS_VULKAN
+	// Device-local VRAM (GARLIC) is the fast path. An empty flags/pgsonion file selects the
+	// CPU-coherent path (ONION) so the two can be compared on the same package.
+	opts.prefer_device_local_vram = !OrbisFlag("pgsonion");
+	std::printf("[pgs] vram mode: %s (flags/pgsonion)\n", opts.prefer_device_local_vram ? "GARLIC" : "ONION");
+	std::fflush(stdout);
+#endif
 
 	auto parsed = parse_super_sampling_options(effective_super_sampling_setting());
 	opts.super_sampling = parsed.super_sampling;
@@ -831,6 +846,14 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	static u64 s_pgs_total_shown = 0;
 	s_pgs_vs++;
 	s_pgs_rp += stats.num_render_passes;
+	static u32 s_diag_ss = 0, s_diag_1x = 0, s_diag_alias = 0, s_diag_step = 0;
+	static u32 s_diag_reasons[8] = {};
+	s_diag_ss += stats.num_super_sample_dispatches;
+	s_diag_1x += stats.num_single_sample_dispatches;
+	s_diag_alias += stats.num_fb_z_alias;
+	s_diag_step += stats.num_single_primitive_step;
+	for (int i = 0; i < 8; i++)
+		s_diag_reasons[i] += stats.num_flush_reasons[i];
 	static u32 s_pgs_cache_vs = 0;
 	s_pgs_cache_vs++;
 	// Every ~30 s: written only when the session compiled new pipelines since the last write.
@@ -853,7 +876,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			double cur[int(TimestampType::Count)];
 			for (int i = 0; i < int(TimestampType::Count); i++)
 				cur[i] = iface.get_accumulated_timestamps(TimestampType(i));
-			std::printf("[pgs-ts] gpu ms: shading=%.1f binning=%.1f tri=%.1f upload=%.1f copy=%.1f sync=%.1f palette=%.1f readback=%.1f vsync=%.1f\n",
+			std::printf("[pgs-ts] gpu ms: shading=%.1f binning=%.1f tri=%.1f upload=%.1f copy=%.1f sync=%.1f palette=%.1f readback=%.1f vsync=%.1f heur=%.1f clear=%.1f\n",
 				(cur[int(TimestampType::Shading)] - s_prev[int(TimestampType::Shading)]) * 1000.0,
 				(cur[int(TimestampType::Binning)] - s_prev[int(TimestampType::Binning)]) * 1000.0,
 				(cur[int(TimestampType::TriangleSetup)] - s_prev[int(TimestampType::TriangleSetup)]) * 1000.0,
@@ -862,10 +885,32 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 				(cur[int(TimestampType::SyncHostToVRAM)] - s_prev[int(TimestampType::SyncHostToVRAM)]) * 1000.0,
 				(cur[int(TimestampType::PaletteUpdate)] - s_prev[int(TimestampType::PaletteUpdate)]) * 1000.0,
 				(cur[int(TimestampType::Readback)] - s_prev[int(TimestampType::Readback)]) * 1000.0,
-				(cur[int(TimestampType::VSync)] - s_prev[int(TimestampType::VSync)]) * 1000.0);
+				(cur[int(TimestampType::VSync)] - s_prev[int(TimestampType::VSync)]) * 1000.0,
+				(cur[int(TimestampType::SingleSampleHeuristic)] - s_prev[int(TimestampType::SingleSampleHeuristic)]) * 1000.0,
+				(cur[int(TimestampType::QwordClear)] - s_prev[int(TimestampType::QwordClear)]) * 1000.0);
 			for (int i = 0; i < int(TimestampType::Count); i++)
 				s_prev[i] = cur[i];
 		}
+		static u64 s_prev_fence_wait_ns = 0;
+		const u64 fence_ns = wsi.get_device().get_accumulated_fence_wait_ns();
+		const u64 fence_delta = fence_ns >= s_prev_fence_wait_ns ? fence_ns - s_prev_fence_wait_ns : 0;
+		s_prev_fence_wait_ns = fence_ns;
+		static u64 s_prev_queue_submits = 0;
+		const u64 queue_submits = wsi.get_device().get_accumulated_queue_submits();
+		const u64 submits_delta = queue_submits >= s_prev_queue_submits ? queue_submits - s_prev_queue_submits : 0;
+		s_prev_queue_submits = queue_submits;
+		const auto reason = [](FlushReason why) {
+			const int i = int(why);
+			return (i >= 0 && i < 8) ? s_diag_reasons[i] : 0u;
+		};
+		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u\n",
+			static_cast<unsigned long long>(submits_delta), static_cast<double>(fence_delta) / 1e6, s_diag_ss, s_diag_1x, s_diag_alias, s_diag_step,
+			reason(FlushReason::SubmissionFlush), reason(FlushReason::TextureHazard), reason(FlushReason::CopyHazard),
+			reason(FlushReason::Overflow), reason(FlushReason::FBPointer), reason(FlushReason::HostAccess),
+			reason(FlushReason::PressureFlush));
+		s_diag_ss = s_diag_1x = s_diag_alias = s_diag_step = 0;
+		for (int i = 0; i < 8; i++)
+			s_diag_reasons[i] = 0;
 		std::fflush(stdout);
 		s_pgs_vs = s_pgs_rp = s_pgs_noimg = s_pgs_nobegin = s_pgs_shown = s_pgs_skip = 0;
 	}
