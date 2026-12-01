@@ -124,8 +124,10 @@ target_link_libraries(pcsx2 PRIVATE
                       SceSysmodule SceSystemService SceUserService SceVideoOut SceAudioOut ScePad SceNet SceNetCtl
                       SceRandom SceImeDialog SceCommonDialog SceMouse SceKeyboard pthread)
 
-find_program(PAD_RELRO_PYTHON NAMES python3 REQUIRED)
-add_custom_command(TARGET pcsx2 POST_BUILD
-                   COMMAND ${PAD_RELRO_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/pad_relro.py $<TARGET_FILE:pcsx2>
-                   VERBATIM)
+if (PS4_NATIVE_LLD STREQUAL "1")
+    find_program(PAD_RELRO_PYTHON NAMES python3 REQUIRED)
+    add_custom_command(TARGET pcsx2 POST_BUILD
+                       COMMAND ${PAD_RELRO_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/pad_relro.py $<TARGET_FILE:pcsx2>
+                       VERBATIM)
+endif ()
 ps4_add_eboot(pcsx2)
