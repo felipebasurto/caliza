@@ -734,6 +734,22 @@ void GSPresentCurrentFrame()
 		g_pgs_renderer->PresentCurrentFrame();
 }
 
+#if defined(HAVE_PARALLEL_GS) && defined(ORBIS_VULKAN)
+// PS4 port: CPU thread, VM stopped (back to the library). The console re-executes the eboot
+// without closing the renderer, so its destructor never writes the pipeline cache: write it on
+// the GS thread now and wait for it.
+void GSSavePGSPipelineCache(const char* why)
+{
+	if (!g_pgs_renderer || !MTGS::IsOpen())
+		return;
+	MTGS::RunOnGSThread([why]() {
+		if (g_pgs_renderer)
+			g_pgs_renderer->SavePipelineCache(why);
+	});
+	MTGS::WaitGS(false);
+}
+#endif
+
 void GSThrottlePresentation()
 {
 	if (!g_gs_device)

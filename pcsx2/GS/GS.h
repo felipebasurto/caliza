@@ -80,6 +80,9 @@ void GSStopGSDump();
 bool GSBeginCapture(std::string filename);
 void GSEndCapture();
 void GSPresentCurrentFrame();
+#if defined(HAVE_PARALLEL_GS) && defined(ORBIS_VULKAN)
+void GSSavePGSPipelineCache(const char* why);
+#endif
 void GSThrottlePresentation();
 void GSGameChanged();
 void GSSetDisplayAlignment(GSDisplayAlignment alignment);

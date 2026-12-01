@@ -33,6 +33,10 @@ public:
 
 	void VSync(u32 field, bool registers_written);
 	void PresentCurrentFrame();
+#ifdef ORBIS_VULKAN
+	// GS thread. Writes the persistent pipeline cache when it grew since the last write.
+	void SavePipelineCache(const char *why);
+#endif
 	inline ParallelGS::GSInterface &get_interface() { return iface; };
 	void ReadFIFO(u8 *mem, u32 size);
 

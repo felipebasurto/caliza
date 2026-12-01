@@ -2405,6 +2405,9 @@ static void orbis_back_to_menu()
   SPU2::SetOutputPaused(true);
   FileMcd_EmuClose();
   cdvdSaveNVRAM();
+#if defined(HAVE_PARALLEL_GS) && defined(ORBIS_VULKAN)
+  GSSavePGSPipelineCache("back to the library");
+#endif
 #ifdef PS5SX2_ACHIEVEMENTS
   // pr9n (AI-assisted), PR #9 review item 9: unlocks and leaderboard entries still being sent went with the process.
   // Up to 5 s for them (a retry of one that failed included), on this thread, the one that polled them in the game;

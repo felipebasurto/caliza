@@ -10,6 +10,7 @@
 #include "PerformanceMetrics.h"
 #include "VMManager.h"
 #include "command_buffer.hpp"
+#include <cerrno>
 #include <cstdio>
 
 // Workaround because msbuild is broken when mixing C and C++ it seems ...
@@ -253,19 +254,26 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 	// A cache object must exist even on the first boot (no file yet), or nothing this
 	// session compiles is recorded and there would never be anything to save.
 	if (dev.init_pipeline_cache(data.empty() ? nullptr : data.data(), data.size()))
+	{
+		s_pgs_cache_saved_size = dev.get_pipeline_cache_size();
 		std::printf("[pgs] pipeline cache: %s, %zu bytes in %s\n", data.empty() ? "starting fresh" : "loaded", data.size(),
 			path.c_str());
+	}
 	else
 		std::printf("[pgs] pipeline cache: vkCreatePipelineCache failed; pipelines are not persisted\n");
 	std::fflush(stdout);
 }
+
+// Size of the last blob written (or loaded), so the periodic check only writes when this
+// session compiled something new.
+static size_t s_pgs_cache_saved_size = 0;
 
 static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
 {
 	if (!pgs_pipeline_cache_enabled())
 		return;
 	const size_t size = dev.get_pipeline_cache_size();
-	if (size == 0 || size > 64 * 1024 * 1024)
+	if (size == 0 || size > 64 * 1024 * 1024 || size == s_pgs_cache_saved_size)
 		return;
 	std::vector<u8> data(size, 0);
 	if (!dev.get_pipeline_cache_data(data.data(), size))
@@ -282,7 +290,12 @@ static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
 		return;
 	}
 	if (std::rename(tmp.c_str(), path.c_str()) == 0)
+	{
+		s_pgs_cache_saved_size = size;
 		std::printf("[pgs] pipeline cache: saved %zu bytes (%s)\n", size, why);
+	}
+	else
+		std::printf("[pgs] pipeline cache: rename to %s failed (errno %d)\n", path.c_str(), errno);
 	std::fflush(stdout);
 }
 #endif
@@ -422,6 +435,11 @@ void GSRendererPGS::Reset(bool /*hardware_reset*/)
 }
 
 #ifdef ORBIS_VULKAN
+void GSRendererPGS::SavePipelineCache(const char *why)
+{
+	pgs_save_pipeline_cache(wsi.get_device(), why);
+}
+
 GSRendererPGS::~GSRendererPGS()
 {
 	// PS4 port: keep the pipelines this session compiled for the next boot. Vulkan object
@@ -704,10 +722,13 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	s_pgs_rp += stats.num_render_passes;
 	static u32 s_pgs_cache_vs = 0;
 	s_pgs_cache_vs++;
-	if (s_pgs_cache_vs >= 30000) // ~10 min at 50/60 Hz; cheap insurance against power-offs
+	// Every ~30 s: written only when the session compiled new pipelines since the last write.
+	// The renderer's destructor is not reached on the console (back to the library re-executes
+	// the eboot, closing the app kills the process), so this is the main save path.
+	if (s_pgs_cache_vs >= 1500)
 	{
 		s_pgs_cache_vs = 0;
-		pgs_save_pipeline_cache(wsi.get_device(), "10 minutes in");
+		pgs_save_pipeline_cache(wsi.get_device(), "new pipelines");
 	}
 	if (s_pgs_vs >= 50)
 	{
