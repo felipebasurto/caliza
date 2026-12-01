@@ -2047,6 +2047,7 @@ struct OrbisOsdPrepared
 static OrbisOsdPrepared s_osd_prep;
 
 static std::atomic<int> s_auto_boost_stage{0};
+extern bool g_orbis_pgs; // main-boot.cpp: paraLLEl-GS renders this game
 void OrbisAutoBoostResetStage()
 {
 	s_auto_boost_stage.store(0, std::memory_order_release);
@@ -2070,12 +2071,15 @@ static void OrbisAutoBoostSecond(float speed, float ee)
 	s_slow_streak = 0;
 	int next_req = 0;
 	const int stage = s_auto_boost_stage.load(std::memory_order_acquire);
-	if (stage < 1 && static_cast<int>(GSConfig.AccurateBlendingUnit) > 0)
+	// PS4 port: under paraLLEl-GS the blending level does nothing and the resolution is super
+	// sampling on the GPU, while the console logs show the EE thread is what holds the speed
+	// (ee_waitgs/ringfull 0 in combat): lowering either only took the player's 2x away.
+	if (stage < 1 && !g_orbis_pgs && static_cast<int>(GSConfig.AccurateBlendingUnit) > 0)
 	{
 		s_auto_boost_stage.store(1, std::memory_order_release);
 		next_req = 1;
 	}
-	else if (stage < 2 && GSConfig.UpscaleMultiplier > 1.0f)
+	else if (stage < 2 && !g_orbis_pgs && GSConfig.UpscaleMultiplier > 1.0f)
 	{
 		s_auto_boost_stage.store(2, std::memory_order_release);
 		next_req = 2;

@@ -456,6 +456,12 @@ void GSRendererPGS::UpdateConfig()
 	    current_super_sample_textures != bool(GSConfig.PGSSuperSampleTextures))
 	{
 		iface.set_super_sampling_rate(parsed.super_sampling, parsed.ordered, GSConfig.PGSSuperSampleTextures != 0);
+#ifdef ORBIS_VULKAN
+		std::printf("[pgs] super sampling X%u%s (upscale_multiplier=%.1f, pgsSuperSampling=%u)\n",
+			unsigned(parsed.super_sampling), parsed.ordered ? " ordered" : "", GSConfig.UpscaleMultiplier,
+			unsigned(GSConfig.PGSSuperSampling));
+		std::fflush(stdout);
+#endif
 		current_super_sampling = parsed.super_sampling;
 		current_ordered_super_sampling = parsed.ordered;
 		current_super_sample_textures = GSConfig.PGSSuperSampleTextures != 0;
