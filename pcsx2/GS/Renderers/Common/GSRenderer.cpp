@@ -2083,12 +2083,12 @@ static void OrbisAutoBoostSecond(float speed, float ee)
 		s_auto_boost_stage.store(2, std::memory_order_release);
 		next_req = 2;
 	}
-	else if (stage < 3 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleRate) >= 0)
+	else if (stage < 3 && !g_orbis_pgs && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleRate) >= 0)
 	{
 		s_auto_boost_stage.store(3, std::memory_order_release);
 		next_req = 3;
 	}
-	else if (stage < 4 && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == 0)
+	else if (stage < 4 && !g_orbis_pgs && ee >= 78.0f && static_cast<int>(EmuConfig.Speedhacks.EECycleSkip) == 0)
 	{
 		s_auto_boost_stage.store(4, std::memory_order_release);
 		next_req = 4;
