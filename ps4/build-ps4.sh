@@ -218,8 +218,11 @@ EOF
     if [ "$pgs" = 1 ]; then
         validator_extra+=(--expect-pgs-commit "$pgs_commit")
     fi
-    # Validate the staged payload before creating any artifact: a failed validation must not
-    # leave behind a package that looks deliverable.
+    # Complete the generated stage first, then validate it before creating any artifact:
+    # a failed validation must not leave behind a package that looks deliverable.
+    PKG_PREPARE_ONLY=1 SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
+        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
+        "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" >/dev/null
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --expect-commit "$build_commit" "${validator_extra[@]}"
     pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
         DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \

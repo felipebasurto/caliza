@@ -65,6 +65,13 @@ set_entry TITLE Utf8 128 "$TITLE"
 set_entry TITLE_ID Utf8 12 "$TITLE_ID"
 set_entry VERSION Utf8 8 "$VERSION"
 
+# Package builds are split so callers can validate the complete payload before
+# any installable artifact exists. The second invocation is idempotent.
+if [ "${PKG_PREPARE_ONLY:-0}" = 1 ]; then
+    echo "$STAGE"
+    exit 0
+fi
+
 rm -f "$STAGE/pkg.gp4"
 ( cd "$STAGE" && "$TOOLS/create-gp4" -out pkg.gp4 --content-id="$CONTENT_ID" --path . ) >/dev/null
 # create-gp4 writes wall-clock volume_ts, and PkgTool uses wall-clock PUBTOOLINFO when c_date is absent.
