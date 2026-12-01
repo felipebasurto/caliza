@@ -232,6 +232,10 @@ static bool pgs_pipeline_cache_enabled()
 	return enabled;
 }
 
+// Size of the last blob written (or loaded), so the periodic check only writes when this
+// session compiled something new.
+static size_t s_pgs_cache_saved_size = 0;
+
 static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 {
 	if (!pgs_pipeline_cache_enabled())
@@ -263,10 +267,6 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 		std::printf("[pgs] pipeline cache: vkCreatePipelineCache failed; pipelines are not persisted\n");
 	std::fflush(stdout);
 }
-
-// Size of the last blob written (or loaded), so the periodic check only writes when this
-// session compiled something new.
-static size_t s_pgs_cache_saved_size = 0;
 
 static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
 {
