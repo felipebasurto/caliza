@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <vector>
 #include "../Vulkan/VKLoaderPlatformDefines.h"
 #include "SaveState.h"
 #include "GS/GSDump.h"
@@ -84,6 +85,13 @@ private:
 	uint64_t pause_revision = 0;
 	uint32_t pause_dim_color = 0;
 	bool pause_visible = false;
+	Vulkan::ImageHandle osd_pill;
+	Vulkan::ImageHandle osd_box;
+	uint64_t osd_pill_revision = 0;
+	uint64_t osd_box_revision = 0;
+	std::vector<uint32_t> osd_staging;
+	void prepare_osd_overlay();
+	void draw_osd_overlay(Vulkan::CommandBuffer& cmd);
 #endif
 	ParallelGS::ScanoutResult vsync;
 

@@ -821,6 +821,7 @@ bool GSRendererPGS::present(bool frame_is_duped)
 
 #ifdef ORBIS_VULKAN
 	prepare_pause_overlay();
+	prepare_osd_overlay();
 #endif
 	auto cmd = dev.request_command_buffer();
 	// No need to do the upscaling twice when duping frames.
@@ -837,6 +838,7 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	}
 #ifdef ORBIS_VULKAN
 	draw_pause_overlay(*cmd);
+	draw_osd_overlay(*cmd);
 #endif
 	cmd->end_render_pass();
 	dev.submit(cmd);
@@ -853,6 +855,11 @@ bool GSRendererPGS::present(bool frame_is_duped)
 // PS4 port (AI-assisted): the pause menu over paraLLEl-GS, which has no GSDevice for OrbisPauseMenuDraw. Needs proper
 // testing on the console.
 bool OrbisPauseMenuPanelPixels(int height, const uint32_t** px, int* w, int* h, uint32_t* dim, uint64_t* revision);
+void OrbisGSPrepareOsdExternal();
+bool OrbisOsdOverlayPixels(int swapchain_height,
+                           const uint32_t** pill_px, int* pill_w, int* pill_h, uint64_t* pill_rev,
+                           const uint32_t** box_px, int* box_w, int* box_h, uint64_t* box_rev,
+                           int* pill_stride, int* box_stride);
 
 // Outside the render pass: the panel and the dim layer as images, uploaded again only when they change.
 void GSRendererPGS::prepare_pause_overlay()
@@ -902,6 +909,85 @@ void GSRendererPGS::draw_pause_overlay(CommandBuffer &cmd)
 	cmd.draw(3);
 }
 #endif
+
+// The OSD (toast pills, fps/loads box) is CPU-composed in GSRenderer.cpp even without a GSDevice;
+// here the composed subrects are packed tightly and re-uploaded only when their revision changes.
+void GSRendererPGS::prepare_osd_overlay()
+{
+	OrbisGSPrepareOsdExternal();
+	const uint32_t *pill_px = nullptr, *box_px = nullptr;
+	int pill_w = 0, pill_h = 0, box_w = 0, box_h = 0, pill_stride = 0, box_stride = 0;
+	uint64_t pill_rev = 0, box_rev = 0;
+	auto &dev = wsi.get_device();
+	if (!OrbisOsdOverlayPixels(int(dev.get_swapchain_view().get_view_height()),
+			&pill_px, &pill_w, &pill_h, &pill_rev, &box_px, &box_w, &box_h, &box_rev, &pill_stride, &box_stride))
+	{
+		osd_pill.reset();
+		osd_box.reset();
+		return;
+	}
+
+	const auto upload_subrect = [this](Vulkan::Device& dev, const uint32_t* src, int stride, int w, int h) {
+		osd_staging.resize(size_t(w) * size_t(h));
+		for (int y = 0; y < h; y++)
+			memcpy(osd_staging.data() + size_t(y) * size_t(w), src + size_t(y) * size_t(stride), size_t(w) * sizeof(uint32_t));
+		const ImageInitialData init = { osd_staging.data(), 0, 0 };
+		return dev.create_image(ImageCreateInfo::immutable_2d_image(unsigned(w), unsigned(h), VK_FORMAT_R8G8B8A8_SRGB), &init);
+	};
+
+	if (pill_px)
+	{
+		if (!osd_pill || osd_pill_revision != pill_rev || int(osd_pill->get_width()) != pill_w)
+		{
+			osd_pill = upload_subrect(dev, pill_px, pill_stride, pill_w, pill_h);
+			osd_pill_revision = pill_rev;
+		}
+	}
+	else
+		osd_pill.reset();
+
+	if (box_px)
+	{
+		if (!osd_box || osd_box_revision != box_rev || int(osd_box->get_width()) != box_w || int(osd_box->get_height()) != box_h)
+		{
+			osd_box = upload_subrect(dev, box_px, box_stride, box_w, box_h);
+			osd_box_revision = box_rev;
+		}
+	}
+	else
+		osd_box.reset();
+}
+
+// Same layout as the GSDevice path (OrbisGLOSD): the toast pill centered at the top, the
+// fps/loads box at the top right. Drawn after the pause panel so toasts stay visible over it.
+void GSRendererPGS::draw_osd_overlay(CommandBuffer &cmd)
+{
+	if (!osd_pill && !osd_box)
+		return;
+	const auto &view = wsi.get_device().get_swapchain_view();
+	const float ww = float(view.get_view_width());
+	cmd.set_opaque_state();
+	cmd.set_depth_test(false, false);
+	cmd.set_blend_enable(true);
+	cmd.set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE,
+	                      VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+	cmd.set_blend_op(VK_BLEND_OP_ADD);
+	cmd.set_program(blit_program);
+	if (osd_pill)
+	{
+		const float px0 = (ww - float(osd_pill->get_width())) * 0.5f;
+		cmd.set_texture(0, 0, osd_pill->get_view(), StockSampler::NearestClamp);
+		cmd.set_viewport({ px0, 28.0f, float(osd_pill->get_width()), float(osd_pill->get_height()), 0.0f, 1.0f });
+		cmd.draw(3);
+	}
+	if (osd_box)
+	{
+		const float bx0 = ww - 28.0f - float(osd_box->get_width());
+		cmd.set_texture(0, 0, osd_box->get_view(), StockSampler::NearestClamp);
+		cmd.set_viewport({ bx0, 28.0f, float(osd_box->get_width()), float(osd_box->get_height()), 0.0f, 1.0f });
+		cmd.draw(3);
+	}
+}
 
 void GSRendererPGS::PresentCurrentFrame()
 {

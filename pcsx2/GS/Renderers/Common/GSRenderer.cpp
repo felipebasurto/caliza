@@ -1916,7 +1916,7 @@ static void OrbisDrawBezel()
 void OrbisPauseMenuPrepare(); // orbis-shims/OrbisPauseMenu.cpp: the pause menu's composition and uploads
 void OrbisPauseMenuDraw();
 
-static void OrbisPrepareOsdPills();
+static void OrbisPrepareOsdPills(bool tick);
 
 static void OrbisPreparePanels()
 {
@@ -1924,7 +1924,7 @@ static void OrbisPreparePanels()
 		return;
 	OrbisPrepareChallengeIcons();
 	OrbisPrepareBezel();
-	OrbisPrepareOsdPills();
+	OrbisPrepareOsdPills(true);
 	OrbisPauseMenuPrepare(); // the in-game pause menu, outside the present's pass
 }
 
@@ -1952,6 +1952,8 @@ struct OrbisOsdPrepared
 	u32* box_buf = nullptr;
 	char pill_last[64] = {};
 	char box_last[96] = {};
+	uint64_t pill_rev = 0;
+	uint64_t box_rev = 0;
 	int pill_w = 0;
 	int box_w = 0;
 	int box_h = 0;
@@ -2129,14 +2131,17 @@ void OrbisGSPerfTickExternal()
 	OrbisOsdSampleTick(false);
 }
 
-static void OrbisPrepareOsdPills()
+static void OrbisPrepareOsdPills(bool tick)
 {
 	s_osd_prep.pill_visible = false;
 	s_osd_prep.box_visible = false;
-	if (!s_orbis_gl || !g_gs_device)
+	if (!s_orbis_gl)
 		return;
 
-	OrbisOsdSampleTick(false);
+	// The paraLLEl-GS present path ticks exactly once per frame in OrbisGSPerfTickExternal
+	// after presenting; the composition there must not count a second frame.
+	if (tick)
+		OrbisOsdSampleTick(false);
 
 	const auto measure_osd = [](const char* str, int scale) {
 		int tw = 0;
@@ -2192,7 +2197,7 @@ static void OrbisPrepareOsdPills()
 		}
 	};
 
-	if (s_osd_prep.dev != g_gs_device.get())
+	if (g_gs_device && s_osd_prep.dev != g_gs_device.get())
 	{
 		s_osd_prep.dev = g_gs_device.get();
 		s_osd_prep.pill_tex = s_osd_prep.dev->CreateTexture(OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH, 1, GSTexture::Format::Color);
@@ -2203,7 +2208,7 @@ static void OrbisPrepareOsdPills()
 
 	const bool tune_active = g_orbis_tune_active.load(std::memory_order_acquire) != 0;
 	const int toast_frames_now = g_orbis_osd_text_frames.load(std::memory_order_acquire);
-	if (!tune_active && toast_frames_now > 0 && s_osd_prep.pill_tex)
+	if (!tune_active && toast_frames_now > 0)
 	{
 		const float toast_alpha = toast_frames_now < 36 ? std::max(0.0f, static_cast<float>(toast_frames_now) / 36.0f) : 1.0f;
 		g_orbis_osd_text_frames.fetch_sub(1, std::memory_order_relaxed);
@@ -2228,8 +2233,10 @@ static void OrbisPrepareOsdPills()
 					const int tx = std::max(16, (s_osd_prep.pill_w - tw) / 2);
 					orbis_text_rgba(s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH,
 						static_cast<unsigned>(tx), 18, g_orbis_osd_text, PSCALE, txt_col);
-					s_osd_prep.pill_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH),
-						s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW * 4);
+					if (s_osd_prep.pill_tex)
+						s_osd_prep.pill_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kPillW, OrbisOsdPrepared::kPillH),
+							s_osd_prep.pill_buf, OrbisOsdPrepared::kPillW * 4);
+					s_osd_prep.pill_rev++;
 					snprintf(s_osd_prep.pill_last, sizeof(s_osd_prep.pill_last), "%s", pkey);
 				}
 				s_osd_prep.pill_visible = true;
@@ -2277,7 +2284,7 @@ static void OrbisPrepareOsdPills()
 	else
 		have_text = false;
 
-	if ((!have_text && !graph) || !s_osd_prep.box_tex)
+	if (!have_text && !graph)
 		return;
 
 	char text2[48] = {};
@@ -2359,12 +2366,46 @@ static void OrbisPrepareOsdPills()
 			snprintf(label, sizeof(label), "%d", static_cast<int>(scale_max));
 			orbis_text_rgba(s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH, 14, static_cast<unsigned>(gy0 + 2), label, 2, 0xFFD0DCFFu);
 		}
-		s_osd_prep.box_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH),
-			s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW * 4);
+		if (s_osd_prep.box_tex)
+			s_osd_prep.box_tex->Update(GSVector4i(0, 0, OrbisOsdPrepared::kBoxW, OrbisOsdPrepared::kBoxH),
+				s_osd_prep.box_buf, OrbisOsdPrepared::kBoxW * 4);
+		s_osd_prep.box_rev++;
 		snprintf(s_osd_prep.box_last, sizeof(s_osd_prep.box_last), "%s", key);
 		s_osd_prep.hist_dirty = false;
 	}
 	s_osd_prep.box_visible = true;
+}
+
+// PS4 port: paraLLEl-GS has no GSDevice, so OrbisGLOSD never runs there. The OSD pixels are
+// CPU-composed either way; this hook composes one frame and hands the buffers to the PGS
+// present path, which uploads them as images when the revisions change. Same thread as the
+// pause overlay (the MTGS present). Needs proper testing on the console.
+void OrbisGSPrepareOsdExternal()
+{
+	OrbisPrepareOsdPills(false);
+}
+
+bool OrbisOsdOverlayPixels(int swapchain_height,
+                           const uint32_t** pill_px, int* pill_w, int* pill_h, uint64_t* pill_rev,
+                           const uint32_t** box_px, int* box_w, int* box_h, uint64_t* box_rev,
+                           int* pill_stride, int* box_stride)
+{
+	(void)swapchain_height;
+	const bool pill = s_osd_prep.pill_visible && s_osd_prep.pill_buf && s_osd_prep.pill_w > 0;
+	const bool box = s_osd_prep.box_visible && s_osd_prep.box_buf && s_osd_prep.box_w > 0 && s_osd_prep.box_h > 0;
+	if (!pill && !box)
+		return false;
+	*pill_px = pill ? s_osd_prep.pill_buf : nullptr;
+	*pill_w = pill ? s_osd_prep.pill_w : 0;
+	*pill_h = pill ? OrbisOsdPrepared::kPillH : 0;
+	*pill_rev = s_osd_prep.pill_rev;
+	*box_px = box ? s_osd_prep.box_buf : nullptr;
+	*box_w = box ? s_osd_prep.box_w : 0;
+	*box_h = box ? s_osd_prep.box_h : 0;
+	*box_rev = s_osd_prep.box_rev;
+	*pill_stride = OrbisOsdPrepared::kPillW;
+	*box_stride = OrbisOsdPrepared::kBoxW;
+	return true;
 }
 
 static void OrbisGLOSD(bool generated = false)
