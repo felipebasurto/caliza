@@ -205,6 +205,10 @@ struct ParsedSuperSampling
 // PS4 port: feeds the settings log's per-minute perf line and the [threads] load
 // measurements, which live in the HW renderer's OSD path that paraLLEl-GS never runs.
 void OrbisGSPerfTickExternal();
+// PS4 port: registers the calling thread as the GS slot of the CPU pinning (GSRenderer.cpp). The HW
+// renderer does it from its OSD path, which paraLLEl-GS never runs, so the GS thread stayed on the
+// whole process mask ([pin] slot gs ... rc=-1) and could land on the EE's or the VU's core.
+void OrbisCpuSample(int slot);
 
 extern bool OrbisFlag(const char *name);
 
@@ -655,6 +659,9 @@ int GSRendererPGS::Defrost(freezeData* data)
 
 void GSRendererPGS::VSync(u32 field, bool registers_written)
 {
+#ifdef ORBIS_VULKAN
+	OrbisCpuSample(1);
+#endif
 	if (dump)
 	{
 		if (dump->VSync(field, dump_frames == 0, reinterpret_cast<GSPrivRegSet *>(priv)))
