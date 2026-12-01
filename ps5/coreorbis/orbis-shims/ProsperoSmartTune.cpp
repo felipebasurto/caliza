@@ -30,6 +30,7 @@ char g_orbis_tune_line2[64] = {};
 extern const char* OrbisGameIniPath();
 extern void OrbisOSDLabel(const char* text);
 extern std::atomic<int> g_orbis_gsini_reload;
+extern bool g_orbis_pgs;
 
 namespace
 {
@@ -475,8 +476,16 @@ void TuneThread(int lead_in_seconds)
 	}
 
 	// Step 2: Resolution ladder (2x -> 3x -> 4x), pruning at the first failure.
-	for (float mult : {2.0f, 3.0f, 4.0f})
+	// paraLLEl-GS maps the multiplier to super sampling squared (2x -> X4, 3x -> X8,
+	// 4x -> X16): X16 is a GPU-hang risk on Liverpool, so the unattended ladder
+	// stops at 2x there. Higher SSAA stays reachable manually after console validation.
+	static const float ladder_hw[] = { 2.0f, 3.0f, 4.0f };
+	static const float ladder_pgs[] = { 2.0f };
+	const float* ladder = g_orbis_pgs ? ladder_pgs : ladder_hw;
+	const int ladder_n = g_orbis_pgs ? 1 : 3;
+	for (int li = 0; li < ladder_n; li++)
 	{
+		const float mult = ladder[li];
 		Candidate trial = best;
 		trial.upscale = mult;
 		snprintf(line1, sizeof(line1), "TUNE: %gx RESOLUTION", static_cast<double>(mult));

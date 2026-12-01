@@ -1338,7 +1338,7 @@ static constexpr GSRendererType ORBIS_GPU_RENDERER = GSRendererType::OGL;
 // PS4 port (AI-assisted): paraLLEl-GS (the GS in Vulkan compute, GSRendererPGS.cpp) instead of GSDeviceVK, for the
 // games whose GS thread is CPU-bound: Caliza/Renderer = paraLLEl in gs.ini or a game's settings file, PCSX2's
 // EmuCore/GS/Renderer = 18, or the flag file pgs. Read at game start. Needs proper testing on the console.
-static bool g_orbis_pgs = false;
+bool g_orbis_pgs = false;
 static GSRendererType orbis_gpu_renderer()
 {
 #ifdef HAVE_PARALLEL_GS
