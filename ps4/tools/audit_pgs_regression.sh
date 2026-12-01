@@ -23,7 +23,7 @@ BUILD_CONT="${PGS_HOST_BUILD:-/work/ideas/pgs-host-build}"
 
 echo "[pgs-regression] corpus=$CORPUS_CONT build=$BUILD_CONT"
 
-docker exec "$CONTAINER" sh -lc '
+docker exec -e UPDATE_GOLDENS="${UPDATE_GOLDENS:-0}" "$CONTAINER" sh -lc '
 set -u
 CORPUS="'"$CORPUS_CONT"'"
 BUILD="'"$BUILD_CONT"'"
