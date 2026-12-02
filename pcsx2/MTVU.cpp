@@ -472,7 +472,12 @@ void VU_Thread::ExecuteRingBuffer()
 					OrbisMtvuCount(g_orbis_vu1_mpg_total);
 					if (g_orbis_vif_fast.load(std::memory_order_relaxed) && size > 0)
 					{
-						const bool vu_ok = vu_micro_addr <= sizeof(VU1.Micro) && size <= sizeof(VU1.Micro) - vu_micro_addr;
+						// VU1.Micro is a pointer to the 16 KiB micro-memory, not the array itself:
+						// sizeof(VU1.Micro) is only sizeof(u8*) and made every non-trivial upload
+						// take the fallback. Use the architectural VU1 micro-memory size so identical
+						// uploads can actually skip the microVU cache clear.
+						constexpr u32 vu_micro_size = VU1_PROGSIZE;
+						const bool vu_ok = vu_micro_addr <= vu_micro_size && size <= vu_micro_size - vu_micro_addr;
 						const bool ring_ok = m_read_pos >= 0 && size_u32(size) <= static_cast<u32>(buffer_size - m_read_pos);
 						if (!vu_ok || !ring_ok) [[unlikely]]
 						{
