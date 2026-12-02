@@ -414,6 +414,12 @@ void MTGS::MainLoop()
 
 			pxAssert(local_ReadPos < RingBufferSize);
 
+#if defined(ARCH_X86) || defined(__x86_64__)
+			// Pre-pull upcoming ring packets written by the EE thread across Jaguar's 2 clusters.
+			_mm_prefetch(reinterpret_cast<const char*>(&RingBuffer[(local_ReadPos + 4) & RingBufferMask]), _MM_HINT_T0);
+			_mm_prefetch(reinterpret_cast<const char*>(&RingBuffer[(local_ReadPos + 8) & RingBufferMask]), _MM_HINT_T0);
+#endif
+
 			const PacketTagType& tag = (PacketTagType&)RingBuffer[local_ReadPos];
 			u32 ringposinc = 1;
 
