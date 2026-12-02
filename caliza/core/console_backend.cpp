@@ -1015,6 +1015,9 @@ private:
 		SettingReference ref = ResolveSettingReference(command.id);
 		if (!ref.error.empty())
 			return Failure(ref.error);
+		if (ref.def->presentation == settings::Presentation::Hidden ||
+			ref.def->ui_tier == settings::UiTier::Hidden)
+			return Failure(ref.def->id + " is hidden or unvalidated and cannot be modified directly");
 
 		std::vector<settings::Mutation> mutations;
 		settings::Mutation mutation;
@@ -1052,9 +1055,11 @@ private:
 				return Failure("the game settings layer was not found in the catalog");
 			path = GameSettingsPath(*game);
 		}
+		const settings::RendererKind renderer = EffectiveRendererForPath(path, ref.scope);
+		if (!settings::HasRenderer(ref.def->renderer_mask, settings::RendererMaskFor(renderer)))
+			return Failure(ref.def->id + " does not apply to the active renderer (" + settings::RendererKindName(renderer) + ")");
 		if (ref.def->id == "display.upscale-multiplier")
 		{
-			const settings::RendererKind renderer = EffectiveRendererForPath(path, ref.scope);
 			if (renderer == settings::RendererKind::Software && mutation.value != "1")
 				return Failure("software rendering is fixed at native 1x resolution");
 			if (renderer == settings::RendererKind::ParallelGS)

@@ -470,7 +470,7 @@ static void orbis_install_signal_handlers()
   g_orbis_stdout_fd = fileno(stdout);
   struct sigaction fatal;
   memset(&fatal, 0, sizeof(fatal));
-  fatal.sa_flags = SA_SIGINFO;
+  fatal.sa_flags = SA_SIGINFO | SA_ONSTACK;
   fatal.sa_sigaction = &CrashHandler::CrashSignalHandler;
   for (const int sig : {SIGABRT, SIGILL, SIGFPE, SIGBUS, SIGTRAP, SIGSYS, SIGXCPU, SIGXFSZ})
     sigaction(sig, &fatal, nullptr);
@@ -752,7 +752,7 @@ static void orbis_prof_start()
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
   sa.sa_sigaction = orbis_prof_handler;
-  sa.sa_flags = SA_SIGINFO | SA_RESTART;
+  sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
   sigemptyset(&sa.sa_mask);
   const int r1 = sigaction(SIGPROF, &sa, nullptr);
   struct itimerval it;
@@ -1493,6 +1493,144 @@ static void orbis_apply_gs_ini(MemorySettingsInterface& si, bool quiet = false)
 #endif
 }
 
+static bool s_safe_video_active = false;
+static int s_safe_video_attempts = 0;
+
+static std::string orbis_safe_video_flag_path()
+{
+  return std::string(kOrbisDataRoot) + "/safe-video.flag";
+}
+
+static void orbis_read_safe_video_flag(bool& active, int& attempts)
+{
+  active = false;
+  attempts = 0;
+  const std::string p = orbis_safe_video_flag_path();
+  if (FILE* f = fopen(p.c_str(), "r"))
+  {
+    active = true;
+    attempts = 1;
+    char buf[32] = {};
+    if (fgets(buf, sizeof(buf), f))
+    {
+      const int v = atoi(buf);
+      if (v >= 1)
+        attempts = v;
+    }
+    fclose(f);
+  }
+  if (OrbisFlag("safevideo"))
+  {
+    active = true;
+    if (attempts < 1)
+      attempts = 1;
+  }
+}
+
+static void orbis_arm_safe_video_flag(int next_attempt)
+{
+  const std::string p = orbis_safe_video_flag_path();
+  const std::string tmp = p + ".tmp";
+  FILE* f = fopen(tmp.c_str(), "w");
+  if (!f)
+    return;
+  fprintf(f, "%d\n", next_attempt < 1 ? 1 : next_attempt);
+  fflush(f);
+  fsync(fileno(f));
+  fclose(f);
+  rename(tmp.c_str(), p.c_str());
+}
+
+static void orbis_clear_safe_video_flag()
+{
+  static bool s_cleared = false;
+  if (s_cleared)
+    return;
+  s_cleared = true;
+  const std::string p = orbis_safe_video_flag_path();
+  if (remove(p.c_str()) == 0)
+  {
+    printf("[boot] safe-video.flag cleared after first presented frame\n");
+    fflush(stdout);
+  }
+}
+
+// Clamps invalid/legacy INI values and applies conservative safe-video fallback
+// solely to the in-memory MemorySettingsInterface (user INI files stay untouched).
+static void orbis_clamp_and_protect_video_si(MemorySettingsInterface& si, bool force_safe, int safe_attempts)
+{
+  const int rate = si.GetIntValue("EmuCore/Speedhacks", "EECycleRate", 0);
+#ifdef ORBIS_PS4
+  if (rate < -3 || rate > 0)
+    si.SetIntValue("EmuCore/Speedhacks", "EECycleRate", rate > 0 ? 0 : -3);
+#else
+  if (rate < -3 || rate > 3)
+    si.SetIntValue("EmuCore/Speedhacks", "EECycleRate", 0);
+#endif
+  const int skip = si.GetIntValue("EmuCore/Speedhacks", "EECycleSkip", 0);
+  if (skip < 0 || skip > 3)
+    si.SetIntValue("EmuCore/Speedhacks", "EECycleSkip", std::max(0, std::min(3, skip)));
+
+  const int blending = si.GetIntValue("EmuCore/GS", "accurate_blending_unit", 1);
+  if (blending < 0 || blending > 3)
+    si.SetIntValue("EmuCore/GS", "accurate_blending_unit", 1);
+
+  const int af = si.GetIntValue("EmuCore/GS", "MaxAnisotropy", 0);
+  if (af != 0 && af != 2 && af != 4 && af != 8 && af != 16)
+    si.SetIntValue("EmuCore/GS", "MaxAnisotropy", 0);
+
+  const int tv_shader = si.GetIntValue("EmuCore/GS", "TVShader", 0);
+  if (tv_shader != 0 && tv_shader != 5 && tv_shader != 6 && tv_shader != 7)
+    si.SetIntValue("EmuCore/GS", "TVShader", 0);
+
+  const int dl_mode = si.GetIntValue("EmuCore/GS", "HWDownloadMode", 0);
+  if (dl_mode != 0 && dl_mode != 1 && dl_mode != 3 && dl_mode != 4)
+    si.SetIntValue("EmuCore/GS", "HWDownloadMode", 0);
+
+  const int renderer_val = si.GetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::VK));
+  const bool is_sw = (renderer_val == static_cast<int>(GSRendererType::SW));
+  const bool is_pgs = (renderer_val == static_cast<int>(GSRendererType::ParallelGS));
+  const float upscale = si.GetFloatValue("EmuCore/GS", "upscale_multiplier", 1.0f);
+  const int pgs_ss = si.GetIntValue("EmuCore/GS", "pgsSuperSampling", 0);
+
+  if (is_sw)
+  {
+    si.SetFloatValue("EmuCore/GS", "upscale_multiplier", 1.0f);
+    si.SetIntValue("EmuCore/GS", "pgsSuperSampling", 0);
+    si.SetBoolValue("EmuCore/GS", "fxaa", false);
+    si.SetIntValue("EmuCore/GS", "TVShader", 0);
+  }
+  else if (is_pgs)
+  {
+    if (upscale < 1.0f || upscale > 2.0f)
+      si.SetFloatValue("EmuCore/GS", "upscale_multiplier", upscale > 2.0f ? 2.0f : 1.0f);
+    if (pgs_ss < 0 || pgs_ss > 2)
+      si.SetIntValue("EmuCore/GS", "pgsSuperSampling", 0);
+    si.SetBoolValue("EmuCore/GS", "fxaa", false);
+  }
+  else
+  {
+    if (upscale < 1.0f || upscale > 3.0f)
+      si.SetFloatValue("EmuCore/GS", "upscale_multiplier", upscale > 3.0f ? 3.0f : 1.0f);
+  }
+
+  if (force_safe)
+  {
+    si.SetFloatValue("EmuCore/GS", "upscale_multiplier", 1.0f);
+    si.SetIntValue("EmuCore/GS", "pgsSuperSampling", 0);
+    si.SetBoolValue("EmuCore/GS", "fxaa", false);
+    si.SetIntValue("EmuCore/GS", "accurate_blending_unit", 1);
+    si.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", false);
+    si.SetIntValue("EmuCore/GS", "TVShader", 0);
+    si.SetBoolValue("EmuCore/GS", "UserHacks", false);
+    if (safe_attempts >= 2)
+    {
+      si.SetStringValue("Caliza", "Renderer", "Software");
+      si.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::SW));
+    }
+  }
+}
+
 // vk-285-64: pcsx2/Memory.cpp's choice of memory for the recompilers' code (the flag file jitdirect).
 extern "C" int g_orbis_code_direct;
 
@@ -2099,6 +2237,7 @@ void orbis_reload_gs_ini_cpu()
   MemorySettingsInterface trial = s_base_pre_gsini;
   orbis_apply_gs_ini(trial);
   orbis_apply_auto_overrides(trial);
+  orbis_clamp_and_protect_video_si(trial, s_safe_video_active, s_safe_video_attempts);
 #ifdef ORBIS_VULKAN
   orbis_fg_hold(trial); // 2026-10-08
 #endif
@@ -3448,9 +3587,9 @@ static void orbis_vk_environment()
     if (hw && orbis_flag("vk_recordthread")) setenv("RADV_THREADED_RECORDING", "1", 0);
 #ifdef ORBIS_PS4
     // PS4 port (AI-assisted): the flag file radvhang finds a GPU hang. RADV waits for each submission (RADV_DEBUG=hang), so
-    // the one that hangs is still among the GNM winsys' last 16 and its hang report (/data/Crema/gpu/gpu-hang.txt) decodes
+    // the one that hangs is still among the GNM winsys' last 16 and its hang report (/data/caliza/gpu/gpu-hang.txt) decodes
     // it; RADV's own dump (shaders included) goes under $HOME. RADV_PS4_TRACE: the winsys' flight recorder
-    // (/data/Crema/gpu/flight). Slow: for finding the hang only. Needs proper testing.
+    // (/data/caliza/gpu/flight). Slow: for finding the hang only. Needs proper testing.
     if (orbis_flag("radvhang"))
     {
       setenv("RADV_DEBUG", "hang", 0);
@@ -3553,7 +3692,7 @@ static void orbis_vk_environment()
 
 #ifdef ORBIS_PS4
 extern "C" int sceKernelIsNeoMode(void); // PS4 port: 1 on a PS4 Pro running the app in Pro mode
-// PS4 port (AI-assisted): the start's steps in /data/Crema/boot-trace.log (CEMUPS4's runtime, one write per line), for a
+// PS4 port (AI-assisted): the start's steps in /data/caliza/boot-trace.log (one write per line), for a
 // start the system ends before boot.log says where. Needs proper testing; remove once the port starts reliably.
 extern "C" void ps4_boot_trace(const char* stage);
 #define ORBIS_PS4_STEP(what) ps4_boot_trace("[pcsx2] " what)
@@ -3600,6 +3739,16 @@ static bool orbis_no_usb_kbm()
 #ifdef ORBIS_PS4
 extern "C" void ps4_wsi_present_stats(Ps4WsiPresentStats* out);
 extern "C" void orbis_audio_stats(uint64_t*, uint64_t*, uint64_t*, int*);
+extern "C" int ps4_kstate_init(const char* own_name);
+extern "C" int ps4_kstate_counts(int* out_running, int* out_ready_starved, int* out_sleep_umtx, int* out_sleep_other,
+                                 int* out_on_lock);
+extern "C" void ps4_thread_cpu_sample(int slot);
+extern "C" double ps4_thread_cpu_seconds(int slot);
+extern "C" void ps4_sampler_set_enabled(int on);
+extern "C" void ps4_hot_profiler_set_enabled(int on);
+extern "C" __attribute__((weak)) void ac_ps4_get_gpu_busy(uint64_t* busy_ticks, uint64_t* span_ticks);
+extern "C" __attribute__((weak)) void ac_ps4_get_stats(uint64_t* submitted, uint64_t* completed, uint64_t* bo_bytes,
+                                                        uint64_t* bo_count);
 #endif
 
 int main()
@@ -3608,6 +3757,7 @@ int main()
   // PS4 port (AI-assisted): before any call into a system library (the PS5 loads a title's modules itself).
   orbis_ps4_load_system_modules();
   orbis_ps4_enable_dmem_aliasing(); // before the guest RAM's views (fastmem) are mapped
+  (void)ps4_kstate_init("boot");
 #endif
   // Bigapp: no elfldr socket. Log to file (read back over FTP) + notify.
   // vk-285-33: in logs/ when that folder exists (OrbisPaths.h).
@@ -4090,13 +4240,26 @@ int main()
   // start (the renderer can't change while a game runs here). Software renders on the CPU and GSDeviceVK presents it, as
   // swgl does; PCSX2's own EmuCore/GS/Renderer=13 in those files means the same. Unset: the flags decide, as before.
   bool sw_by_setting = false;
+  orbis_read_safe_video_flag(s_safe_video_active, s_safe_video_attempts);
+  if (s_safe_video_active)
+  {
+    printf("[boot] safe-video active (attempt=%d): forcing conservative 1x video defaults%s\n",
+      s_safe_video_attempts, s_safe_video_attempts >= 2 ? " + Software renderer fallback" : "");
+    fflush(stdout);
+  }
   {
     MemorySettingsInterface peek;
     orbis_apply_gs_ini(peek, true);
     std::string r;
     peek.GetStringValue("Caliza", "Renderer", &r);
     const int pcsx2_renderer = peek.GetIntValue("EmuCore/GS", "Renderer", -1);
-    if (r == "Software" || r == "software" || r == "sw" || (r.empty() && pcsx2_renderer == static_cast<int>(GSRendererType::SW)))
+    if (s_safe_video_active && s_safe_video_attempts >= 2)
+    {
+      g_sw_renderer = true;
+      g_orbis_pgs = false;
+      sw_by_setting = true;
+    }
+    else if (r == "Software" || r == "software" || r == "sw" || (r.empty() && pcsx2_renderer == static_cast<int>(GSRendererType::SW)))
     {
       g_sw_renderer = true;
       sw_by_setting = true;
@@ -4298,6 +4461,7 @@ int main()
 #endif
   s_base_pre_gsini = s_base_si; // eerec-285
   orbis_apply_gs_ini(s_base_si);
+  orbis_clamp_and_protect_video_si(s_base_si, s_safe_video_active, s_safe_video_attempts);
 #ifdef PS5SX2_ACHIEVEMENTS
   OrbisAchievementsConfigure(s_base_si);
 #endif
@@ -4611,6 +4775,7 @@ int main()
   }
   orbis_wait_for_game_file(params.filename); // vk-285-134
   OrbisPauseMenuReset();
+  orbis_arm_safe_video_flag(s_safe_video_attempts + 1);
   ORBIS_PS4_STEP("VMManager::Initialize begin");
   const VMBootResult res = VMManager::Initialize(params, &err);
   init_done = true;
@@ -4855,6 +5020,12 @@ int main()
   // Run Execute on the MAIN thread: its stack is the process stack (safe, not
   // flexible) so the EE RAM writes can't clobber it (worker pthread stacks were
   // placed inside the memory map -> stack corruption -> NULL calls).
+#ifdef ORBIS_PS4
+  if (orbis_flag("ps4sampler"))
+    ps4_sampler_set_enabled(1);
+  if (orbis_flag("ps4hotprof"))
+    ps4_hot_profiler_set_enabled(1);
+#endif
   ps5::debug::set_line(2, "Execute begin");
   ps5::debug::set_line(3, "booting...");
   {
@@ -4905,17 +5076,73 @@ int main()
       orbis_log_drain();
       g_orbis_ticker_step.store(3, std::memory_order_relaxed);
       const TickClock::time_point t_lines = TickClock::now();
+#ifdef ORBIS_PS4
+      static Ps4WsiPresentStats prev_wsi = {};
+      Ps4WsiPresentStats cur_wsi = {};
+      ps4_wsi_present_stats(&cur_wsi);
+      const unsigned long long wsi_presents = cur_wsi.presents - prev_wsi.presents;
+      const unsigned long long wsi_present_failures = cur_wsi.present_failures - prev_wsi.present_failures;
+      const unsigned long long wsi_flip_fallbacks = cur_wsi.flip_fallbacks - prev_wsi.flip_fallbacks;
+      const unsigned long long wsi_acquire_timeouts = cur_wsi.acquire_timeouts - prev_wsi.acquire_timeouts;
+      const unsigned long long wsi_acquire_not_ready = cur_wsi.acquire_not_ready - prev_wsi.acquire_not_ready;
+      const unsigned long long wsi_register_failures = cur_wsi.videoout_register_failures - prev_wsi.videoout_register_failures;
+      const unsigned long long wsi_register_retries = cur_wsi.videoout_register_retries - prev_wsi.videoout_register_retries;
+      const unsigned long long wsi_unregister_retries = cur_wsi.videoout_unregister_retries - prev_wsi.videoout_unregister_retries;
+      const unsigned long long wsi_unregister_failures = cur_wsi.videoout_unregister_retry_failures - prev_wsi.videoout_unregister_retry_failures;
+      const unsigned long long wsi_unregister_successes = cur_wsi.videoout_unregister_retry_successes - prev_wsi.videoout_unregister_retry_successes;
+      const unsigned long long wsi_slot_exhausted = cur_wsi.videoout_slot_exhausted - prev_wsi.videoout_slot_exhausted;
+      prev_wsi = cur_wsi;
+      if (cur_wsi.presents > 0 || (g_sw_renderer && !g_orbis_sw_on_gl && i >= 2))
+        orbis_clear_safe_video_flag();
+#endif
       {
         extern unsigned long long g_orbis_gs_idle_ticks, g_orbis_ee_waitgs_ticks, g_orbis_ee_stall_ticks, g_orbis_ee_waitgs_n, g_orbis_ee_stall_n;
         extern unsigned long long g_orbis_ee_waitvu_ticks, g_orbis_ee_vuring_ticks, g_orbis_ee_vsyncq_ticks;
+        extern unsigned long long g_orbis_ee_throttle_ticks;
         extern unsigned long long g_orbis_hwdraw_n;
-        static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7, p8;
+        static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7, p8, p9;
+#ifdef ORBIS_PS4
+        static double prev_ee_cpu_s = 0.0;
+        const double cur_ee_cpu_s = ps4_thread_cpu_seconds(0);
+        const double ee_busy_ms = cur_ee_cpu_s >= prev_ee_cpu_s ? (cur_ee_cpu_s - prev_ee_cpu_s) * 1000.0 : 0.0;
+        prev_ee_cpu_s = cur_ee_cpu_s;
+        const double ee_throttle_ms = (g_orbis_ee_throttle_ticks - p9) / 1596000.0;
+
+        static uint64_t prev_gpu_busy = 0, prev_gpu_span = 0;
+        static uint64_t prev_gpu_sub = 0, prev_gpu_comp = 0;
+        uint64_t g_busy = 0, g_span = 0, g_sub = 0, g_comp = 0, g_bo_bytes = 0, g_bo_cnt = 0;
+        if (ac_ps4_get_gpu_busy)
+          ac_ps4_get_gpu_busy(&g_busy, &g_span);
+        if (ac_ps4_get_stats)
+          ac_ps4_get_stats(&g_sub, &g_comp, &g_bo_bytes, &g_bo_cnt);
+        const uint64_t d_gbusy = g_busy >= prev_gpu_busy ? g_busy - prev_gpu_busy : 0;
+        const uint64_t d_gspan = g_span >= prev_gpu_span ? g_span - prev_gpu_span : 0;
+        const uint64_t d_gsub = g_sub >= prev_gpu_sub ? g_sub - prev_gpu_sub : 0;
+        const uint64_t d_gcomp = g_comp >= prev_gpu_comp ? g_comp - prev_gpu_comp : 0;
+        prev_gpu_busy = g_busy; prev_gpu_span = g_span;
+        prev_gpu_sub = g_sub; prev_gpu_comp = g_comp;
+        const double wall_dt_ms = ms_between(t_flags, t_lines) + ms_between(t_sleep, t_flags);
+        const double gpu_busy_ms = d_gspan > 0 ? (wall_dt_ms * static_cast<double>(d_gbusy) / static_cast<double>(d_gspan)) : -1.0;
+
+        int ks_run = 0, ks_rdy = 0, ks_umtx = 0, ks_slp = 0, ks_lock = 0;
+        const int ks_n = ps4_kstate_counts(&ks_run, &ks_rdy, &ks_umtx, &ks_slp, &ks_lock);
+        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ee_busy_ms=%.0f ee_throttle_ms=%.0f gpu_busy_ms=%.0f gpu_sub=%llu/%llu pres=%llu/%llu kstate=%d/%d/%d/%d/%d(%d) ticker_cpu=%d\n",
+          g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
+          (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
+          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0,
+          (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0,
+          ee_busy_ms, ee_throttle_ms, gpu_busy_ms,
+          static_cast<unsigned long long>(d_gsub), static_cast<unsigned long long>(d_gcomp),
+          wsi_presents, wsi_present_failures,
+          ks_run, ks_rdy, ks_umtx, ks_slp, ks_lock, ks_n, cpu_start);
+#else
         printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ticker_cpu=%d\n",
           g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
           (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
           (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0,
           (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0, cpu_start);
-        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks; p8 = g_orbis_ee_vsyncq_ticks;
+#endif
+        p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks; p8 = g_orbis_ee_vsyncq_ticks; p9 = g_orbis_ee_throttle_ticks;
       }
 #ifdef ORBIS_VULKAN
       {
@@ -4951,29 +5178,12 @@ int main()
 #ifdef ORBIS_PS4
       {
         // PS4 port (AI-assisted): the WSI shim's health counters, only when something noteworthy happened.
-        // Presents are context; flip fallbacks mean the CPU-serializing path ran, and register/unregister
-        // retries or slot exhaustion explain swapchain recreation problems. Needs proper testing.
-        static Ps4WsiPresentStats prev = {};
-        Ps4WsiPresentStats cur = {};
-        ps4_wsi_present_stats(&cur);
-        const unsigned long long presents = cur.presents - prev.presents;
-        const unsigned long long present_failures = cur.present_failures - prev.present_failures;
-        const unsigned long long flip_fallbacks = cur.flip_fallbacks - prev.flip_fallbacks;
-        const unsigned long long acquire_timeouts = cur.acquire_timeouts - prev.acquire_timeouts;
-        const unsigned long long acquire_not_ready = cur.acquire_not_ready - prev.acquire_not_ready;
-        const unsigned long long register_failures = cur.videoout_register_failures - prev.videoout_register_failures;
-        const unsigned long long register_retries = cur.videoout_register_retries - prev.videoout_register_retries;
-        const unsigned long long unregister_retries = cur.videoout_unregister_retries - prev.videoout_unregister_retries;
-        const unsigned long long unregister_failures = cur.videoout_unregister_retry_failures - prev.videoout_unregister_retry_failures;
-        const unsigned long long unregister_successes = cur.videoout_unregister_retry_successes - prev.videoout_unregister_retry_successes;
-        const unsigned long long slot_exhausted = cur.videoout_slot_exhausted - prev.videoout_slot_exhausted;
-        if (present_failures || flip_fallbacks || acquire_timeouts || register_failures ||
-            register_retries || unregister_retries || unregister_failures || unregister_successes || slot_exhausted)
+        if (wsi_present_failures || wsi_flip_fallbacks || wsi_acquire_timeouts || wsi_register_failures ||
+            wsi_register_retries || wsi_unregister_retries || wsi_unregister_failures || wsi_unregister_successes || wsi_slot_exhausted)
           printf("[ps4wsi] presents=%llu failures=%llu flip_fallbacks=%llu acquire_timeouts=%llu acquire_not_ready=%llu "
                  "register_failures=%llu register_retries=%llu unregister_retries=%llu(fail=%llu ok=%llu) slot_exhausted=%llu\n",
-                 presents, present_failures, flip_fallbacks, acquire_timeouts, acquire_not_ready, register_failures,
-                 register_retries, unregister_retries, unregister_failures, unregister_successes, slot_exhausted);
-        prev = cur;
+                 wsi_presents, wsi_present_failures, wsi_flip_fallbacks, wsi_acquire_timeouts, wsi_acquire_not_ready, wsi_register_failures,
+                 wsi_register_retries, wsi_unregister_retries, wsi_unregister_failures, wsi_unregister_successes, wsi_slot_exhausted);
       }
 #endif
 #ifdef ORBIS_PS4
@@ -5087,6 +5297,9 @@ int main()
           ORBIS_PS4_STEP("first VMManager::Execute begin");
         }
         VMManager::Execute();
+#ifdef ORBIS_PS4
+        ps4_thread_cpu_sample(0);
+#endif
         exits++;
         if (exits < 200 || (exits % 1000) == 0)
           printf("[boot] re-enter #%u state=%d eepc=%08x eecy=%llu\n", exits,

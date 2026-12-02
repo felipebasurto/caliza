@@ -1251,7 +1251,18 @@ void WebServer::ApiSave(const Request& req, Response& res)
 	if (g)
 		ReadFile(m_cfg.gs_ini, web_global_text);
 	const IniState web_global_before = ReadState(web_global_text);
-	const caliza::settings::RendererKind web_renderer = EffectiveWebRenderer(before, web_global_before);
+	IniState web_own_cur = before;
+	caliza::settings::RendererKind web_renderer = EffectiveWebRenderer(web_own_cur, g ? web_global_before : IniState{});
+	const auto is_coordinated_hidden_key = [](const std::string& k) {
+		return k == "MemoryCards/Slot1_Enable" || k == "MemoryCards/Slot2_Enable" || k == "EmuCore/EnableCheats";
+	};
+	const auto set_cur_renderer_key = [&](const std::string& val, bool present) {
+		web_own_cur.kv.erase(std::remove_if(web_own_cur.kv.begin(), web_own_cur.kv.end(),
+			[](const auto& kv) { return kv.first == "Caliza/Renderer"; }), web_own_cur.kv.end());
+		if (present)
+			web_own_cur.kv.emplace_back("Caliza/Renderer", val);
+		web_renderer = EffectiveWebRenderer(web_own_cur, g ? web_global_before : IniState{});
+	};
 	std::vector<IniLine> lines = ParseIni(text);
 	if (!existed && g)
 	{
@@ -1282,17 +1293,37 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				res.body = Error(("bad setting: " + arg).c_str());
 				return;
 			}
-			std::vector<std::pair<std::string, std::string>> writes{{key, value}};
-			if (key == "upscale_multiplier")
+			const caliza::settings::SettingDef* def = caliza::settings::FindSettingByKey(key);
+			if (!def)
 			{
-				const caliza::settings::SettingDef* resolution = caliza::settings::FindSetting("display.upscale-multiplier");
-				const caliza::settings::ValidationResult validation = resolution ? caliza::settings::ValidateValue(*resolution, value) : caliza::settings::ValidationResult{};
-				if (!resolution || !validation.ok)
-				{
-					res.status = 400;
-					res.body = Error(("bad setting: " + arg).c_str());
-					return;
-				}
+				res.status = 400;
+				res.body = Error(("unknown setting: " + key).c_str());
+				return;
+			}
+			if ((def->presentation == caliza::settings::Presentation::Hidden ||
+					def->ui_tier == caliza::settings::UiTier::Hidden) &&
+				!is_coordinated_hidden_key(def->compatibility_key))
+			{
+				res.status = 400;
+				res.body = Error(("setting is hidden or unvalidated: " + def->compatibility_key).c_str());
+				return;
+			}
+			if (!caliza::settings::HasRenderer(def->renderer_mask, caliza::settings::RendererMaskFor(web_renderer)))
+			{
+				res.status = 400;
+				res.body = Error(("setting does not apply to the active renderer: " + def->compatibility_key).c_str());
+				return;
+			}
+			const caliza::settings::ValidationResult validation = caliza::settings::ValidateValue(*def, value);
+			if (!validation.ok)
+			{
+				res.status = 400;
+				res.body = Error((validation.error.empty() ? ("bad setting: " + arg) : (key + ": " + validation.error)).c_str());
+				return;
+			}
+			std::vector<std::pair<std::string, std::string>> writes{{def->compatibility_key, validation.normalized}};
+			if (def->compatibility_key == "upscale_multiplier")
+			{
 				if (web_renderer == caliza::settings::RendererKind::Software && validation.normalized != "1")
 				{
 					res.status = 400;
@@ -1311,9 +1342,9 @@ void WebServer::ApiSave(const Request& req, Response& res)
 					}
 					writes = {{"upscale_multiplier", composite.upscale_multiplier}, {"pgsSuperSampling", composite.pgs_super_sampling}};
 				}
-				else
-					writes[0].second = validation.normalized;
 			}
+			if (def->compatibility_key == "Caliza/Renderer")
+				set_cur_renderer_key(validation.normalized, true);
 			for (const auto& write : writes)
 			{
 				bool placed = false;
@@ -1358,6 +1389,8 @@ void WebServer::ApiSave(const Request& req, Response& res)
 			lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == key; }), lines.end());
 			if (key == "upscale_multiplier")
 				lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == "pgsSuperSampling"; }), lines.end());
+			if (key == "Caliza/Renderer")
+				set_cur_renderer_key("", false);
 			changes++;
 		}
 		else if ((verb == "patch+" || verb == "patch-" || verb == "cheat+" || verb == "cheat-") && g)

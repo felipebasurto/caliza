@@ -30,8 +30,14 @@ echo '== cover art (download/cache/path mechanics) =='
 
 echo '== pause menu model =='
 "$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -Icaliza/core \
-  caliza/core/pause_menu.cpp tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
+  caliza/core/pause_menu.cpp caliza/core/settings_schema.cpp caliza/core/catalog_model.cpp \
+  tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
 "$out/test_pause_menu"
+
+echo '== diagnostics classifier & fault recovery =='
+"$cxx" "${common_flags[@]}" -Werror \
+  caliza/core/diagnostics.cpp tests/caliza/test_diagnostics.cpp -o "$out/test_diagnostics"
+"$out/test_diagnostics"
 
 echo '== settings schema =='
 bash tests/caliza/test_settings_schema.sh

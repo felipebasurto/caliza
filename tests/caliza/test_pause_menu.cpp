@@ -638,6 +638,49 @@ int main()
 		CHECK(menu.FocusIndexForTest() > 1);
 	}
 
+	// Renderer-aware QuickSettings: paraLLEl-GS translates X2/X4 resolution choices and disables FXAA/readbacks;
+	// Software disables resolution, FXAA, and readbacks without posting mutations.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		PauseQuickSettings pgs;
+		pgs.renderer = caliza::settings::RendererKind::ParallelGS;
+		pgs.upscale = "1";
+		pgs.pgs_super_sampling = "0";
+		menu.SetQuickSettings(pgs);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 5; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.InQuickSettingsForTest());
+		auto view = menu.BuildView();
+		CHECK(view.rows[0].value == "1x Native" && !view.rows[0].disabled);
+		CHECK(view.rows[3].disabled && view.rows[3].value == "N/A");
+		CHECK(view.rows[5].disabled && view.rows[5].value == "N/A");
+		Press(menu, vm, &Input::right);
+		CHECK(sink.LastIs(CommandType::SetSetting) && sink.posted.back().id == "upscale_multiplier" &&
+			sink.posted.back().value == "2");
+		CHECK(menu.BuildView().rows[0].value == "X2 Balanced supersampling");
+		// Trying to toggle disabled FXAA (row 3) posts no command.
+		for (int i = 0; i < 3; i++)
+			Press(menu, vm, &Input::down);
+		const size_t before_fxaa = sink.posted.size();
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.size() == before_fxaa);
+
+		PauseQuickSettings sw;
+		sw.renderer = caliza::settings::RendererKind::Software;
+		menu.SetQuickSettings(sw);
+		for (int i = 0; i < 3; i++)
+			Press(menu, vm, &Input::up);
+		view = menu.BuildView();
+		CHECK(view.rows[0].disabled && view.rows[0].value == "1x Native");
+		const size_t before_sw_res = sink.posted.size();
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.size() == before_sw_res);
+	}
+
 	if (g_failures != 0)
 	{
 		std::fprintf(stderr, "%d checks failed\n", g_failures);

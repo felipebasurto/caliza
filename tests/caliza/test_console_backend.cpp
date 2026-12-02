@@ -767,7 +767,8 @@ void TestPerGameSettingsSerialAndMigration()
 			CHECK_EQ(g.serial, std::string("SLUS-20010"));
 			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, g.id))).status),
 				static_cast<int>(CommandStatus::Succeeded));
-			const SettingItem* aspect = FindSettingItem(backend.GetSnapshot(), "display.aspect-ratio");
+			const Snapshot selected = backend.GetSnapshot();
+			const SettingItem* aspect = FindSettingItem(selected, "display.aspect-ratio");
 			CHECK_TRUE(aspect != nullptr && aspect->value == "4:3");
 
 			const std::string id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "display.aspect-ratio", g.id);
@@ -947,7 +948,8 @@ void TestRendererAwareSettingsAndPgsCompositeMutation()
 		ConsoleBackendOptions options = TestOptions(root);
 		CHECK_TRUE(WriteFile(options.global_settings_path, "upscale_multiplier=4\n"));
 		ConsoleBackend backend(options);
-		const SettingItem* row = FindSettingItem(backend.GetSnapshot(), "display.upscale-multiplier");
+		const Snapshot snap = backend.GetSnapshot();
+		const SettingItem* row = FindSettingItem(snap, "display.upscale-multiplier");
 		CHECK_TRUE(row != nullptr && row->value == "custom");
 		CHECK_EQ(ReadFile(options.global_settings_path), std::string("upscale_multiplier=4\n"));
 	}
@@ -989,6 +991,14 @@ void TestRendererAwareSettingsAndPgsCompositeMutation()
 		const CommandEvent rejected = WaitTerminal(backend, log,
 			backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, "2")));
 		CHECK_EQ(static_cast<int>(rejected.status), static_cast<int>(CommandStatus::Failed));
+		CHECK_EQ(ReadFile(options.global_settings_path), std::string("Caliza/Renderer=Software\nupscale_multiplier=4\n"));
+		// Hidden/unvalidated settings and hardware-only settings are also rejected under Software without mutating INIs.
+		const CommandEvent rej_fg = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.frame-generation", {}, "true")));
+		CHECK_EQ(static_cast<int>(rej_fg.status), static_cast<int>(CommandStatus::Failed));
+		const CommandEvent rej_fxaa = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.fxaa", {}, "true")));
+		CHECK_EQ(static_cast<int>(rej_fxaa.status), static_cast<int>(CommandStatus::Failed));
 		CHECK_EQ(ReadFile(options.global_settings_path), std::string("Caliza/Renderer=Software\nupscale_multiplier=4\n"));
 	}
 }

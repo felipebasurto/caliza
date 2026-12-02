@@ -287,7 +287,14 @@ std::string FormatAspect(AspectRatioType t)
 caliza::PauseQuickSettings ReadCurrentQuickSettings()
 {
 	caliza::PauseQuickSettings q;
+	if (EmuConfig.GS.Renderer == GSRendererType::ParallelGS)
+		q.renderer = caliza::settings::RendererKind::ParallelGS;
+	else if (EmuConfig.GS.Renderer == GSRendererType::SW)
+		q.renderer = caliza::settings::RendererKind::Software;
+	else
+		q.renderer = caliza::settings::RendererKind::VulkanHW;
 	q.upscale = FormatUpscale(EmuConfig.GS.UpscaleMultiplier);
+	q.pgs_super_sampling = std::to_string(static_cast<int>(EmuConfig.GS.PGSSuperSampling));
 	q.aspect = FormatAspect(EmuConfig.GS.AspectRatio);
 	q.deinterlace = std::to_string(static_cast<int>(EmuConfig.GS.InterlaceMode));
 	q.fxaa = EmuConfig.GS.FXAA;
@@ -557,7 +564,66 @@ void ExecuteCommand(const QueuedCommand& qc)
 			}
 			else
 			{
-				changes.push_back({fe::settings::Change::Set, qc.command.id, qc.command.value});
+				caliza::settings::RendererKind active_renderer = caliza::settings::RendererKind::VulkanHW;
+				if (EmuConfig.GS.Renderer == GSRendererType::ParallelGS)
+					active_renderer = caliza::settings::RendererKind::ParallelGS;
+				else if (EmuConfig.GS.Renderer == GSRendererType::SW)
+					active_renderer = caliza::settings::RendererKind::Software;
+
+				const caliza::settings::SettingDef* def = caliza::settings::FindSettingByKey(qc.command.id);
+				if (!def)
+				{
+					PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Unknown setting");
+					return;
+				}
+				if (def->presentation == caliza::settings::Presentation::Hidden ||
+					def->ui_tier == caliza::settings::UiTier::Hidden)
+				{
+					PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Hidden setting");
+					return;
+				}
+				if (!caliza::settings::HasRenderer(def->renderer_mask, caliza::settings::RendererMaskFor(active_renderer)))
+				{
+					PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed, "Not supported on active renderer");
+					return;
+				}
+				const caliza::settings::ValidationResult validation = caliza::settings::ValidateValue(*def, qc.command.value);
+				if (!validation.ok)
+				{
+					PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed,
+						validation.error.empty() ? "Invalid value" : validation.error);
+					return;
+				}
+				if (def->id == "display.upscale-multiplier")
+				{
+					if (active_renderer == caliza::settings::RendererKind::Software && validation.normalized != "1")
+					{
+						PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed,
+							"Software rendering is fixed at 1x");
+						return;
+					}
+					if (active_renderer == caliza::settings::RendererKind::ParallelGS)
+					{
+						caliza::settings::ResolutionPgsWrite pgs_write;
+						std::string translate_err;
+						if (!caliza::settings::ResolutionPgsWriteForChoice(validation.normalized, &pgs_write, &translate_err))
+						{
+							PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed,
+								translate_err.empty() ? "Invalid paraLLEl-GS resolution" : translate_err);
+							return;
+						}
+						changes.push_back({fe::settings::Change::Set, "upscale_multiplier", pgs_write.upscale_multiplier});
+						changes.push_back({fe::settings::Change::Set, "pgsSuperSampling", pgs_write.pgs_super_sampling});
+					}
+					else
+					{
+						changes.push_back({fe::settings::Change::Set, def->compatibility_key, validation.normalized});
+					}
+				}
+				else
+				{
+					changes.push_back({fe::settings::Change::Set, def->compatibility_key, validation.normalized});
+				}
 			}
 			if (!fe::settings::EditSettingsFile(target, "# Caliza game settings", changes, what, error))
 			{

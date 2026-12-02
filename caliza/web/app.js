@@ -94,7 +94,6 @@ const GROUPS = [
     item("fxaa", "Anti-aliasing (FXAA)", "toggle", "false", { short: "FXAA %", hint: "Smooths jagged edges with a fast post-processing pass." }),
     item("VsyncEnable", "VSync", "toggle", "true", { short: "VSync %", hint: "Synchronizes frames with your TV refresh rate to eliminate tearing." }),
     item("TVShader", "Display filter", "seg", "0", { short: "%", cols: 4, options: [["6","FSR"],["7","FSR soft"],["0","Classic"],["5","CRT"]] }),
-    item(calizaKey("FrameGeneration"), "Frame generation", "toggle", "false", { restart: true, short: "Frame gen %", hint: "Experimental frame interpolation for displays that accept the higher rate. Applies when the game starts." }),
   ]},
   { title: "Graphics", tab: "settings", items: [
     item(calizaKey("Renderer"), "Renderer", "seg", "Hardware", { restart: true, short: "%", options: [["Hardware","Hardware"],["paraLLEl","paraLLEl-GS"],["Software","Software"]], hint: "paraLLEl-GS is an alternative GPU renderer that is often faster and more faithful; in builds that include it, it is the recommended choice. Software rendering is slower but can fix effects the GPU renderers get wrong." }),

@@ -10,6 +10,7 @@
 #pragma once
 
 #include "contract.h"
+#include "settings_schema.h"
 
 #include <string>
 #include <vector>
@@ -37,7 +38,9 @@ struct PauseSlotInfo
 
 struct PauseQuickSettings
 {
+	settings::RendererKind renderer = settings::RendererKind::VulkanHW;
 	std::string upscale = "1";
+	std::string pgs_super_sampling = "0";
 	std::string aspect = "Auto 4:3/3:2";
 	std::string deinterlace = "0";
 	bool fxaa = false;

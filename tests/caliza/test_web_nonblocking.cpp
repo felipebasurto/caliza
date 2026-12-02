@@ -189,6 +189,16 @@ int main()
 	}
 	const std::string invalid_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=4\n");
 	Check(invalid_resp.find("400") != std::string::npos, "web API rejects newly selected unsafe resolution values");
+	const std::string hidden_fg = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set Caliza/FrameGeneration=true\n");
+	Check(hidden_fg.find("400") != std::string::npos, "web API rejects hidden/unvalidated FrameGeneration");
+	const std::string hidden_pgs = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set pgsSuperSampling=5\n");
+	Check(hidden_pgs.find("400") != std::string::npos, "web API rejects direct pgsSuperSampling mutation");
+	const std::string hw_only_on_pgs = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set fxaa=true\n");
+	Check(hw_only_on_pgs.find("400") != std::string::npos, "web API rejects Vulkan-only fxaa when paraLLEl-GS is active");
+	const std::string switch_and_set = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global",
+		"set Caliza/Renderer=Software\nset upscale_multiplier=2\n");
+	Check(switch_and_set.find("400") != std::string::npos,
+		"web API tracks renderer change within the same POST batch and rejects 2x on Software");
 
 	server.Stop();
 	(void)unlink(chd.c_str());

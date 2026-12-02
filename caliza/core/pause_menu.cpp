@@ -47,7 +47,7 @@ struct ChoiceOpt
 	const char* label;
 };
 
-constexpr ChoiceOpt kUpscaleOpts[] = {{"1", "1x"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}};
+constexpr ChoiceOpt kUpscaleOpts[] = {{"1", "1x"}, {"2", "2x"}, {"3", "3x"}};
 constexpr ChoiceOpt kAspectOpts[] = {{"Auto 4:3/3:2", "Auto"}, {"4:3", "4:3"}, {"16:9", "16:9"}, {"Stretch", "Stretch"}};
 constexpr ChoiceOpt kDeinterlaceOpts[] = {{"0", "Auto"}, {"8", "Adaptive"}, {"4", "Bob"}, {"6", "Blend"}, {"1", "Off"}};
 constexpr ChoiceOpt kReadbackOpts[] = {{"0", "Accurate"}, {"1", "Whole area"}, {"3", "Don't wait"}, {"4", "Skip"}};
@@ -86,7 +86,8 @@ PauseMenu::PauseMenu(PauseMenuBackend* backend) : m_backend(backend) {}
 
 void PauseMenu::SetQuickSettings(const PauseQuickSettings& settings)
 {
-	const bool changed = m_quick.upscale != settings.upscale || m_quick.aspect != settings.aspect ||
+	const bool changed = m_quick.renderer != settings.renderer || m_quick.upscale != settings.upscale ||
+		m_quick.pgs_super_sampling != settings.pgs_super_sampling || m_quick.aspect != settings.aspect ||
 		m_quick.deinterlace != settings.deinterlace || m_quick.fxaa != settings.fxaa || m_quick.vsync != settings.vsync ||
 		m_quick.readbacks != settings.readbacks || m_quick.cpu_mode != settings.cpu_mode ||
 		m_quick.fast_forward != settings.fast_forward || m_quick.smart_tune_running != settings.smart_tune_running ||
@@ -425,9 +426,28 @@ void PauseMenu::ChangeQuickSetting(int direction)
 	switch (std::max(0, std::min(kQuickRowCount - 1, m_quick_index)))
 	{
 		case 0:
+		{
+			if (m_quick.renderer == settings::RendererKind::Software)
+				return;
+			if (m_quick.renderer == settings::RendererKind::ParallelGS)
+			{
+				const settings::ResolutionPresentationState state =
+					settings::ResolutionPresentation(m_quick.renderer, m_quick.upscale, m_quick.pgs_super_sampling);
+				const std::string cur = state.custom ? std::string("1") : state.value;
+				const std::string next_logical = CycleOption(kUpscaleOpts, cur, direction);
+				settings::ResolutionPgsWrite write;
+				if (settings::ResolutionPgsWriteForChoice(next_logical, &write))
+				{
+					m_quick.upscale = write.upscale_multiplier;
+					m_quick.pgs_super_sampling = write.pgs_super_sampling;
+					PostCommand(CommandType::SetSetting, "upscale_multiplier", next_logical);
+				}
+				break;
+			}
 			m_quick.upscale = CycleOption(kUpscaleOpts, m_quick.upscale, direction);
 			PostCommand(CommandType::SetSetting, "upscale_multiplier", m_quick.upscale);
 			break;
+		}
 		case 1:
 			m_quick.aspect = CycleOption(kAspectOpts, m_quick.aspect, direction);
 			PostCommand(CommandType::SetSetting, "AspectRatio", m_quick.aspect);
@@ -437,6 +457,8 @@ void PauseMenu::ChangeQuickSetting(int direction)
 			PostCommand(CommandType::SetSetting, "deinterlace_mode", m_quick.deinterlace);
 			break;
 		case 3:
+			if (m_quick.renderer != settings::RendererKind::VulkanHW)
+				return;
 			m_quick.fxaa = !m_quick.fxaa;
 			PostCommand(CommandType::SetSetting, "fxaa", m_quick.fxaa ? "true" : "false");
 			break;
@@ -445,6 +467,8 @@ void PauseMenu::ChangeQuickSetting(int direction)
 			PostCommand(CommandType::SetSetting, "VsyncEnable", m_quick.vsync ? "true" : "false");
 			break;
 		case 5:
+			if (m_quick.renderer != settings::RendererKind::VulkanHW)
+				return;
 			m_quick.readbacks = CycleOption(kReadbackOpts, m_quick.readbacks, direction);
 			PostCommand(CommandType::SetSetting, "HWDownloadMode", m_quick.readbacks);
 			break;
@@ -776,21 +800,47 @@ PauseMenuView PauseMenu::BuildView() const
 	{
 		view.subtitle = "Quick settings (saved for this game)";
 		view.hint = "Left/Right or X: change  ·  O: back";
+		const bool is_hw = m_quick.renderer == settings::RendererKind::VulkanHW;
+		const settings::ResolutionPresentationState res_state =
+			settings::ResolutionPresentation(m_quick.renderer, m_quick.upscale, m_quick.pgs_super_sampling);
+		std::string res_label = "Custom";
+		if (!res_state.custom)
+		{
+			for (const settings::Choice& ch : res_state.choices)
+			{
+				if (ch.value == res_state.value)
+				{
+					res_label = ch.label;
+					break;
+				}
+			}
+		}
+		else if (m_quick.renderer == settings::RendererKind::ParallelGS)
+		{
+			res_label = "Custom (PGS " + m_quick.pgs_super_sampling + ")";
+		}
+		else
+		{
+			res_label = m_quick.upscale + "x (custom)";
+		}
 		struct QuickRow
 		{
 			const char* id;
 			const char* label;
 			std::string value;
-			const char* detail;
+			std::string detail;
+			bool disabled;
 		};
 		const QuickRow rows[kQuickRowCount] = {
-			{"upscale_multiplier", "Resolution", LabelFor(kUpscaleOpts, m_quick.upscale), "Internal rendering sharpness"},
-			{"AspectRatio", "Aspect ratio", LabelFor(kAspectOpts, m_quick.aspect), "Screen proportions"},
-			{"deinterlace_mode", "Deinterlacing", LabelFor(kDeinterlaceOpts, m_quick.deinterlace), "Removes interlaced lines and shimmer"},
-			{"fxaa", "Anti-aliasing (FXAA)", m_quick.fxaa ? "On" : "Off", "Smooths jagged edges"},
-			{"VsyncEnable", "VSync", m_quick.vsync ? "On" : "Off", "Prevents screen tearing"},
-			{"HWDownloadMode", "GPU readbacks", LabelFor(kReadbackOpts, m_quick.readbacks), "Try Don't wait if game is slow"},
-			{"@cpu_mode", "CPU speed mode", LabelFor(kCpuModeOpts, m_quick.cpu_mode), "Underclock EE/skip cycles for heavy PS2 games"},
+			{"upscale_multiplier", "Resolution", res_label, res_state.description, m_quick.renderer == settings::RendererKind::Software},
+			{"AspectRatio", "Aspect ratio", LabelFor(kAspectOpts, m_quick.aspect), "Screen proportions", false},
+			{"deinterlace_mode", "Deinterlacing", LabelFor(kDeinterlaceOpts, m_quick.deinterlace), "Removes interlaced lines and shimmer", false},
+			{"fxaa", "Anti-aliasing (FXAA)", is_hw ? (m_quick.fxaa ? "On" : "Off") : "N/A",
+				is_hw ? "Smooths jagged edges" : "Only applies to the Vulkan HW renderer", !is_hw},
+			{"VsyncEnable", "VSync", m_quick.vsync ? "On" : "Off", "Prevents screen tearing", false},
+			{"HWDownloadMode", "GPU readbacks", is_hw ? LabelFor(kReadbackOpts, m_quick.readbacks) : "N/A",
+				is_hw ? "Try Don't wait if game is slow" : "Only applies to the Vulkan HW renderer", !is_hw},
+			{"@cpu_mode", "CPU speed mode", LabelFor(kCpuModeOpts, m_quick.cpu_mode), "Underclock EE/skip cycles for heavy PS2 games", false},
 		};
 		for (int i = 0; i < kQuickRowCount; i++)
 		{
@@ -799,6 +849,7 @@ PauseMenuView PauseMenu::BuildView() const
 			row.label = rows[i].label;
 			row.value = rows[i].value;
 			row.detail = rows[i].detail;
+			row.disabled = rows[i].disabled;
 			row.focused = i == m_quick_index && m_dialog_kind == DialogKind::None;
 			view.rows.push_back(std::move(row));
 		}

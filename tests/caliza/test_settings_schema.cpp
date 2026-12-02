@@ -276,7 +276,7 @@ void TestInventory()
 	CHECK(Groups().size() == 21);
 	CHECK(Settings().size() == 126);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0x4d5d6bca0b82904eull, "settings");
+	CheckHash(SettingsInventoryHash(), 0xfe6857a73b2cfa9full, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -341,6 +341,8 @@ void TestInventory()
 
 	const SettingDef* pgs_ss = FindSettingByKey("pgsSuperSampling");
 	CHECK(pgs_ss != nullptr && pgs_ss->implementation_detail && pgs_ss->presentation == Presentation::Hidden && pgs_ss->ui_tier == UiTier::Hidden);
+	const SettingDef* fg = FindSettingByKey("Caliza/FrameGeneration");
+	CHECK(fg != nullptr && fg->implementation_detail && fg->presentation == Presentation::Hidden && fg->ui_tier == UiTier::Hidden);
 	const SettingDef* ring_row = FindSettingByKey("EmuCore/Speedhacks/OrbisMTVURingKB");
 	CHECK(ring_row != nullptr && ring_row->implementation_detail && ring_row->presentation == Presentation::Hidden && ring_row->ui_tier == UiTier::Hidden);
 	const SettingDef* filtering = FindSettingByKey("filter");
