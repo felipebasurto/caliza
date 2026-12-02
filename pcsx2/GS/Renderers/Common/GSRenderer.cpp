@@ -915,9 +915,13 @@ static void OrbisPrintMtvuAndFastmem(double window_sec, bool include_cpu_and_rec
 		const u32 hwm_kb = g_orbis_mtvu_ring_hwm_kb.exchange(0, std::memory_order_relaxed);
 		const u32 cap_kb = g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed);
 		const double vu_busy_ms = std::clamp(1000.0 - lm.v[8], 0.0, 1000.0);
-		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu\n",
+		extern std::atomic<u64> g_orbis_vu1_mpg_same, g_orbis_vu1_mpg_total;
+		const unsigned long long mpg_same = g_orbis_vu1_mpg_same.load(std::memory_order_relaxed);
+		const unsigned long long mpg_total = g_orbis_vu1_mpg_total.load(std::memory_order_relaxed);
+		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu mpg_total=%llu/%llu\n",
 			rate(0), rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7),
-			hwm_kb, cap_kb, lm.v[4], lm.v[3], vu_busy_ms, lm.vu_exec_ms, lm.vu_spin_ms, lm.vu_sleep_ms, rate(8), rate(9));
+			hwm_kb, cap_kb, lm.v[4], lm.v[3], vu_busy_ms, lm.vu_exec_ms, lm.vu_spin_ms, lm.vu_sleep_ms, rate(8), rate(9),
+			mpg_same, mpg_total);
 		std::memcpy(s_mtvu_prev, cur, sizeof(cur));
 	}
 	{

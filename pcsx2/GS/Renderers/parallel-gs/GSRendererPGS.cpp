@@ -31,6 +31,7 @@ extern "C" {
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName);
 VkSurfaceKHR CreateOrbisDisplaySurface(VkInstance instance, VkPhysicalDevice physical_device);
 void OrbisGSSetOsdResolution(int source_w, int source_h, int output_w, int output_h);
+void OrbisHelperThreadAdd(pthread_t thread);
 #include "common/Path.h"
 #include <vector>
 #endif
@@ -318,7 +319,11 @@ struct PGSPipelineCacheWriter
 {
 	PGSPipelineCacheWriter()
 	{
-		std::thread([this]() { Run(); }).detach();
+		std::thread t([this]() { Run(); });
+#ifdef ORBIS_VULKAN
+		OrbisHelperThreadAdd(t.native_handle());
+#endif
+		t.detach();
 	}
 
 	void Submit(std::vector<u8> &&data, const char *reason)
@@ -511,9 +516,12 @@ bool GSRendererPGS::Init()
 	opts.prefer_device_local_vram = !OrbisFlag("pgsonion");
 	opts.prefer_device_local_attribute_scratch = OrbisFlag("pgsgarlicattr");
 	opts.enable_extended_simple_variants = OrbisFlag("pgsshaderexp");
+	opts.enable_no_fog_dither_date = !OrbisFlag("pgsnoshaderopt");
 	std::printf("[pgs] vram mode: %s (flags/pgsonion)\n", opts.prefer_device_local_vram ? "GARLIC" : "ONION");
 	std::printf("[pgs] attribute scratch: %s (flags/pgsgarlicattr)\n",
 	    opts.prefer_device_local_attribute_scratch ? "device-local+staging" : "default");
+	std::printf("[pgs] no-fog-dither-date: %s (flags/pgsnoshaderopt)\n",
+	    opts.enable_no_fog_dither_date ? "on" : "off");
 	std::printf("[pgs] extended simple variants: %s (flags/pgsshaderexp)\n",
 	    opts.enable_extended_simple_variants ? "on" : "off");
 	std::fflush(stdout);
