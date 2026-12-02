@@ -481,10 +481,11 @@ bool GSRendererPGS::Init()
 
 	// We will cycle through many memory contexts per frame most likely.
 #ifdef ORBIS_VULKAN
-	// Keep 12 contexts by default (matches Ronda 2). flags/pgs32ctx opts in to 32 for testing.
-	const unsigned frame_contexts = OrbisFlag("pgs32ctx") ? 32u : 12u;
+	// 24 contexts gives ~1.5-2 frames of headroom after raising MinimumPrimitivesForFlush.
+	// Escape hatches: flags/pgs12ctx (Ronda 2/3 default) or flags/pgs32ctx.
+	const unsigned frame_contexts = OrbisFlag("pgs32ctx") ? 32u : (OrbisFlag("pgs12ctx") ? 12u : 24u);
 	wsi.get_device().init_frame_contexts(frame_contexts);
-	std::printf("[pgs] frame contexts: %u (flags/pgs32ctx)\n", frame_contexts);
+	std::printf("[pgs] frame contexts: %u (flags/pgs12ctx, flags/pgs32ctx)\n", frame_contexts);
 	std::fflush(stdout);
 #else
 	wsi.get_device().init_frame_contexts(12);
