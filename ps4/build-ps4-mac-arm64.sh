@@ -45,6 +45,9 @@ if [ -n "${PGS_SRC:-}" ]; then
     if [ -z "${CALIZA_PGS_COMMIT:-}" ]; then
         CALIZA_PGS_COMMIT="$(git -C "$pgs_src_real" rev-parse HEAD 2>/dev/null || true)"
     fi
+    pgs_dirty="$(git -C "$pgs_src_real" status --porcelain 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+    CALIZA_PGS_STAMP="${CALIZA_PGS_COMMIT:-unknown}:${pgs_dirty}"
+    run_args+=(-e "CALIZA_PGS_STAMP=$CALIZA_PGS_STAMP")
 fi
 
 for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH CALIZA_BUILD_COMMIT CALIZA_PGS_COMMIT REBUILD_PGS; do
@@ -75,8 +78,13 @@ ln -sfn /toolchain/root/pcsx2ps4-build/deps /root/pcsx2ps4-build/deps
 ln -sfn /toolchain/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu
 ln -sfn /toolchain/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
 cd /src
-if [ -n "${PGS_SRC:-}" ] && { [ "${REBUILD_PGS:-0}" = 1 ] || [ ! -s /build/pgs/libs.txt ]; }; then
-    PS4DEPS=/build/pgs-deps PGS_BUILD=/build/pgs bash ps4/build-pgs.sh
+if [ -n "${PGS_SRC:-}" ]; then
+    prev_stamp="$(cat /build/pgs/.pgs-stamp 2>/dev/null || true)"
+    if [ "${REBUILD_PGS:-0}" = 1 ] || [ ! -s /build/pgs/libs.txt ] || [ "$prev_stamp" != "${CALIZA_PGS_STAMP:-}" ]; then
+        echo "[mac-arm64] rebuilding paraLLEl-GS (stamp=${CALIZA_PGS_STAMP:-none}, prev=${prev_stamp:-none})"
+        PS4DEPS=/build/pgs-deps PGS_BUILD=/build/pgs bash ps4/build-pgs.sh
+        printf "%s\n" "${CALIZA_PGS_STAMP:-}" > /build/pgs/.pgs-stamp
+    fi
 fi
 exec bash ps4/build-ps4.sh "$1"
 '
