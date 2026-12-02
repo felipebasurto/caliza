@@ -56,7 +56,7 @@ def main() -> int:
             memory_covered.append(setting)
             continue
         missing.append(setting)
-    print(f"schema: {len(registry['settings'])} settings, {len(visible)} visible, {len(actions)} actions")
+    print(f"schema: {len(registry['settings'])} settings, {len(visible)} visible, {len(actions['actions'])} actions")
     print(f"web keys: {len(keys)} constructed/literal keys")
     print(f"memory-card composite rows covered by memory surface: {len(memory_covered)}")
     if missing:
@@ -73,8 +73,23 @@ def main() -> int:
     if not projection_test.exists() or "ProjectSettings" not in adapter:
         print("native projection coverage: MISSING TEST OR ADAPTER PROJECTION")
         return 1
+    web_server = (ROOT / "ps5/frontend/fe_web.cpp").read_text()
+    renderer_checks = [
+        ("settingVisibleForRenderer" in js, "web app does not filter rows with schema renderer metadata"),
+        ("data.resolution" in js, "web app does not consume backend resolution projection metadata"),
+        ("OrbisMTVURingKB" not in js, "web app exposes the internal MTVU ring control"),
+        ("RegistryToJson" in web_server and "ResolutionWriteForRenderer" in web_server,
+         "web server is not using live schema metadata/renderer-aware resolution mutation"),
+    ]
+    static_failed = False
+    for ok, message in renderer_checks:
+        if not ok:
+            print("renderer-aware web coverage: FAIL - " + message)
+            static_failed = True
+    if not static_failed:
+        print("renderer-aware web coverage: STATIC PASS")
     print("native projection coverage: STATIC PASS (run test_console_backend for behavior)")
-    return 1 if missing else 0
+    return 1 if missing or static_failed else 0
 
 if __name__ == "__main__":
     sys.exit(main())

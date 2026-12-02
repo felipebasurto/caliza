@@ -37,6 +37,8 @@ for (const feature of ["getGamepads", "ArrowLeft", "prefers-reduced-motion", "fo
 check(css.split("{").length === css.split("}").length, "CSS braces are unbalanced");
 check(js.includes("CALIZA_TEST_MODE"), "app lacks explicit test-mode isolation");
 check(js.includes('"Caliza/"'), "canonical settings key prefix construction missing");
+check(js.includes("settingVisibleForRenderer") && js.includes("data.resolution"), "app does not consume renderer/schema settings metadata");
+check(!js.includes("OrbisMTVURingKB"), "internal MTVU ring control is exposed by the web table");
 
 const syntax = spawnSync(process.execPath, ["--check", join(root, "app.js")], { encoding: "utf8" });
 check(syntax.status === 0, "app.js syntax check failed: " + syntax.stderr);
@@ -66,6 +68,8 @@ if (!failures.length) {
     check(state.mode === "game" && state.playing, "harness state fixture malformed");
     check(Array.isArray(games) && games.length >= 3, "harness games fixture malformed");
     check(settings.id === "@global" && settings.values, "harness settings fixture malformed");
+    check(settings.renderer === "parallel-gs" && settings.schema && settings.resolution, "harness settings schema/renderer metadata malformed");
+    check(settings.resolution.choices.map((choice) => choice.value).join(",") === "1,2,3", "harness PGS logical resolution choices malformed");
     check(Array.isArray(memcards.cards) && Array.isArray(memcards.sizes), "harness memory-card fixture malformed");
     check(Array.isArray(discs.set) && Array.isArray(discs.games), "harness disc fixture malformed");
     check(typeof probe.frames === "number", "harness probe fixture malformed");
@@ -77,6 +81,20 @@ if (!failures.length) {
       method: "POST", body: "patch+ Modern analog controls\n",
     }).then((r) => r.json());
     check(toggled.modern_controls[0].enabled === true, "toggling a modern-controls patch did not persist");
+    const x2 = await fetch(`http://127.0.0.1:${port}/api/settings?id=fixture-dustline.iso`, {
+      method: "POST", body: "set upscale_multiplier=2\n",
+    }).then((r) => r.json());
+    check(x2.values.upscale_multiplier === "1" && x2.values.pgsSuperSampling === "1" && x2.resolution.value === "2",
+      "PGS logical X2 did not round-trip through the composite ini pair");
+    const x4 = await fetch(`http://127.0.0.1:${port}/api/settings?id=fixture-dustline.iso`, {
+      method: "POST", body: "set upscale_multiplier=3\n",
+    }).then((r) => r.json());
+    check(x4.values.upscale_multiplier === "2" && x4.values.pgsSuperSampling === "0" && x4.resolution.value === "3",
+      "PGS logical 2x(X4) did not round-trip through the composite ini pair");
+    const reset = await fetch(`http://127.0.0.1:${port}/api/settings?id=fixture-dustline.iso`, {
+      method: "POST", body: "unset upscale_multiplier\n",
+    }).then((r) => r.json());
+    check(reset.values.pgsSuperSampling === undefined, "PGS resolution reset left pgsSuperSampling behind");
   } catch (error) {
     failures.push("harness request failed: " + error.message);
   } finally {

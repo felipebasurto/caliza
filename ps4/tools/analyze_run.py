@@ -36,6 +36,15 @@ THREAD_RE = re.compile(
     r"gs_idle_ms=([\d.]+).*?ee_waitgs_ms=([\d.]+).*?ee_ringfull_ms=([\d.]+).*?"
     r"ee_waitvu_ms=([\d.]+).*?ee_vuring_ms=([\d.]+)")
 VSYNCQ_RE = re.compile(r"ee_vsyncq_ms=([\d.]+)")
+EE_BUSY_RE = re.compile(r"ee_busy_ms=([\d.]+)")
+EE_THROTTLE_RE = re.compile(r"ee_throttle_ms=([\d.]+)")
+GPU_BUSY_RE = re.compile(r"gpu_busy_ms=(-?[\d.]+)")
+GPU_WORKSUM_RE = re.compile(r"gpu_worksum_ms=(-?[\d.]+)")
+GPU_WINDOW_RE = re.compile(r"gpu_window_ms=(-?[\d.]+)")
+GPU_OVERLAP_RE = re.compile(r"gpu_overlap=(-?[\d.]+)")
+MTVU_VU_BUSY_RE = re.compile(r"\[mtvu\].*?vu_busy=([\d.]+)ms")
+MPG_TOTAL_RE = re.compile(r"(?:mpg_total|vu1 mpg same)=(\d+)/(\d+)")
+PGS_BLACK_RE = re.compile(r"\[pgs-black\]\s*(.*)")
 PGS_TS_RE = re.compile(r"\[pgs-ts\] gpu ms: (.+)")
 # heur= and clear= are letters/underscores, so this already matches them.
 # It must not be used on [pgs-diag]: 1x_disp would be swallowed as x_disp.
@@ -72,7 +81,41 @@ def parse_threads(line):
     vals = [float(x) for x in m.groups()]
     vq = VSYNCQ_RE.search(line)
     vals.append(float(vq.group(1)) if vq else None)
+    # Optional Ronda 7 fields. Keep positional compatibility with the old five
+    # fields plus vsyncq; absent means unknown, never zero. gpu_worksum is the
+    # unclamped sum of timestamped GPU stages normalized to the measured wall
+    # window; it may overlap, while gpu_busy is its clamped saturation ceiling.
+    for regex in (EE_BUSY_RE, EE_THROTTLE_RE, GPU_BUSY_RE,
+                  GPU_WORKSUM_RE, GPU_WINDOW_RE, GPU_OVERLAP_RE):
+        match = regex.search(line)
+        vals.append(float(match.group(1)) if match else None)
     return vals
+
+
+def _parse_named_counts(text):
+    counts = {}
+    for part in re.split(r"[,|]", text):
+        name, sep, num = part.strip().partition(":")
+        if not sep or not name:
+            continue
+        try:
+            counts[name] = float(num)
+        except ValueError:
+            pass
+    return counts
+
+
+def _extract_nested_field(body, names):
+    # reasons/pcause/black are comma-separated nested fields. They have no spaces
+    # inside the value, so extract only that token instead of discarding every
+    # scalar field that happens to come after them.
+    pattern = re.compile(r"(?:^|\s)(?:" + "|".join(names) + r")=([^\s]*)")
+    match = pattern.search(body)
+    if not match:
+        return body, ""
+    value = match.group(1).strip()
+    body = (body[:match.start()] + " " + body[match.end():]).strip()
+    return body, value
 
 
 def parse_diag(line):
@@ -80,13 +123,27 @@ def parse_diag(line):
     if not m:
         return None
     body = m.group(1).strip()
-    reasons = ""
-    # reasons= is last: its value may contain commas and is not a single number.
-    rm = re.search(r"(?:^|\s)reasons=(.*)$", body)
-    if rm:
-        reasons = rm.group(1).strip()
-        body = body[:rm.start()].strip()
+    body, reasons = _extract_nested_field(body, ("reasons",))
+    body, pcause = _extract_nested_field(body, ("pcause", "pres_causes"))
+    body, black = _extract_nested_field(body, ("black",))
     fields = {name: float(val) for name, val in DIAG_NUM_RE.findall(body)}
+    aliases = {
+        "prims": "pc_prims", "prim": "pc_prims", "rp": "pc_rp",
+        "img": "pc_img", "scratch": "pc_scratch", "scr": "pc_scratch",
+        "copies": "pc_copies", "copy": "pc_copies", "pal": "pc_pal",
+    }
+    for name, val in _parse_named_counts(pcause).items():
+        if name in aliases:
+            fields[aliases[name]] = val
+    for name, val in _parse_named_counts(black).items():
+        fields["black_" + name] = val
+    # simple_disp was the short-lived Ronda 7 name. The producer counted the
+    # whole mutually-exclusive simple family (bits 8/9/11), so expose the honest
+    # name even when reading those older lines.
+    if "simple_disp" in fields:
+        if "simplefam_disp" not in fields:
+            fields["simplefam_disp"] = fields["simple_disp"]
+        del fields["simple_disp"]
     return fields, reasons
 
 
@@ -142,6 +199,62 @@ def gpu_lectura(busy, normalized, demanding=False):
     if busy < 800:
         return f"  lectura: GPU ocupada a medias ({basis}) -> SSAA 2x posible, 3x justo"
     return f"  lectura: GPU cerca del limite ({basis}) -> subir SSAA costara velocidad"
+
+
+def mean_p90(values):
+    if not values:
+        return None, None
+    ordered = sorted(values)
+    p90 = ordered[int(len(ordered) * 0.9)] if len(ordered) > 1 else ordered[0]
+    return st.mean(values), p90
+
+
+def black_diag_summary(diags):
+    cause_names = ("shown0", "noimg", "int0", "begin", "present")
+    sums = {name: 0.0 for name in cause_names}
+    max_consec = None
+    present = False
+    for fields, _reason in diags:
+        for name in cause_names:
+            key = "black_" + name
+            if key in fields:
+                sums[name] += fields[key]
+                present = True
+        if "black_consec" in fields:
+            value = fields["black_consec"]
+            max_consec = value if max_consec is None else max(max_consec, value)
+            present = True
+    if not present:
+        return ""
+    bits = []
+    if max_consec is not None:
+        bits.append(f"racha max {max_consec:.0f}/150")
+    causes = [f"{name} {sums[name]:.0f}" for name in cause_names if sums[name] > 0]
+    if causes:
+        bits.append("causas " + ", ".join(causes))
+    return "; diag " + ", ".join(bits) if bits else ""
+
+
+def parse_mtvu(line):
+    vu = MTVU_VU_BUSY_RE.search(line)
+    mpg = MPG_TOTAL_RE.search(line)
+    if "[mtvu]" in line:
+        return {
+            "vu_busy": float(vu.group(1)) if vu else None,
+            "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2))) if mpg else None,
+        }
+    # Current pre-Ronda-7 visibility for the MPG fix is the cumulative
+    # "vu1 mpg same=<same>/<total>" fragment inside [eefast]. Accept it as an
+    # MPG-only sample; it carries no vu_busy measurement.
+    if "[eefast]" in line and mpg:
+        return {"vu_busy": None, "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2)))}
+    return None
+
+
+def fmt_ms(mean, p90):
+    if mean is None:
+        return "sin datos"
+    return f"{mean:.0f}/{p90:.0f} ms/s"
 
 
 def main():
@@ -285,6 +398,12 @@ def main():
         vsyncq_all = [t[5] for t in values if t[5] is not None]
         if vsyncq_all:
             print(f"ee_vsyncq:  {pct_stats(vsyncq_all)}")
+        gpu_window_all = [t[10] for t in values if len(t) > 10 and t[10] is not None]
+        if gpu_window_all:
+            print(f"gpu_window: {pct_stats(gpu_window_all)}")
+        gpu_worksum_all = [t[9] for t in values if len(t) > 9 and t[9] is not None and t[9] >= 0]
+        if gpu_worksum_all:
+            print(f"gpu_worksum: {pct_stats(gpu_worksum_all)} (suma de etapas GPU; puede solapar)")
         # The whole-session median hides a saturated GS: full-speed seconds sit
         # at hundreds of ms idle, and the slow seconds sit at ~0. The verdict
         # has to look at the seconds that are actually below 97%.
@@ -371,6 +490,8 @@ def main():
         ts_stderr += 1
     attach_wall_time(ts_windows, speeds)
     print("\n== GPU POR PASADA (pgsts) ==")
+    wall_mean = None
+    wall_p90 = None
     if ts_windows:
         acum = {}
         wall_fields = {}
@@ -439,6 +560,44 @@ def main():
         print(f"ventanas pgsts excluidas por pausa/transicion: {ts_excluded}")
     if ts_stderr:
         print(f"aviso: {ts_stderr} ventanas pgsts venian por stderr y no se pueden cruzar con pausas")
+
+    # --- MTVU / VU (optional, future [threads] lines remain compatible) ---
+    mtvu_samples = []
+    mtvu_excluded = 0
+    for l, excluded, _bt in line_state:
+        parsed = parse_mtvu(l)
+        if not parsed:
+            continue
+        if excluded:
+            mtvu_excluded += 1
+            continue
+        mtvu_samples.append(parsed)
+    for l in stderr:
+        parsed = parse_mtvu(l)
+        if parsed:
+            mtvu_samples.append(parsed)
+    if mtvu_samples:
+        print("\n== MTVU/VU ==")
+        vu_vals = [m["vu_busy"] for m in mtvu_samples if m["vu_busy"] is not None]
+        if vu_vals:
+            print(f"vu_busy: {pct_stats(vu_vals)} ms/s")
+        mpg = [m["mpg_same_total"] for m in mtvu_samples if m["mpg_same_total"]]
+        if len(mpg) >= 2:
+            same_delta = mpg[-1][0] - mpg[0][0]
+            total_delta = mpg[-1][1] - mpg[0][1]
+            if total_delta > 0:
+                print(f"mpg hit rate sesion: {same_delta * 100.0 / total_delta:.1f}% ({same_delta}/{total_delta})")
+        elif mpg:
+            print("mpg_total presente, pero solo una muestra: hit rate de sesion no calculable")
+        if mtvu_excluded:
+            print(f"muestras mtvu excluidas por pausa/transicion: {mtvu_excluded}")
+
+    # --- black-screen guard, passive and event based ---
+    black_lines = [l.strip() for l in boot + stderr if "[pgs-black]" in l]
+    if black_lines:
+        print(f"\n== PGS BLACK GUARD ({len(black_lines)}) ==")
+        for l in black_lines[-8:]:
+            print("  " + l[:150])
 
     # --- [pgs-diag], optional. Old logs omit the section entirely. ---
     diags = []
@@ -526,6 +685,105 @@ def main():
     print(f"\n== ERRORES ({len(err)}) ==")
     for l in err[:8]:
         print("  " + l.strip()[:150])
+
+    # Compact operator-facing summary. Keep it fixed at ten lines so long logs
+    # still end in a readable decision block.
+    print("\n== RESUMEN 10 LINEAS ==")
+    if speeds:
+        sp_mean = st.mean([x[1] for x in speeds])
+        sp_min = min(x[1] for x in speeds)
+        print(f"1. velocidad: media {sp_mean:.0f}% min {sp_min:.0f}% muestras {len(speeds)}")
+    else:
+        print("1. velocidad: sin datos")
+    ee_busy_vals = [t[0][6] for t in th if len(t[0]) > 6 and t[0][6] is not None]
+    if ee_busy_vals:
+        em, ep = mean_p90(ee_busy_vals)
+        ee_txt = fmt_ms(em, ep)
+    elif th:
+        # Fallback from legacy counters: idle inference is deliberately marked
+        # as approximate because EE idle can also be a throttle.
+        vals = []
+        for t, _bt in th:
+            waits = t[1] + t[2] + t[3] + t[4] + (t[5] or 0.0) + (t[7] or 0.0)
+            vals.append(max(0.0, min(1000.0, 1000.0 - waits)))
+        em, ep = mean_p90(vals)
+        ee_txt = fmt_ms(em, ep) + " aprox"
+    else:
+        ee_txt = "sin datos"
+    print(f"2. EE CPU: {ee_txt}")
+    vu_vals = [m["vu_busy"] for m in mtvu_samples if m["vu_busy"] is not None]
+    if vu_vals:
+        vm, vp = mean_p90(vu_vals)
+        mpg_txt = ""
+        mpg = [m["mpg_same_total"] for m in mtvu_samples if m["mpg_same_total"]]
+        if len(mpg) >= 2 and mpg[-1][1] > mpg[0][1]:
+            mpg_txt = f" mpg {(mpg[-1][0] - mpg[0][0]) * 100.0 / (mpg[-1][1] - mpg[0][1]):.0f}%"
+        print(f"3. VU: busy {fmt_ms(vm, vp)}{mpg_txt}")
+    else:
+        print("3. VU: sin datos [mtvu]")
+    if th:
+        gs_cpu_vals = [max(0.0, 1000.0 - t[0][0]) for t in th]
+        gm, gp = mean_p90(gs_cpu_vals)
+        print(f"4. GS CPU: busy {fmt_ms(gm, gp)} (1000-gs_idle)")
+    else:
+        print("4. GS CPU: sin datos")
+    gpu_vals = [t[0][8] for t in th if len(t[0]) > 8 and t[0][8] is not None and t[0][8] >= 0]
+    if gpu_vals:
+        gm, gp = mean_p90(gpu_vals)
+        suffix = ""
+        worksum_vals = [t[0][9] for t in th
+                        if len(t[0]) > 9 and t[0][9] is not None and t[0][9] >= 0]
+        if worksum_vals:
+            wm, wp = mean_p90(worksum_vals)
+            overlap_seen = any(len(t[0]) > 11 and t[0][11] is not None for t in th)
+            overlap_txt = ""
+            if overlap_seen:
+                overlap_n = sum(1 for t in th
+                                if len(t[0]) > 11 and t[0][11] is not None and t[0][11] >= 0.5)
+                overlap_txt = f", overlap {overlap_n}/{len(worksum_vals)}"
+            suffix = f" (suma etapas {fmt_ms(wm, wp)}{overlap_txt}, busy clampado)"
+        print(f"5. GPU: busy {fmt_ms(gm, gp)} real{suffix}")
+    elif wall_mean is not None:
+        print(f"5. GPU: busy {wall_mean:.0f}/{wall_p90:.0f} ms/s (estimado desde pgsts)")
+    else:
+        print("5. GPU: sin medicion real; gpu_busy_ms ausente/desconocido y pgsts off")
+    def diag_mean(name):
+        vals = [fields[name] for fields, _r in diags if name in fields]
+        return st.mean(vals) if vals else None
+    if diags:
+        parts = []
+        for label, key in (("simplefam", "simplefam_disp"), ("fastmsaa", "fastmsaa_disp"), ("qclear", "qclear_disp")):
+            val = diag_mean(key)
+            if val is not None:
+                parts.append(f"{label} {val:.1f}/ventana")
+        print("6. PGS shading: " + (", ".join(parts) if parts else "sin contadores nuevos"))
+        pc_parts = []
+        for label, key in (("prim", "pc_prims"), ("rp", "pc_rp"), ("img", "pc_img"),
+                           ("scratch", "pc_scratch"), ("copies", "pc_copies"), ("pal", "pc_pal")):
+            val = diag_mean(key)
+            if val:
+                pc_parts.append(f"{label} {val:.1f}")
+        print("7. pressure causes: " + (", ".join(pc_parts) if pc_parts else "ninguna dominante"))
+    else:
+        print("6. PGS shading: sin [pgs-diag]")
+        print("7. pressure causes: sin [pgs-diag]")
+    black_alerts = [l for l in black_lines if "ALERT" in l]
+    if black_alerts:
+        black_status = f"ALERTA ({len(black_alerts)} eventos); ultimo: {black_alerts[-1][:80]}"
+    elif any("recovered" in l for l in black_lines):
+        black_status = "hubo racha negra pero se recupero"
+    else:
+        black_status = "sin alertas"
+    print(f"8. black guard: {black_status}{black_diag_summary(diags)}")
+    if gs_saturated or vsyncq_hi:
+        print("9. cuello probable: GS/GPU, no EE")
+        print("10. accion: bajar resolucion/SSAA o revisar pcause + pgsts; no subir clocks EE a ciegas")
+    elif wgs is not None and wgs < 5:
+        print("9. cuello probable: EE CPU o limite de velocidad/throttle")
+        print("10. accion: revisar ee_busy/ee_throttle y modo de CPU antes de tocar GS")
+    else:
+        print("9. cuello probable: indeterminado con los datos disponibles")
+        print("10. accion: repetir combate con pgsts y, si esta disponible, gpu_busy/vu_busy")
 
     print("\n== VEREDICTO RAPIDO ==")
     if speeds and th:

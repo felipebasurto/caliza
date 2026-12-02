@@ -65,12 +65,14 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	xCMPEQ.PS(regT1, regT2); // Set all F's if each vector is zero
 	xMOVMSKPS(gprT2, regT1); // Used for Zero Flag Calculation
 
-	xAND(mReg, AND_XYZW); // Grab "Is Signed" bits from the previous calculation
+	if (AND_XYZW != 0xf)
+		xAND(mReg, AND_XYZW); // Grab "Is Signed" bits from the previous calculation
 	xSHL(mReg, 4);
 
 	//-------------------------Check for Zero flags------------------------------
 
-	xAND(gprT2, AND_XYZW); // Grab "Is Zero" bits from the previous calculation
+	if (AND_XYZW != 0xf)
+		xAND(gprT2, AND_XYZW); // Grab "Is Zero" bits from the previous calculation
 	xOR(mReg, gprT2);
 
 	//-------------------------Overflow Flags-----------------------------------
@@ -104,7 +106,8 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	}
 	if (sFLAG.doFlag)
 	{
-		xAND(mReg, 0xFF); // Ignore overflow bits, they're handled separately
+		if (CHECK_VUOVERFLOWHACK)
+			xAND(mReg, 0xFF); // Ignore overflow bits, they're handled separately
 		xOR(sReg, mReg);
 		if (sFLAG.doNonSticky)
 		{

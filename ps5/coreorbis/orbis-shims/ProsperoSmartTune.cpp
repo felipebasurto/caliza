@@ -2,7 +2,7 @@
 // Never modifies aesthetic display filters (CRT/TVShader). Tunes real quality and speed settings:
 // resolution, GPU readbacks (if 1x is readback-limited), anisotropic filtering (8x, hardware
 // renderer only), FXAA (hardware renderer only), clean deinterlacing (Auto) and VSync.
-// Hardware renderer: 1x, then 2x, 3x, 4x. paraLLEl-GS ignores MaxAnisotropy and fxaa, so those
+// Hardware renderer: 1x, then 2x, 3x. paraLLEl-GS ignores MaxAnisotropy and fxaa, so those
 // candidates are not measured there. Its ladder is 1x, explicit X2, then 2x (which is X4 when
 // pgsSuperSampling is 0). X8/X16 stay manual. X2 writes EmuCore/GS/pgsSuperSampling=1 with
 // upscale_multiplier=1. 1x and 2x write pgsSuperSampling=0 so an explicit X2 cannot stick.
@@ -510,14 +510,13 @@ void TuneThread(int lead_in_seconds)
 	static const ResRung ladder_hw[] = {
 		{2.0f, 0, "2x", "TUNE: 2x RESOLUTION"},
 		{3.0f, 0, "3x", "TUNE: 3x RESOLUTION"},
-		{4.0f, 0, "4x", "TUNE: 4x RESOLUTION"},
 	};
 	static const ResRung ladder_pgs[] = {
 		{1.0f, 1, "X2", "TUNE: X2 SSAA"},
 		{2.0f, 0, "2x", "TUNE: 2x (X4)"},
 	};
 	const ResRung* ladder = g_orbis_pgs ? ladder_pgs : ladder_hw;
-	const int ladder_n = g_orbis_pgs ? 2 : 3;
+	const int ladder_n = g_orbis_pgs ? 2 : 2;
 	for (int li = 0; li < ladder_n; li++)
 	{
 		const ResRung& rung = ladder[li];

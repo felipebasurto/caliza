@@ -915,9 +915,21 @@ static void OrbisPrintMtvuAndFastmem(double window_sec, bool include_cpu_and_rec
 		const u32 hwm_kb = g_orbis_mtvu_ring_hwm_kb.exchange(0, std::memory_order_relaxed);
 		const u32 cap_kb = g_orbis_mtvu_ring_kb.load(std::memory_order_relaxed);
 		const double vu_busy_ms = std::clamp(1000.0 - lm.v[8], 0.0, 1000.0);
-		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu\n",
+		static u64 s_mpg_same_prev = 0, s_mpg_total_prev = 0;
+		const u64 mpg_same = g_orbis_vu1_mpg_same.load(std::memory_order_relaxed);
+		const u64 mpg_total = g_orbis_vu1_mpg_total.load(std::memory_order_relaxed);
+		const u64 mpg_same_delta = mpg_same >= s_mpg_same_prev ? mpg_same - s_mpg_same_prev : 0;
+		const u64 mpg_total_delta = mpg_total >= s_mpg_total_prev ? mpg_total - s_mpg_total_prev : 0;
+		const auto mpg_rate = [&](u64 delta) -> unsigned long long {
+			return static_cast<unsigned long long>(static_cast<double>(delta) * inv_s + 0.5);
+		};
+		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu mpg_rate=%llu/%llu mpg_total=%llu/%llu\n",
 			rate(0), rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7),
-			hwm_kb, cap_kb, lm.v[4], lm.v[3], vu_busy_ms, lm.vu_exec_ms, lm.vu_spin_ms, lm.vu_sleep_ms, rate(8), rate(9));
+			hwm_kb, cap_kb, lm.v[4], lm.v[3], vu_busy_ms, lm.vu_exec_ms, lm.vu_spin_ms, lm.vu_sleep_ms, rate(8), rate(9),
+			mpg_rate(mpg_same_delta), mpg_rate(mpg_total_delta),
+			static_cast<unsigned long long>(mpg_same), static_cast<unsigned long long>(mpg_total));
+		s_mpg_same_prev = mpg_same;
+		s_mpg_total_prev = mpg_total;
 		std::memcpy(s_mtvu_prev, cur, sizeof(cur));
 	}
 	{

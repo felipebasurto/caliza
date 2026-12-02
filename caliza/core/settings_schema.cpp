@@ -7,6 +7,7 @@
 #include "pause_presets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace caliza::settings
@@ -40,7 +41,7 @@ static const std::vector<SettingDef> kExtractedSettings = {
 	{"shelf-global.show-hidden-games","Caliza/ShowHiddenGames","Show hidden games","shelf-global",UiTab::Settings,ScopeMask::Global,Inheritance::Fixed,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextMenuOpen,"false",{{"false","Off"},{"true","On"}},"Shows hidden games in the library, dimmed, so you can open one and unhide it.","Hidden games %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"shelf-global.download-covers","Caliza/DownloadCovers","Download game covers","shelf-global",UiTab::Settings,ScopeMask::Global,Inheritance::Fixed,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"true",{{"false","Off"},{"true","On"}},"Automatically downloads missing PS2 box art into /data/caliza/cache/covers when online. Custom covers in your covers folder or beside disc images always take priority.","Cover downloads %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"discs.start-from-cheat-disc","Caliza/CheatDiscStart","Start from the cheat disc","discs",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextLaunch,"false",{{"false","Off"},{"true","On"}},"Starts the game from the cheat disc you chose in Cheat disc, then lets you swap to the game's own disc. When the cheat disc asks for the game, use the change disc shortcut (L3 + R3 + D-pad right by default). Codes are saved on the memory card.","Cheat disc %","the cheat disc","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
-	{"display.upscale-multiplier","upscale_multiplier","Resolution","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"1",{{"1","1x"},{"2","2x"},{"3","3x"},{"4","4x"},{"5","5x"},{"6","6x"},{"8","8x (heavy)"}},"How sharp 3D graphics are. 1x is the PS2's own resolution; 2x or 3x is a good choice for most games on a 1080p TV. Higher values need more GPU power and can slow demanding games down. 8x is the sharpest and the heaviest.","%","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,"On PS4, ApplyRecommended filters upscale_multiplier preset lines out because the inherited high-power 4x/6x recommendations are too costly; user files are not filtered."},
+	{"display.upscale-multiplier","upscale_multiplier","Resolution","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"1",{{"1","1x"},{"2","2x"},{"3","3x"}},"How sharp 3D graphics are. 1x is the PS2's own resolution; 2x or 3x is a good choice for most games on a 1080p TV. Higher values can be too demanding and are not offered here. The choices adapt to the selected renderer.","%","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,"On PS4, ApplyRecommended filters upscale_multiplier preset lines out because the inherited high-power 4x/6x recommendations are too costly; user files are not filtered."},
 	{"display.aspect-ratio","AspectRatio","Aspect ratio","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"Auto 4:3/3:2",{{"Auto 4:3/3:2","Auto"},{"4:3","4:3"},{"16:9","16:9"},{"Stretch","Stretch"}},"The shape of the picture. Auto uses the shape the game asks for, usually 4:3. 16:9 fills a widescreen TV and looks right only in games with a widescreen mode or patch. Stretch fills the screen whatever the game draws.","Aspect %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"display.enable-wide-screen-patches","EmuCore/EnableWideScreenPatches","Widescreen patches","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},"Uses a widescreen patch for the game when one is available, so it shows more of the scene instead of stretching it. Pair it with the 16:9 aspect ratio.","Widescreen %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"display.deinterlace-mode","deinterlace_mode","Deinterlacing","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Auto"},{"8","Adaptive"},{"4","Bob"},{"6","Blend"},{"1","Off"}},"Removes horizontal combing lines and shimmer from interlaced PS2 games. Auto handles most titles; try Adaptive or Bob if the image flickers.","Deinterlace %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
@@ -56,7 +57,7 @@ static const std::vector<SettingDef> kExtractedSettings = {
 	{"graphics.hw-mipmap","hw_mipmap","Mipmapping","graphics",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"true",{{"false","Off"},{"true","On"}},"Uses the smaller texture versions that games provide for distant objects, as the PS2 does. Leave it on unless a guide for your game says otherwise.","Mipmaps %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"graphics.load-texture-replacements","LoadTextureReplacements","Texture replacements","graphics",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},"Replaces the game's textures with a texture pack you installed. Put each pack in <game serial>/replacements/ inside caliza/textures on a USB drive, or inside /data/caliza/textures.","Replacements %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"graphics.textures-dir","Caliza/TexturesDir","Textures folder","graphics",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Text,Presentation::Text,ApplyTiming::Live,"",{},"Optional. Another folder that holds texture packs, organised as <game serial>/replacements/.","","the textures folder","/mnt/usb0/PS2/textures",0,0.0,0.0,0.0,true,false,false,false,true,false,false,"",0,"Legacy UI labels this as next-launch, but the running frontend polls it through the live options reader; schema timing is the observed behavior."},
-	{"performance.eecycle-rate","EmuCore/Speedhacks/EECycleRate","Emulated CPU speed","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"-3","50%"},{"-2","60%"},{"-1","75%"},{"0","100%"},{"1","130% +CPU"},{"2","180% +CPU"},{"3","300% +CPU"}},"Changes how fast the PS2's main processor runs. Above 100% can remove slowdown that also happened on a real PS2, but needs more PS4 CPU power. Below 100% lightens the load but slows the game itself. Some games do not like changes here.","EE %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,"On PS4, ApplyRecommended filters EECycleRate preset lines out because the inherited high-power 130%+ recommendations are too costly; user files are not filtered."},
+	{"performance.eecycle-rate","EmuCore/Speedhacks/EECycleRate","Emulated CPU speed","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"-3","50%"},{"-2","60%"},{"-1","75%"},{"0","100%"}},"Changes how fast the PS2's main processor runs. Above 100% can remove slowdown that also happened on a real PS2, but needs more PS4 CPU power. Below 100% lightens the load but slows the game itself. Some games do not like changes here.","EE %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,"On PS4, ApplyRecommended filters EECycleRate preset lines out because the inherited high-power 130%+ recommendations are too costly; user files are not filtered."},
 	{"performance.eecycle-skip","EmuCore/Speedhacks/EECycleSkip","CPU cycle skip","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Off"},{"1","Mild"},{"2","Moderate"},{"3","Max"}},"Makes the emulated processor skip work to save PS4 CPU time. Can help a slow game, but may cause stutter or break it. Try Mild first.","Cycle skip %","","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"performance.vu-thread","EmuCore/Speedhacks/vuThread","Multithreaded VU1 (MTVU)","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::NextLaunch,"true",{{"false","Off"},{"true","On"}},"Runs one of the PS2's graphics processors on its own CPU core. Faster in most games; turn it off only if a game freezes or shows glitches. Applies when the game starts.","MTVU %","MTVU","",0,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
 	{"performance.hwdownload-mode","HWDownloadMode","GPU readbacks","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Segmented,ApplyTiming::Live,"0",{{"0","Accurate"},{"1","Whole area"},{"3","Don't wait"},{"4","Skip"}},"Some games copy the picture back from the GPU, which is slow on the PS4. Accurate is the safe default. Whole area copies in fewer, larger steps. Don't wait is quicker, but some effects can flicker. Skip is the fastest and breaks the effects that depend on it. Caliza switches a game to Don't wait by itself if these copies are slowing it down, unless you set this.","Readbacks %","","",2,0.0,0.0,0.0,false,false,false,false,false,false,false,"",0,""},
@@ -161,6 +162,8 @@ static const std::vector<SettingDef> kCoordinatedSettings = {
 		"An image of a cheat disc you own, such as Action Replay or CodeBreaker. Used by games that have Start from the cheat disc turned on.","","","",0,0.0,0.0,0.0,true,true,false,false,true,false,false,"",0,"Global-only selector; choices are legacy basename catalog ids plus an empty None value."},
 	{"graphics.cas-mode","CASMode","Contrast adaptive sharpening","graphics",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Hidden,ApplyTiming::Live,"0",{{"0","None"},{"1","Sharpen only"},{"2","Sharpen and resize"}},
 		"PCSX2's CAS post-processing mode. Not an independent console/web row; Smart Tune writes Disabled or Sharpen only while tuning.","","","",0,0.0,0.0,0.0,false,false,false,false,false,true,false,"",0,"Hidden implementation key coordinated by Smart Tune."},
+	{"display.pgs-super-sampling","pgsSuperSampling","paraLLEl-GS super sampling","display",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::Hidden,ApplyTiming::Live,"0",{{"0","Auto"},{"1","X2"},{"2","X4"},{"3","X4 ordered"},{"4","X8"},{"5","X16"}},
+		"paraLLEl-GS super-sampling mode. Not an independent console/web row; the Resolution row coordinates it with upscale_multiplier.","","","",0,0.0,0.0,0.0,true,false,false,false,false,true,false,"",0,"Hidden implementation key coordinated by the renderer-aware Resolution row."},
 	{"bios.image","Filenames/BIOS","BIOS","bios",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Choice,Presentation::ChoiceList,ApplyTiming::NextLaunch,"",{},
 		"The BIOS used to start games. Automatic uses the first one Caliza finds in your BIOS folders. Applies when the game starts.","","","",0,0.0,0.0,0.0,true,true,false,false,false,false,false,"",0,"Choices are file names in the configured BIOS directory; empty means automatic. Not currently preserved by ApplyRecommended."},
 	{"memory-cards.slot-1-file","MemoryCards/Slot1_Filename","Memory card slot 1","memory-cards",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::MemoryCardFile,Presentation::Composite,ApplyTiming::Live,"Mcd001.ps2",{},
@@ -346,6 +349,38 @@ constexpr LegacyKeyMigrationSeed kLegacyKeyMigrationSeeds[] = {
 };
 } // namespace
 
+namespace
+{
+bool IsHardwareRendererOnly(const SettingDef& def)
+{
+	if (def.group_id == "hardware-fixes")
+		return true;
+	static const char* const keys[] = {
+		"filter", "MaxAnisotropy", "accurate_blending_unit", "hw_mipmap", "LoadTextureReplacements",
+		"Caliza/TexturesDir", "HWDownloadMode", "fxaa", "Caliza/FrameGeneration", "CASMode",
+	};
+	for (const char* key : keys)
+		if (def.compatibility_key == key)
+			return true;
+	return false;
+}
+
+bool IsSimpleSurfaceSetting(const SettingDef& def)
+{
+	static const char* const ids[] = {
+		"display.upscale-multiplier", "graphics.renderer", "display.aspect-ratio", "display.enable-wide-screen-patches",
+		"display.deinterlace-mode", "display.vsync", "display.tvshader", "performance.auto-perf-assist",
+		"on-screen.overlay", "game.language", "shelf-game.hide-game", "shelf-global.show-hidden-games",
+		"shelf-global.download-covers", "folders.more-game-folders", "folders.bios-folder", "folders.covers-dir",
+		"bios.image", "buttons.pause-trigger", "controller.rumble", "controller.rumble-strength",
+	};
+	for (const char* id : ids)
+		if (def.id == id)
+			return true;
+	return false;
+}
+} // namespace
+
 static std::vector<SettingDef> MakeSettings()
 {
 	std::vector<SettingDef> out = kExtractedSettings;
@@ -354,6 +389,27 @@ static std::vector<SettingDef> MakeSettings()
 	});
 	out.insert(vu == out.end() ? out.end() : vu + 1, kPs4PerformanceSettings.begin(), kPs4PerformanceSettings.end());
 	out.insert(out.end(), kCoordinatedSettings.begin(), kCoordinatedSettings.end());
+	for (SettingDef& def : out)
+	{
+		if (IsHardwareRendererOnly(def))
+			def.renderer_mask = RendererMaskBits(RendererMask::VulkanHW);
+		else if (def.compatibility_key == "TVShader")
+			def.renderer_mask = RendererMaskBits(RendererMask::VulkanHW); // software mapping remains unvalidated
+		else
+			def.renderer_mask = RendererMaskBits(RendererMask::All);
+		if (def.presentation == Presentation::Hidden || def.implementation_detail)
+			def.ui_tier = UiTier::Hidden;
+		else if (IsSimpleSurfaceSetting(def))
+			def.ui_tier = UiTier::Simple;
+		else
+			def.ui_tier = UiTier::Advanced;
+		if (def.compatibility_key == "EmuCore/Speedhacks/OrbisMTVURingKB")
+		{
+			def.presentation = Presentation::Hidden;
+			def.implementation_detail = true;
+			def.ui_tier = UiTier::Hidden;
+		}
+	}
 	return out;
 }
 
@@ -567,6 +623,146 @@ static std::string Lower(std::string value)
 	return value;
 }
 
+RendererMask RendererMaskFor(RendererKind renderer)
+{
+	switch (renderer)
+	{
+		case RendererKind::VulkanHW: return RendererMask::VulkanHW;
+		case RendererKind::ParallelGS: return RendererMask::ParallelGS;
+		case RendererKind::Software: return RendererMask::Software;
+	}
+	return RendererMask::VulkanHW;
+}
+
+RendererKind RendererKindForValue(const std::string& value)
+{
+	const std::string lower = Lower(Trim(value));
+	if (lower == "parallel" || lower == "parallel-gs" || lower == "parallel gs" || lower == "pgs")
+		return RendererKind::ParallelGS;
+	if (lower == "software" || lower == "sw")
+		return RendererKind::Software;
+	return RendererKind::VulkanHW;
+}
+
+RendererKind RendererKindForIniValues(const std::string& caliza_renderer, const std::string& numeric_renderer)
+{
+	const std::string caliza_value = Trim(caliza_renderer);
+	if (!caliza_value.empty())
+		return RendererKindForValue(caliza_value);
+	const std::string numeric_value = Trim(numeric_renderer);
+	if (!numeric_value.empty())
+	{
+		char* end = nullptr;
+		const long value = std::strtol(numeric_value.c_str(), &end, 10);
+		if (end != numeric_value.c_str() && end && *end == '\0')
+		{
+			// PCSX2 GSRendererType values accepted by the boot loader's compatibility path.
+			if (value == 13)
+				return RendererKind::Software;
+			if (value == 18)
+				return RendererKind::ParallelGS;
+		}
+	}
+	return RendererKind::VulkanHW;
+}
+
+const char* RendererKindName(RendererKind renderer)
+{
+	switch (renderer)
+	{
+		case RendererKind::VulkanHW: return "vulkan";
+		case RendererKind::ParallelGS: return "parallel-gs";
+		case RendererKind::Software: return "software";
+	}
+	return "vulkan";
+}
+
+namespace
+{
+double ResolutionNumber(const std::string& text, double fallback)
+{
+	char* end = nullptr;
+	const double value = std::strtod(text.c_str(), &end);
+	return end == text.c_str() ? fallback : value;
+}
+
+} // namespace
+
+ResolutionPresentationState ResolutionPresentation(RendererKind renderer, const std::string& upscale_multiplier,
+	const std::string& pgs_super_sampling)
+{
+	ResolutionPresentationState out;
+	const double upscale = ResolutionNumber(upscale_multiplier, 1.0);
+	const int super_sampling = static_cast<int>(ResolutionNumber(pgs_super_sampling, 0.0));
+	const char* inherited_note = " Custom value read from an earlier setting; you can keep it or choose a safe option.";
+	if (renderer == RendererKind::Software)
+	{
+		out.choices = {{"1", "1x Native"}};
+		out.value = "1";
+		out.description = "The software renderer draws on the CPU and has no internal upscaling.";
+		return out;
+	}
+	if (renderer == RendererKind::ParallelGS)
+	{
+		out.choices = {{"1", "1x Native"}, {"2", "X2 Balanced supersampling"}, {"3", "2x (X4) High quality"}};
+		out.description = "paraLLEl-GS uses supersampling instead of literal texture upscaling. X2 is moderate; 2x (X4) can be very demanding.";
+		if (super_sampling == 1)
+			out.value = "2";
+		else if (super_sampling == 2 || (super_sampling == 0 && upscale >= 1.5 && upscale < 2.5))
+			out.value = "3";
+		else if (super_sampling == 0 && upscale < 1.5)
+			out.value = "1";
+		else
+		{
+			out.value = "custom";
+			out.custom = true;
+			out.description += inherited_note;
+		}
+		return out;
+	}
+	out.choices = {{"1", "1x Native"}, {"2", "2x"}, {"3", "3x High · demanding"}};
+	out.description = "How sharp 3D graphics are. 1x is the PS2's own resolution and the fastest choice; 3x can reduce speed in demanding games.";
+	const SettingDef* def = FindSetting("display.upscale-multiplier");
+	const ValidationResult validation = def ? ValidateValue(*def, upscale_multiplier) : ValidationResult{};
+	if (!validation.ok)
+	{
+		out.value = "custom";
+		out.custom = true;
+		out.description += inherited_note;
+	}
+	else
+		out.value = validation.normalized;
+	return out;
+}
+
+bool ResolutionPgsWriteForChoice(const std::string& logical_value, ResolutionPgsWrite* out, std::string* error)
+{
+	if (!out)
+		return false;
+	const std::string value = Trim(logical_value);
+	if (value == "1")
+	{
+		out->upscale_multiplier = "1";
+		out->pgs_super_sampling = "0";
+		return true;
+	}
+	if (value == "2")
+	{
+		out->upscale_multiplier = "1";
+		out->pgs_super_sampling = "1";
+		return true;
+	}
+	if (value == "3")
+	{
+		out->upscale_multiplier = "2";
+		out->pgs_super_sampling = "0";
+		return true;
+	}
+	if (error)
+		*error = "resolution is not one of the safe paraLLEl-GS choices";
+	return false;
+}
+
 ValidationResult ValidateValue(const SettingDef& def, const std::string& value)
 {
 	ValidationResult result;
@@ -675,6 +871,49 @@ ValidationResult ValidateValue(const SettingDef& def, const std::string& value)
 	}
 	result.error = "unknown value type";
 	return result;
+}
+
+bool ResolutionWriteForRenderer(RendererKind renderer, const std::string& logical_value, ResolutionWrite* out, std::string* error)
+{
+	if (!out)
+		return false;
+	const SettingDef* resolution = FindSetting("display.upscale-multiplier");
+	if (!resolution)
+	{
+		if (error)
+			*error = "resolution schema row is missing";
+		return false;
+	}
+	const ValidationResult validation = ValidateValue(*resolution, logical_value);
+	if (!validation.ok)
+	{
+		if (error)
+			*error = validation.error;
+		return false;
+	}
+	if (renderer == RendererKind::Software && validation.normalized != "1")
+	{
+		if (error)
+			*error = "software rendering is fixed at native 1x resolution";
+		return false;
+	}
+	out->upscale_multiplier = validation.normalized;
+	out->write_pgs_super_sampling = false;
+	out->pgs_super_sampling.clear();
+	if (renderer != RendererKind::ParallelGS)
+		return true;
+	ResolutionPgsWrite pgs_write;
+	std::string translate_error;
+	if (!ResolutionPgsWriteForChoice(validation.normalized, &pgs_write, &translate_error))
+	{
+		if (error)
+			*error = translate_error;
+		return false;
+	}
+	out->upscale_multiplier = pgs_write.upscale_multiplier;
+	out->write_pgs_super_sampling = true;
+	out->pgs_super_sampling = pgs_write.pgs_super_sampling;
+	return true;
 }
 
 bool SameSettingValue(const SettingDef& def, const std::string& a, const std::string& b)
@@ -1060,6 +1299,26 @@ static std::string ScopeJson(ScopeMask scopes)
 	return out + "]";
 }
 
+static const char* UiTierName(UiTier tier)
+{
+	switch (tier)
+	{
+		case UiTier::Simple: return "simple";
+		case UiTier::Advanced: return "advanced";
+		case UiTier::Hidden: return "hidden";
+	}
+	return "advanced";
+}
+
+static std::string RenderersJson(uint32_t mask)
+{
+	std::string out = "[";
+	if (HasRenderer(mask, RendererMask::VulkanHW)) out += "\"vulkan\"";
+	if (HasRenderer(mask, RendererMask::ParallelGS)) out += std::string(out.size() > 1 ? "," : "") + "\"parallel-gs\"";
+	if (HasRenderer(mask, RendererMask::Software)) out += std::string(out.size() > 1 ? "," : "") + "\"software\"";
+	return out + "]";
+}
+
 std::string RegistryToJson(bool include_hints)
 {
 	std::string out = "{\"schema_version\":" + std::to_string(kSchemaVersion) + ",\"groups\":[";
@@ -1084,7 +1343,9 @@ std::string RegistryToJson(bool include_hints)
 		       "\",\"group\":\"" + JsonEscape(def.group_id) + "\",\"tab\":\"" + TabName(def.tab) + "\",\"scopes\":" + ScopeJson(def.scopes) +
 		       ",\"inheritance\":\"" + std::string(def.inheritance == Inheritance::InheritGlobal ? "inherit-global" : "fixed") +
 		       "\",\"type\":\"" + TypeName(def.type) + "\",\"presentation\":\"" + PresentationName(def.presentation) + "\",\"apply\":\"" +
-		       ApplyName(def.apply_timing) + "\",\"default\":\"" + JsonEscape(def.default_value) + "\"";
+		       ApplyName(def.apply_timing) + "\",\"default\":\"" + JsonEscape(def.default_value) + "\"" +
+		       ",\"renderer_mask\":" + std::to_string(def.renderer_mask) + ",\"renderers\":" + RenderersJson(def.renderer_mask) +
+		       ",\"ui_tier\":\"" + UiTierName(def.ui_tier) + "\"";
 		if (!def.choices.empty())
 		{
 			out += ",\"choices\":[";

@@ -4,6 +4,7 @@
 #include "ui_model.h"
 
 #include "pause_presets.h"
+#include "settings_schema.h"
 
 #include <algorithm>
 #include <cctype>
@@ -290,7 +291,9 @@ std::string SettingValueForCommand(const SettingItem& item, int direction)
 		{
 			if (item.choices.empty())
 				return item.value;
-			int at = 0;
+			if (item.choices.size() <= 1)
+				return item.value;
+			int at = -1;
 			for (size_t i = 0; i < item.choices.size(); i++)
 				if (item.choices[i].value == item.value)
 				{
@@ -298,6 +301,8 @@ std::string SettingValueForCommand(const SettingItem& item, int direction)
 					break;
 				}
 			const int count = static_cast<int>(item.choices.size());
+			if (at < 0)
+				return item.choices[direction >= 0 ? 0 : static_cast<size_t>(count - 1)].value;
 			at = (at + direction + count) % count;
 			return item.choices[static_cast<size_t>(at)].value;
 		}
@@ -756,35 +761,37 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 		return nullptr;
 	};
 	// Synthetic unit-test fixtures that do not project the full schema stay untouched.
-	if (!find_item("upscale_multiplier"))
+	if (!find_item("display.upscale-multiplier"))
 		return m_snapshot.settings;
 
 	const bool game_scope = !m_settings_game_id.empty();
+	auto schema_def = [](const SettingItem& item) -> const settings::SettingDef* {
+		if (const settings::SettingDef* def = settings::FindSetting(item.id))
+			return def;
+		return settings::FindSettingByKey(item.id); // compatibility for older test fixtures/adapters
+	};
+
 	if (m_show_advanced_settings)
 	{
 		std::vector<SettingCategory> out;
 		out.push_back({"__simple", "Simple settings", {}});
 		for (const SettingCategory& category : m_snapshot.settings)
 		{
-			if (!game_scope)
-			{
-				SettingCategory global_filtered;
-				global_filtered.id = category.id;
-				global_filtered.label = category.label;
-				for (const SettingItem& item : category.items)
-					if (item.id != "Patches/Enable" && item.id != "Cheats/Enable")
-						global_filtered.items.push_back(item);
-				if (!global_filtered.items.empty())
-					out.push_back(std::move(global_filtered));
-				continue;
-			}
 			SettingCategory filtered;
 			filtered.id = category.id;
 			filtered.label = category.label;
 			for (const SettingItem& item : category.items)
 			{
-				if (item.game_scoped && item.id != "Patches/Enable" && item.id != "Cheats/Enable")
-					filtered.items.push_back(item);
+				if (const settings::SettingDef* def = schema_def(item))
+				{
+					if (def->ui_tier == settings::UiTier::Hidden || def->presentation == settings::Presentation::Hidden)
+						continue;
+				}
+				if (item.id == "patches.enabled" || item.id == "cheats.enabled" || item.id == "Patches/Enable" || item.id == "Cheats/Enable")
+					continue;
+				if (game_scope && !item.game_scoped)
+					continue;
+				filtered.items.push_back(item);
 			}
 			if (!filtered.items.empty())
 				out.push_back(std::move(filtered));
@@ -792,79 +799,49 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 		return out;
 	}
 
-	auto make_group = [&](const char* id, const char* label, std::initializer_list<const char*> keys) {
-		SettingCategory category;
-		category.id = id;
-		category.label = label;
-		for (const char* key : keys)
-		{
-			const SettingItem* item = find_item(key);
-			if (!item)
-				continue;
-			if (game_scope && !item->game_scoped)
-				continue;
-			category.items.push_back(*item);
-		}
-		return category;
-	};
-
+	// The simple surface is schema-driven: projection has already removed rows inert for the effective renderer,
+	// and UiTier::Simple decides which of the remaining rows belong in the controller-first surface.
 	std::vector<SettingCategory> out;
-	auto push_if = [&](SettingCategory cat) {
-		if (!cat.items.empty())
-			out.push_back(std::move(cat));
-	};
-
-	push_if(make_group("simple-display", "Display", {
-		"upscale_multiplier",
-		"AspectRatio",
-		"EmuCore/EnableWideScreenPatches",
-		"deinterlace_mode",
-		"fxaa",
-		"VsyncEnable",
-		"TVShader",
-	}));
-	push_if(make_group("simple-performance", "Performance", {
-		"Caliza/AutoPerfAssist",
-		"HWDownloadMode",
-		"Caliza/Overlay",
-	}));
-	if (game_scope)
+	for (const SettingCategory& category : m_snapshot.settings)
 	{
-		push_if(make_group("simple-game", "Game", {
-			"Caliza/GameLanguage",
-			"Caliza/HideGame",
-		}));
-		out.push_back({"__advanced", "Advanced (this game)", {}});
+		SettingCategory filtered;
+		filtered.id = category.id;
+		filtered.label = category.label;
+		for (const SettingItem& item : category.items)
+		{
+			const settings::SettingDef* def = schema_def(item);
+			const bool simple_row = def && def->ui_tier == settings::UiTier::Simple;
+			const bool simple_action = item.id == "library.download-covers";
+			if (!simple_row && !simple_action)
+				continue;
+			if (game_scope && !item.game_scoped)
+				continue;
+			filtered.items.push_back(item);
+		}
+		if (!filtered.items.empty())
+			out.push_back(std::move(filtered));
 	}
-	else
+
+	if (!game_scope)
 	{
-		push_if(make_group("simple-library", "Library", {
-			"Caliza/DownloadCovers",
-			"library.download-covers",
-			"Caliza/ShowHiddenGames",
-		}));
-		push_if(make_group("simple-controller", "Controller & Game", {
-			"Caliza/PauseTrigger",
-			"Caliza/Rumble",
-			"Caliza/RumbleStrength",
-			"Caliza/GameLanguage",
-		}));
-		SettingCategory folders = make_group("simple-folders", "Folders & BIOS", {
-			"Caliza/GameFolders",
-			"Caliza/BiosFolder",
-			"Filenames/BIOS",
-			"Caliza/CoversDir",
-		});
+		auto folders_it = std::find_if(out.begin(), out.end(), [](const SettingCategory& category) { return category.id == "folders"; });
+		if (folders_it == out.end())
+		{
+			SettingCategory folders;
+			folders.id = "folders";
+			folders.label = "Folders & BIOS";
+			out.push_back(std::move(folders));
+			folders_it = std::prev(out.end());
+		}
 		SettingItem add_folder;
 		add_folder.id = "folders.add-folder";
 		add_folder.label = "Add game folder";
 		add_folder.value = "Browse";
 		add_folder.description = "Pick a folder on internal storage or USB to add to your game library.";
 		add_folder.kind = SettingKind::Action;
-		folders.items.insert(folders.items.begin(), std::move(add_folder));
-		push_if(std::move(folders));
-		out.push_back({"__advanced", "Advanced settings", {}});
+		folders_it->items.insert(folders_it->items.begin(), std::move(add_folder));
 	}
+	out.push_back({"__advanced", game_scope ? "Advanced (this game)" : "Advanced settings", {}});
 	return out;
 }
 
@@ -1595,6 +1572,8 @@ void UiModel::ChangeSetting(const SettingItem& item, int direction)
 			Post(CommandType::SetSetting, ScopedSettingCommandId(item, m_settings_game_id), "", "activate");
 		return;
 	}
+	if (item.kind == SettingKind::Choice && item.choices.size() <= 1)
+		return; // renderer-fixed informational value, not a cyclable control
 	Post(CommandType::SetSetting, ScopedSettingCommandId(item, m_settings_game_id), "", SettingValueForCommand(item, direction));
 }
 

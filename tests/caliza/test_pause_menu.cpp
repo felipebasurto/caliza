@@ -439,6 +439,7 @@ int main()
 	}
 
 	// Quick settings sub-page cycles live settings and returns cleanly to main pause menu.
+	// Vulkan exposes the hardware rows but its resolution choices stop at the 3x product ceiling.
 	{
 		FakeSink sink;
 		PauseMenu menu(&sink);
@@ -453,6 +454,12 @@ int main()
 		CHECK(sink.LastIs(CommandType::SetSetting));
 		CHECK(sink.posted.back().id == "upscale_multiplier");
 		CHECK(sink.posted.back().value == "2");
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.back().value == "3");
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.back().value == "1");
+		for (const Command& command : sink.posted)
+			CHECK(command.type != CommandType::SetSetting || command.id != "upscale_multiplier" || command.value != "4");
 		for (int i = 0; i < 6; i++)
 			Press(menu, vm, &Input::down);
 		Press(menu, vm, &Input::right);
@@ -461,6 +468,65 @@ int main()
 		Press(menu, vm, &Input::circle);
 		CHECK(!menu.InQuickSettingsForTest());
 		CHECK(menu.IsOpen());
+	}
+
+	// paraLLEl-GS quick settings use logical resolution values and omit rows whose schema renderer
+	// mask marks them Vulkan-only. The platform executor composes the real upscale/pgsSuperSampling pair.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		PauseQuickSettings quick;
+		quick.renderer = "parallel-gs";
+		quick.upscale = "1";
+		menu.SetQuickSettings(quick);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 5; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.InQuickSettingsForTest());
+		const PauseMenuView view = menu.BuildView();
+		CHECK(view.rows.size() == 5);
+		bool saw_fxaa = false, saw_readbacks = false;
+		for (const PauseMenuRow& row : view.rows)
+		{
+			saw_fxaa = saw_fxaa || row.id == "fxaa";
+			saw_readbacks = saw_readbacks || row.id == "HWDownloadMode";
+		}
+		CHECK(!saw_fxaa && !saw_readbacks);
+		CHECK(view.rows[0].id == "upscale_multiplier" && view.rows[0].value.find("1x") != std::string::npos);
+		Press(menu, vm, &Input::right);
+		CHECK(sink.LastIs(CommandType::SetSetting));
+		CHECK(sink.posted.back().id == "upscale_multiplier");
+		CHECK(sink.posted.back().value == "2");
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.back().value == "3");
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.back().value == "1");
+		for (const Command& command : sink.posted)
+			CHECK(command.type != CommandType::SetSetting || command.id != "upscale_multiplier" || command.value != "4");
+	}
+
+	// Software quick settings show Resolution as fixed native state and never post a resolution write.
+	{
+		FakeSink sink;
+		PauseMenu menu(&sink);
+		PauseQuickSettings quick;
+		quick.renderer = "software";
+		quick.upscale = "1";
+		menu.SetQuickSettings(quick);
+		const VmStatus vm = PausedVm();
+		CHECK(Opened(menu, sink, vm));
+		for (int i = 0; i < 5; i++)
+			Press(menu, vm, &Input::down);
+		Press(menu, vm, &Input::cross);
+		CHECK(menu.InQuickSettingsForTest());
+		const PauseMenuView view = menu.BuildView();
+		CHECK(view.rows.size() == 5);
+		CHECK(view.rows[0].id == "upscale_multiplier" && view.rows[0].disabled && view.rows[0].value.find("1x") != std::string::npos);
+		const size_t before = sink.posted.size();
+		Press(menu, vm, &Input::right);
+		CHECK(sink.posted.size() == before);
 	}
 
 	// Auto-tune posts LaunchSmartTune and resumes gameplay immediately.

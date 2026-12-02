@@ -29,8 +29,8 @@ echo '== cover art (download/cache/path mechanics) =='
 "$out/test_covers"
 
 echo '== pause menu model =='
-"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -Icaliza/core \
-  caliza/core/pause_menu.cpp tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
+"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -I. -Icaliza/core \
+  caliza/core/pause_menu.cpp caliza/core/settings_schema.cpp tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
 "$out/test_pause_menu"
 
 echo '== settings schema =='
@@ -82,7 +82,8 @@ echo '== web panel non-blocking serials =='
   -I. -Ips5/frontend -I3rdparty/libchdr/include -Ips5/third_party/lz4 -pthread \
   tests/caliza/test_web_nonblocking.cpp ps5/frontend/fe_web.cpp ps5/frontend/fe_games.cpp \
   ps5/frontend/fe_covers.cpp ps5/frontend/fe_text.cpp ps5/frontend/fe_i18n.cpp \
-  ps5/frontend/fe_modern_controls.cpp ps5/frontend/fe_settings.cpp "$out/lz4.o" -lz \
+  ps5/frontend/fe_modern_controls.cpp ps5/frontend/fe_settings.cpp \
+  caliza/core/settings_schema.cpp caliza/core/catalog_model.cpp "$out/lz4.o" -lz \
   -o "$out/test_web_nonblocking"
 "$out/test_web_nonblocking"
 

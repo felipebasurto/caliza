@@ -450,6 +450,11 @@ static bool pgs_gpu_timestamps_enabled()
 	static const bool enabled = OrbisFlag("pgsts");
 	return enabled;
 }
+
+// GPU timestamp work accumulated while flags/pgsts is active. The per-second
+// ticker diffs this monotonic counter; it is work time summed across compute
+// stages, not a fence or CPU wait proxy.
+std::atomic<u64> g_orbis_pgs_gpu_work_ns{0};
 #endif
 
 bool GSRendererPGS::Init()
@@ -504,7 +509,13 @@ bool GSRendererPGS::Init()
 	// Device-local VRAM (GARLIC) is the fast path. An empty flags/pgsonion file selects the
 	// CPU-coherent path (ONION) so the two can be compared on the same package.
 	opts.prefer_device_local_vram = !OrbisFlag("pgsonion");
+	opts.prefer_device_local_attribute_scratch = OrbisFlag("pgsgarlicattr");
+	opts.enable_extended_simple_variants = OrbisFlag("pgsshaderexp");
 	std::printf("[pgs] vram mode: %s (flags/pgsonion)\n", opts.prefer_device_local_vram ? "GARLIC" : "ONION");
+	std::printf("[pgs] attribute scratch: %s (flags/pgsgarlicattr)\n",
+	    opts.prefer_device_local_attribute_scratch ? "device-local+staging" : "default");
+	std::printf("[pgs] extended simple variants: %s (flags/pgsshaderexp)\n",
+	    opts.enable_extended_simple_variants ? "on" : "off");
 	std::fflush(stdout);
 #endif
 
@@ -811,6 +822,83 @@ int GSRendererPGS::Defrost(freezeData* data)
 	return 0;
 }
 
+#ifdef ORBIS_VULKAN
+namespace
+{
+struct PGSBlackGuardState
+{
+	u32 consecutive = 0;
+	bool alerted = false;
+	u32 shown0 = 0, noimg = 0, int0 = 0, begin = 0, present = 0;
+	u32 win_shown0 = 0, win_noimg = 0, win_int0 = 0, win_begin = 0, win_present = 0;
+	u64 compile_fail_win50 = 0, submit_fail_win50 = 0;
+};
+
+PGSBlackGuardState s_pgs_black;
+
+void pgs_black_note_frame(bool begin_failed, bool present_failed, bool no_image, bool internal_zero,
+                          u32 render_passes, u32 internal_width, u32 internal_height)
+{
+	const bool bad = begin_failed || present_failed || no_image || internal_zero;
+	if (!bad)
+	{
+		if (s_pgs_black.alerted)
+		{
+			std::printf("[pgs-black] recovered after %u bad vsyncs internal=%ux%u render_passes=%u\n",
+				s_pgs_black.consecutive, internal_width, internal_height, render_passes);
+			std::fflush(stdout);
+		}
+		s_pgs_black.consecutive = 0;
+		s_pgs_black.alerted = false;
+		s_pgs_black.shown0 = s_pgs_black.noimg = s_pgs_black.int0 = 0;
+		s_pgs_black.begin = s_pgs_black.present = 0;
+		return;
+	}
+
+	s_pgs_black.consecutive++;
+	// Causes are independent, not a priority chain: one vsync can fail begin
+	// and still have no game image, and the counters must describe both facts.
+	if (begin_failed)
+	{
+		s_pgs_black.begin++;
+		s_pgs_black.win_begin++;
+	}
+	if (present_failed)
+	{
+		s_pgs_black.present++;
+		s_pgs_black.win_present++;
+	}
+	if (internal_zero)
+	{
+		s_pgs_black.int0++;
+		s_pgs_black.win_int0++;
+	}
+	if (no_image)
+	{
+		s_pgs_black.noimg++;
+		s_pgs_black.win_noimg++;
+	}
+	if (no_image || internal_zero)
+	{
+		s_pgs_black.shown0++;
+		s_pgs_black.win_shown0++;
+	}
+
+	if (s_pgs_black.consecutive == 150 ||
+	    (s_pgs_black.consecutive > 150 && (s_pgs_black.consecutive - 150) % 250 == 0))
+	{
+		std::printf("[pgs-black] ALERT%s consecutive_bad_vsyncs=%u shown0=%u noimg=%u int0=%u begin=%u present=%u compile_fail_win50=%llu submit_fail_win50=%llu render_passes=%u\n",
+			s_pgs_black.alerted ? " still_black" : "", s_pgs_black.consecutive,
+			s_pgs_black.shown0, s_pgs_black.noimg, s_pgs_black.int0, s_pgs_black.begin, s_pgs_black.present,
+			static_cast<unsigned long long>(s_pgs_black.compile_fail_win50),
+			static_cast<unsigned long long>(s_pgs_black.submit_fail_win50), render_passes);
+		std::fflush(stdout);
+		s_pgs_black.alerted = true;
+	}
+}
+}
+#endif
+
 void GSRendererPGS::VSync(u32 field, bool registers_written)
 {
 #ifdef ORBIS_VULKAN
@@ -851,19 +939,54 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 
 	auto stats = iface.consume_flush_stats();
 #ifdef ORBIS_VULKAN
+	if (pgs_gpu_timestamps_enabled())
+	{
+		static double s_gpu_work_prev[int(TimestampType::Count)] = {};
+		static bool s_gpu_work_prev_valid = false;
+		double cur[int(TimestampType::Count)];
+		double delta = 0.0;
+		for (int i = 0; i < int(TimestampType::Count); i++)
+		{
+			cur[i] = iface.get_accumulated_timestamps(TimestampType(i));
+			if (s_gpu_work_prev_valid && cur[i] >= s_gpu_work_prev[i])
+				delta += cur[i] - s_gpu_work_prev[i];
+		}
+		if (s_gpu_work_prev_valid && delta > 0.0)
+			g_orbis_pgs_gpu_work_ns.fetch_add(static_cast<u64>(delta * 1e9 + 0.5), std::memory_order_relaxed);
+		for (int i = 0; i < int(TimestampType::Count); i++)
+			s_gpu_work_prev[i] = cur[i];
+		s_gpu_work_prev_valid = true;
+	}
 	// PS4 port (AI-assisted): once every 50 vsyncs, how many reached the display. Needs proper testing on the console.
 	static u32 s_pgs_vs = 0, s_pgs_rp = 0, s_pgs_noimg = 0, s_pgs_nobegin = 0, s_pgs_shown = 0, s_pgs_skip = 0;
 	static u64 s_pgs_total_shown = 0;
 	s_pgs_vs++;
 	s_pgs_rp += stats.num_render_passes;
 	static u32 s_diag_ss = 0, s_diag_1x = 0, s_diag_alias = 0, s_diag_step = 0;
+	static u32 s_diag_simple = 0, s_diag_fastmsaa = 0, s_diag_qclear = 0;
+	static u32 s_diag_spec_simple = 0, s_diag_spec_notex = 0, s_diag_spec_nomip = 0, s_diag_spec_nofdd = 0;
+	static u32 s_diag_specp_simple = 0, s_diag_specp_notex = 0, s_diag_specp_nomip = 0, s_diag_specp_nofdd = 0;
 	static u32 s_diag_reasons[8] = {};
+	static u32 s_diag_pressure[6] = {};
 	s_diag_ss += stats.num_super_sample_dispatches;
 	s_diag_1x += stats.num_single_sample_dispatches;
 	s_diag_alias += stats.num_fb_z_alias;
 	s_diag_step += stats.num_single_primitive_step;
+	s_diag_simple += stats.num_simple_family_dispatches;
+	s_diag_fastmsaa += stats.num_fast_msaa_dispatches;
+	s_diag_qclear += stats.num_qword_clear_dispatches;
+	s_diag_spec_simple += stats.num_simple_shading_passes;
+	s_diag_spec_notex += stats.num_simple_no_texture_passes;
+	s_diag_spec_nomip += stats.num_simple_no_mip_eligible_passes;
+	s_diag_spec_nofdd += stats.num_no_fog_dither_date_eligible_passes;
+	s_diag_specp_simple += stats.num_simple_shading_primitives;
+	s_diag_specp_notex += stats.num_simple_no_texture_primitives;
+	s_diag_specp_nomip += stats.num_simple_no_mip_eligible_primitives;
+	s_diag_specp_nofdd += stats.num_no_fog_dither_date_eligible_primitives;
 	for (int i = 0; i < 8; i++)
 		s_diag_reasons[i] += stats.num_flush_reasons[i];
+	for (int i = 0; i < 6; i++)
+		s_diag_pressure[i] += stats.num_pressure_causes[i];
 	static u32 s_pgs_cache_vs = 0;
 	s_pgs_cache_vs++;
 	// Every ~30 s: written only when the session compiled new pipelines since the last write.
@@ -909,18 +1032,47 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		const u64 queue_submits = wsi.get_device().get_accumulated_queue_submits();
 		const u64 submits_delta = queue_submits >= s_prev_queue_submits ? queue_submits - s_prev_queue_submits : 0;
 		s_prev_queue_submits = queue_submits;
+		static u64 s_prev_compile_fail = 0, s_prev_submit_fail = 0;
+		const u64 compile_total = wsi.get_device().get_accumulated_pipeline_compile_failures();
+		const u64 submit_total = wsi.get_device().get_accumulated_queue_submit_failures();
+		const u64 compile_delta = compile_total >= s_prev_compile_fail ? compile_total - s_prev_compile_fail : 0;
+		const u64 submit_delta = submit_total >= s_prev_submit_fail ? submit_total - s_prev_submit_fail : 0;
+		s_prev_compile_fail = compile_total;
+		s_prev_submit_fail = submit_total;
+		s_pgs_black.compile_fail_win50 = compile_delta;
+		s_pgs_black.submit_fail_win50 = submit_delta;
 		const auto reason = [](FlushReason why) {
 			const int i = int(why);
 			return (i >= 0 && i < 8) ? s_diag_reasons[i] : 0u;
 		};
-		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u\n",
-			static_cast<unsigned long long>(submits_delta), static_cast<double>(fence_delta) / 1e6, s_diag_ss, s_diag_1x, s_diag_alias, s_diag_step,
+		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u simplefam_disp=%u fastmsaa_disp=%u qclear_disp=%u compile_fail=%llu submit_fail=%llu spec_simple=%u spec_notex=%u spec_nomip=%u spec_nofdd=%u specp_simple=%u specp_notex=%u specp_nomip=%u specp_nofdd=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u pcause=prims:%u,rp:%u,img:%u,scratch:%u,copies:%u,pal:%u black=shown0:%u,noimg:%u,int0:%u,begin:%u,present:%u,consec:%u\n",
+			static_cast<unsigned long long>(submits_delta), static_cast<double>(fence_delta) / 1e6,
+			s_diag_ss, s_diag_1x, s_diag_simple, s_diag_fastmsaa, s_diag_qclear,
+			static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta),
+			s_diag_spec_simple, s_diag_spec_notex, s_diag_spec_nomip, s_diag_spec_nofdd,
+			s_diag_specp_simple, s_diag_specp_notex, s_diag_specp_nomip, s_diag_specp_nofdd,
+			s_diag_alias, s_diag_step,
 			reason(FlushReason::SubmissionFlush), reason(FlushReason::TextureHazard), reason(FlushReason::CopyHazard),
 			reason(FlushReason::Overflow), reason(FlushReason::FBPointer), reason(FlushReason::HostAccess),
-			reason(FlushReason::PressureFlush));
+			reason(FlushReason::PressureFlush),
+			s_diag_pressure[0], s_diag_pressure[1], s_diag_pressure[2], s_diag_pressure[3], s_diag_pressure[4], s_diag_pressure[5],
+			s_pgs_black.win_shown0, s_pgs_black.win_noimg, s_pgs_black.win_int0,
+			s_pgs_black.win_begin, s_pgs_black.win_present, s_pgs_black.consecutive);
+		if (compile_delta || submit_delta)
+		{
+			std::printf("[pgs-black] ALERT pipeline/submit failure compile_fail_win50=%llu submit_fail_win50=%llu consecutive_bad_vsyncs=%u\n",
+				static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta), s_pgs_black.consecutive);
+		}
 		s_diag_ss = s_diag_1x = s_diag_alias = s_diag_step = 0;
+		s_diag_simple = s_diag_fastmsaa = s_diag_qclear = 0;
+		s_diag_spec_simple = s_diag_spec_notex = s_diag_spec_nomip = s_diag_spec_nofdd = 0;
+		s_diag_specp_simple = s_diag_specp_notex = s_diag_specp_nomip = s_diag_specp_nofdd = 0;
+		s_pgs_black.win_shown0 = s_pgs_black.win_noimg = s_pgs_black.win_int0 = 0;
+		s_pgs_black.win_begin = s_pgs_black.win_present = 0;
 		for (int i = 0; i < 8; i++)
 			s_diag_reasons[i] = 0;
+		for (int i = 0; i < 6; i++)
+			s_diag_pressure[i] = 0;
 		std::fflush(stdout);
 		s_pgs_vs = s_pgs_rp = s_pgs_noimg = s_pgs_nobegin = s_pgs_shown = s_pgs_skip = 0;
 	}
@@ -963,6 +1115,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	{
 #ifdef ORBIS_VULKAN
 		s_pgs_nobegin++;
+		pgs_black_note_frame(true, false, !vsync.image,
+			vsync.image && (vsync.internal_width == 0 || vsync.internal_height == 0), stats.num_render_passes,
+			last_internal_width, last_internal_height);
 #endif
 		return;
 	}
@@ -972,6 +1127,9 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	OrbisGSPerfTickExternal();
 	if (!vsync.image)
 		s_pgs_noimg++;
+	pgs_black_note_frame(false, last_present_end_frame_failed, !vsync.image,
+		vsync.image && (vsync.internal_width == 0 || vsync.internal_height == 0), stats.num_render_passes,
+		last_internal_width, last_internal_height);
 	if (s_pgs_total_shown == 1)
 	{
 		std::printf("[pgs] first image sent to the display (game image: %s, internal %ux%u)\n", vsync.image ? "yes" : "no",
@@ -985,6 +1143,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 
 bool GSRendererPGS::present(bool frame_is_duped)
 {
+	last_present_end_frame_failed = false;
 	if (!has_wsi_begin_frame)
 		has_wsi_begin_frame = wsi.begin_frame();
 	if (!has_wsi_begin_frame)
@@ -1093,7 +1252,7 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	cmd->end_render_pass();
 	dev.submit(cmd);
 
-	wsi.end_frame();
+	last_present_end_frame_failed = !wsi.end_frame();
 	has_wsi_begin_frame = false;
 	// For pacing purposes.
 	has_wsi_begin_frame = wsi.begin_frame();

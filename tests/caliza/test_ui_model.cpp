@@ -929,17 +929,17 @@ void TestPatchesScreenAndSimpleAdvancedSettings()
 	// Full schema projection triggers Simple/Advanced split.
 	ctx.backend.snap.settings = {
 		{"display", "Display", {
-			{"upscale_multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
-			{"VsyncEnable", "VSync", "true", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
+			{"display.upscale-multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
+			{"display.vsync", "VSync", "true", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
 		}},
 		{"hardware-fixes", "Hardware fixes", {
-			{"UserHacks", "Manual hardware fixes", "false", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
+			{"hardware-fixes.user-hacks", "Manual hardware fixes", "false", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
 		}},
 		{"patches", "Patches", {
-			{"Patches/Enable", "Enabled patch group", "", "", SettingKind::Choice, {}, false, false, false, true},
+			{"patches.enabled", "Enabled patch group", "", "", SettingKind::Choice, {}, false, false, false, true},
 		}},
 		{"cheats", "Cheats", {
-			{"Cheats/Enable", "Enabled cheat group", "", "", SettingKind::Choice, {}, false, false, false, true},
+			{"cheats.enabled", "Enabled cheat group", "", "", SettingKind::Choice, {}, false, false, false, true},
 		}},
 	};
 	ctx.backend.Bump();
@@ -1135,11 +1135,11 @@ void TestSimpleSettingsAddFolderReturnsToSameSettingsRow()
 	ctx.backend.snap = MakeSnapshot(1, true);
 	ctx.backend.snap.settings = {
 		{"display", "Display", {
-			{"upscale_multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
+			{"display.upscale-multiplier", "Resolution", "1", "", SettingKind::Choice, {{"1", "1x"}, {"2", "2x"}}, false, false, false, true},
 		}},
 		{"folders", "Folders", {
-			{"Caliza/GameFolders", "More game folders", "", "", SettingKind::Text, {}, false, true, false, false},
-			{"Caliza/CoversDir", "Covers folder", "", "", SettingKind::Text, {}, false, false, false, false},
+			{"folders.more-game-folders", "More game folders", "", "", SettingKind::Text, {}, false, true, false, false},
+			{"folders.covers-dir", "Covers folder", "", "", SettingKind::Text, {}, false, false, false, false},
 		}},
 	};
 	SkipBoot(ctx);
@@ -1155,6 +1155,42 @@ void TestSimpleSettingsAddFolderReturnsToSameSettingsRow()
 	Tap(ctx, &Input::circle);
 	CHECK(ctx.model.screen() == Screen::Settings);
 	CHECK(ctx.model.FocusIdForTest() == "setting:folders.add-folder");
+}
+
+
+void TestRendererAwareSimpleSettingsAndFixedSoftwareResolution()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot(1, true);
+	ctx.backend.snap.settings = {
+		{"display", "Display", {
+			{"display.upscale-multiplier", "Internal resolution", "1", "", SettingKind::Choice, {{"1", "1x Native"}}, false, false, false, true},
+			{"display.vsync", "VSync", "true", "", SettingKind::Toggle, {{"false", "Off"}, {"true", "On"}}, false, false, false, true},
+		}},
+		{"graphics", "Graphics", {
+			{"graphics.renderer", "Renderer", "Software", "", SettingKind::Choice, {{"Hardware", "Hardware"}, {"paraLLEl", "paraLLEl-GS"}, {"Software", "Software"}}, false, true, false, true},
+			{"graphics.filter", "Texture filtering", "2", "", SettingKind::Choice, {{"2", "PS2"}}, false, false, false, true},
+		}},
+	};
+	SkipBoot(ctx);
+	for (int i = 0; i < 2; i++)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Settings);
+	const UiView simple = ctx.model.BuildView();
+	CHECK(std::any_of(simple.rail.begin(), simple.rail.end(), [](const UiEntry& entry) { return entry.id == "graphics"; }));
+	CHECK(!simple.items.empty() && simple.items.front().id == "display.upscale-multiplier");
+	CHECK(simple.items.front().options.size() == 1);
+
+	Tap(ctx, &Input::right); // enter the first row
+	const size_t commands_before = ctx.backend.posted.size();
+	Tap(ctx, &Input::right);
+	Tap(ctx, &Input::cross);
+	size_t setting_posts = 0;
+	for (size_t i = commands_before; i < ctx.backend.posted.size(); i++)
+		if (ctx.backend.posted[i].type == CommandType::SetSetting)
+			setting_posts++;
+	CHECK(setting_posts == 0); // the software renderer's fixed 1x row is informational, not cyclable
 }
 
 } // namespace
@@ -1182,6 +1218,7 @@ int main()
 	TestPatchesDoNotRedownloadWhileBusyAndClampFocus();
 	TestPickerParentRestoresVolumeFocusAtRoot();
 	TestSimpleSettingsAddFolderReturnsToSameSettingsRow();
+	TestRendererAwareSimpleSettingsAndFixedSoftwareResolution();
 	if (g_failures)
 	{
 		std::fprintf(stderr, "%d UI model test failure(s)\n", g_failures);
