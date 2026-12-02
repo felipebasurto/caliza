@@ -7901,7 +7901,6 @@ bool GSDeviceVK::ApplyTFXState(bool already_execed)
 		flags |= DIRTY_FLAG_TFX_UBO;
 	}
 
-	Vulkan::DescriptorSetUpdateBuilder dsub;
 	if (m_current_pipeline_layout != PipelineLayout::TFX)
 	{
 		m_current_pipeline_layout = PipelineLayout::TFX;
@@ -7928,8 +7927,18 @@ bool GSDeviceVK::ApplyTFXState(bool already_execed)
 	if (m_features.vs_expand && (flags & DIRTY_FLAG_VS_PUSH_CONSTANTS))
 		SetVSPushConstants(m_vs_pc_cache.base_vertex, m_vs_pc_cache.base_index, true);
 
-	if (flags & DIRTY_FLAG_TFX_TEXTURES)
+	if ((flags & DIRTY_FLAG_TFX_TEXTURES) == DIRTY_FLAG_TFX_TEXTURE_TEX)
 	{
+		const VkDescriptorImageInfo ii = {m_tfx_sampler, m_tfx_textures[TFX_TEXTURE_TEXTURE]->GetView(),
+			m_tfx_textures[TFX_TEXTURE_TEXTURE]->GetVkLayout()};
+		const VkWriteDescriptorSet dw = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE,
+			TFX_TEXTURE_TEXTURE, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
+		vkCmdPushDescriptorSetKHR(
+			cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_tfx_pipeline_layout, TFX_DESCRIPTOR_SET_TEXTURES, 1, &dw);
+	}
+	else if (flags & DIRTY_FLAG_TFX_TEXTURES)
+	{
+		Vulkan::DescriptorSetUpdateBuilder dsub;
 		if (flags & DIRTY_FLAG_TFX_TEXTURE_TEX)
 		{
 			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, TFX_TEXTURE_TEXTURE,
@@ -8003,10 +8012,11 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
 	{
 		m_current_pipeline_layout = PipelineLayout::Utility;
 
-		Vulkan::DescriptorSetUpdateBuilder dsub;
-		dsub.AddCombinedImageSamplerDescriptorWrite(
-			VK_NULL_HANDLE, 0, m_utility_texture->GetView(), m_utility_sampler, m_utility_texture->GetVkLayout());
-		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_utility_pipeline_layout, 0, false);
+		const VkDescriptorImageInfo ii = {
+			m_utility_sampler, m_utility_texture->GetView(), m_utility_texture->GetVkLayout()};
+		const VkWriteDescriptorSet dw = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
+		vkCmdPushDescriptorSetKHR(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_utility_pipeline_layout, 0, 1, &dw);
 	}
 
 

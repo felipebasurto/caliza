@@ -129,6 +129,12 @@ void VKStreamBuffer::Destroy(bool defer)
 	m_host_pointer = nullptr;
 }
 
+static __fi u32 AlignStreamOffset(u32 offset, u32 alignment)
+{
+	return (alignment & (alignment - 1u)) == 0 ? Common::AlignUpPow2(offset, alignment)
+	                                           : Common::AlignUp(offset, alignment);
+}
+
 bool VKStreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 {
 	const u32 required_bytes = num_bytes + alignment;
@@ -142,14 +148,14 @@ bool VKStreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 	{
 		if (required_bytes <= m_size - m_current_offset)
 		{
-			m_current_offset = Common::AlignUp(m_current_offset, alignment);
+			m_current_offset = AlignStreamOffset(m_current_offset, alignment);
 			m_current_space = m_size - m_current_offset;
 			return true;
 		}
 	}
 	else if (required_bytes < m_current_gpu_position - m_current_offset)
 	{
-		m_current_offset = Common::AlignUp(m_current_offset, alignment);
+		m_current_offset = AlignStreamOffset(m_current_offset, alignment);
 		m_current_space = m_current_gpu_position - m_current_offset - 1;
 		return true;
 	}
@@ -172,7 +178,7 @@ bool VKStreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 		if (required_bytes <= remaining_bytes)
 		{
 			// Place at the current position, after the GPU position.
-			m_current_offset = Common::AlignUp(m_current_offset, alignment);
+			m_current_offset = AlignStreamOffset(m_current_offset, alignment);
 			m_current_space = m_size - m_current_offset;
 			return true;
 		}
@@ -198,7 +204,7 @@ bool VKStreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 		if (required_bytes < remaining_bytes)
 		{
 			// Place at the current position, since this is still behind the GPU.
-			m_current_offset = Common::AlignUp(m_current_offset, alignment);
+			m_current_offset = AlignStreamOffset(m_current_offset, alignment);
 			m_current_space = m_current_gpu_position - m_current_offset - 1;
 			return true;
 		}
@@ -207,7 +213,7 @@ bool VKStreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 	// Can we find a fence to wait on that will give us enough memory?
 	if (WaitForClearSpace(required_bytes))
 	{
-		const u32 align_diff = Common::AlignUp(m_current_offset, alignment) - m_current_offset;
+		const u32 align_diff = AlignStreamOffset(m_current_offset, alignment) - m_current_offset;
 		m_current_offset += align_diff;
 		m_current_space -= align_diff;
 		return true;
