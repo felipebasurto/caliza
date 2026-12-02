@@ -30,6 +30,7 @@ run_cpp test_vk_drawpath_ab ps4/tests/test_vk_drawpath_ab.cpp -O2
 run_cpp test_vk_pipeline_cache_store ps4/tests/test_vk_pipeline_cache_store.cpp -I"$ROOT"
 run_cpp test_jit_prof ps4/tests/test_jit_prof.cpp -std=c++20 -O2 -pthread -I"$ROOT" "$ROOT/ps4/ps4_jit_prof.cpp"
 run_cpp test_crashlog_return_addr ps4/tests/test_crashlog_return_addr.cpp -O2 -I"$ROOT"
+run_cpp test_jit_codegen_ab ps4/tests/test_jit_codegen_ab.cpp -std=c++20 -O2 -Wno-unused-parameter -Wno-unused-function -D_M_X86=1 -DFMT_HEADER_ONLY=1 -I"$ROOT" -I"$ROOT/3rdparty/fmt/include" "$ROOT/common/emitter/x86emitter.cpp" "$ROOT/common/emitter/jmp.cpp" "$ROOT/common/emitter/movs.cpp" "$ROOT/common/emitter/groups.cpp" "$ROOT/common/emitter/fpu.cpp" "$ROOT/common/emitter/bmi.cpp" "$ROOT/common/emitter/simd.cpp" "$ROOT/common/emitter/legacy.cpp" "$ROOT/common/emitter/legacy_sse.cpp"
 run_cpp test_statewrapper_bounds ps4/tests/test_statewrapper_bounds.cpp -std=c++20 -Wno-unused-parameter -I"$ROOT" -I"$ROOT/3rdparty/fmt/include" "$ROOT/pcsx2/StateWrapper.cpp"
 run_py package_stage_validator ps4/tools/test_validate_package_stage.py
 run_py savestate_validator ps4/tools/test_validate_savestate.py

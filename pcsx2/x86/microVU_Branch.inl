@@ -427,7 +427,7 @@ void condBranch(mV, microFlagCycles& mFC, int JMPcc)
 		}
 		mVUDTendProgram(mVU, &mFC, 2);
 		xCMP(ptr16[&mVU.branch], 0);
-		xForwardJump32 tJMP(xInvertCond((JccComparisonType)JMPcc));
+		xForwardJump8 tJMP(xInvertCond((JccComparisonType)JMPcc));
 			incPC(4); // Set PC to First instruction of Non-Taken Side
 			xMOV(ptr32[&mVU.regs().VI[REG_TPC].UL], xPC);
 			if (mVU.index && THREAD_VU1)
@@ -458,7 +458,7 @@ void condBranch(mV, microFlagCycles& mFC, int JMPcc)
 		}
 		mVUDTendProgram(mVU, &mFC, 2);
 		xCMP(ptr16[&mVU.branch], 0);
-		xForwardJump32 dJMP(xInvertCond((JccComparisonType)JMPcc));
+		xForwardJump8 dJMP(xInvertCond((JccComparisonType)JMPcc));
 			incPC(4); // Set PC to First instruction of Non-Taken Side
 			xMOV(ptr32[&mVU.regs().VI[REG_TPC].UL], xPC);
 			xJMP(mVU.exitFunct);
@@ -480,7 +480,7 @@ void condBranch(mV, microFlagCycles& mFC, int JMPcc)
 
 		mVUendProgram(mVU, &mFC, 3);
 		xCMP(ptr16[&mVU.branch], 0);
-		xForwardJump32 dJMP((JccComparisonType)JMPcc);
+		xForwardJump8 dJMP((JccComparisonType)JMPcc);
 		incPC(4); // Set PC to First instruction of Non-Taken Side
 		xMOV(ptr32[&mVU.regs().VI[REG_TPC].UL], xPC);
 		if (mVU.index && THREAD_VU1)
@@ -504,7 +504,7 @@ void condBranch(mV, microFlagCycles& mFC, int JMPcc)
 		xCMP(ptr16[&mVU.branch], 0);
 
 		incPC(3);
-		xForwardJump32 eJMP(((JccComparisonType)JMPcc));
+		xForwardJump8 eJMP(((JccComparisonType)JMPcc));
 			incPC(1); // Set PC to First instruction of Non-Taken Side
 			xMOV(ptr32[&mVU.regs().VI[REG_TPC].UL], xPC);
 			if (mVU.index && THREAD_VU1)

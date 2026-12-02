@@ -36,7 +36,7 @@ REC_SYS_DEL(BGEZALL, 31);
 
 #else
 
-static void recSetBranchEQ(int bne, int process)
+static void recSetBranchEQ(int bne, int process, u8** shortOut = nullptr)
 {
 	// TODO(Stenzek): This is suboptimal if the registers are in XMMs.
 	// If the constant register is already in a host register, we don't need the immediate...
@@ -77,13 +77,15 @@ static void recSetBranchEQ(int bne, int process)
 			xCMP(xRegister64(regs), ptr64[&cpuRegs.GPR.r[_Rt_]]);
 	}
 
-	if (bne)
+	if (shortOut)
+		*shortOut = bne ? JE8(0) : JNE8(0);
+	else if (bne)
 		j32Ptr[0] = JE32(0);
 	else
 		j32Ptr[0] = JNE32(0);
 }
 
-static void recSetBranchL(int ltz)
+static void recSetBranchL(int ltz, u8** shortOut = nullptr)
 {
 	const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
 	const int regsxmm = _checkXMMreg(XMMTYPE_GPRREG, _Rs_, MODE_READ);
@@ -94,7 +96,9 @@ static void recSetBranchL(int ltz)
 		xMOVMSKPS(eax, xRegisterSSE(regsxmm));
 		xTEST(al, 2);
 
-		if (ltz)
+		if (shortOut)
+			*shortOut = ltz ? JZ8(0) : JNZ8(0);
+		else if (ltz)
 			j32Ptr[0] = JZ32(0);
 		else
 			j32Ptr[0] = JNZ32(0);
@@ -103,11 +107,13 @@ static void recSetBranchL(int ltz)
 	}
 
 	if (regs >= 0)
-		xCMP(xRegister64(regs), 0);
+		xTEST(xRegister64(regs), xRegister64(regs));
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	if (ltz)
+	if (shortOut)
+		*shortOut = ltz ? JGE8(0) : JL8(0);
+	else if (ltz)
 		j32Ptr[0] = JGE32(0);
 	else
 		j32Ptr[0] = JL32(0);
@@ -139,8 +145,9 @@ static void recBEQ_process(int process)
 	else
 	{
 		const bool swap = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
+		u8* j8 = nullptr;
 
-		recSetBranchEQ(0, process);
+		recSetBranchEQ(0, process, swap ? &j8 : nullptr);
 
 		if (!swap)
 		{
@@ -150,7 +157,10 @@ static void recBEQ_process(int process)
 
 		SetBranchImm(branchTo);
 
-		x86SetJ32(j32Ptr[0]);
+		if (swap)
+			x86SetJ8(j8);
+		else
+			x86SetJ32(j32Ptr[0]);
 
 		if (!swap)
 		{
@@ -203,8 +213,9 @@ static void recBNE_process(int process)
 	}
 
 	const bool swap = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
+	u8* j8 = nullptr;
 
-	recSetBranchEQ(1, process);
+	recSetBranchEQ(1, process, swap ? &j8 : nullptr);
 
 	if (!swap)
 	{
@@ -214,7 +225,10 @@ static void recBNE_process(int process)
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -299,13 +313,14 @@ static void recBNEL_const()
 static void recBNEL_process(int process)
 {
 	u32 branchTo = ((s32)_Imm_ * 4) + pc;
+	u8* j8 = nullptr;
 
-	recSetBranchEQ(0, process);
+	recSetBranchEQ(0, process, &j8);
 
 	SaveBranchState();
 	SetBranchImm(pc + 4);
 
-	x86SetJ32(j32Ptr[0]);
+	x86SetJ8(j8);
 
 	// recopy the next inst
 	LoadBranchState();
@@ -367,8 +382,9 @@ void recBLTZAL()
 	}
 
 	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	u8* j8 = nullptr;
 
-	recSetBranchL(1);
+	recSetBranchL(1, swap ? &j8 : nullptr);
 
 	if (!swap)
 	{
@@ -378,7 +394,10 @@ void recBLTZAL()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -416,8 +435,9 @@ void recBGEZAL()
 	}
 
 	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	u8* j8 = nullptr;
 
-	recSetBranchL(0);
+	recSetBranchL(0, swap ? &j8 : nullptr);
 
 	if (!swap)
 	{
@@ -427,7 +447,10 @@ void recBGEZAL()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -539,11 +562,15 @@ void recBLEZ()
 	_eeFlushAllDirty();
 
 	if (regs >= 0)
-		xCMP(xRegister64(regs), 0);
+		xTEST(xRegister64(regs), xRegister64(regs));
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JG32(0);
+	u8* j8 = nullptr;
+	if (swap)
+		j8 = JG8(0);
+	else
+		j32Ptr[0] = JG32(0);
 
 	if (!swap)
 	{
@@ -553,7 +580,10 @@ void recBLEZ()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -588,11 +618,15 @@ void recBGTZ()
 	_eeFlushAllDirty();
 
 	if (regs >= 0)
-		xCMP(xRegister64(regs), 0);
+		xTEST(xRegister64(regs), xRegister64(regs));
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JLE32(0);
+	u8* j8 = nullptr;
+	if (swap)
+		j8 = JLE8(0);
+	else
+		j32Ptr[0] = JLE32(0);
 
 	if (!swap)
 	{
@@ -602,7 +636,10 @@ void recBGTZ()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -634,7 +671,8 @@ void recBLTZ()
 
 	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
 	_eeFlushAllDirty();
-	recSetBranchL(1);
+	u8* j8 = nullptr;
+	recSetBranchL(1, swap ? &j8 : nullptr);
 
 	if (!swap)
 	{
@@ -644,7 +682,10 @@ void recBLTZ()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -677,7 +718,8 @@ void recBGEZ()
 	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
 	_eeFlushAllDirty();
 
-	recSetBranchL(0);
+	u8* j8 = nullptr;
+	recSetBranchL(0, swap ? &j8 : nullptr);
 
 	if (!swap)
 	{
@@ -687,7 +729,10 @@ void recBGEZ()
 
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	if (swap)
+		x86SetJ8(j8);
+	else
+		x86SetJ32(j32Ptr[0]);
 
 	if (!swap)
 	{
@@ -795,7 +840,7 @@ void recBLEZL()
 	_eeFlushAllDirty();
 
 	if (regs >= 0)
-		xCMP(xRegister64(regs), 0);
+		xTEST(xRegister64(regs), xRegister64(regs));
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
@@ -835,7 +880,7 @@ void recBGTZL()
 	_eeFlushAllDirty();
 
 	if (regs >= 0)
-		xCMP(xRegister64(regs), 0);
+		xTEST(xRegister64(regs), xRegister64(regs));
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 

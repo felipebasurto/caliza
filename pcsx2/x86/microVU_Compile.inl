@@ -481,13 +481,10 @@ void mVUtestCycles(microVU& mVU, microFlagCycles& mFC)
 				break;
 		}
 	}
-	xMOV(eax, ptr32[&mVU.cycles]);
-	if (EmuConfig.Gamefixes.VUSyncHack)
-		xSUB(eax, mVUcycles); // Running behind, make sure we have time to run the block
-	else
-		xSUB(eax, 1); // Running ahead, make sure cycles left are above 0
+	const s32 threshold = EmuConfig.Gamefixes.VUSyncHack ? static_cast<s32>(mVUcycles) : 1;
+	xCMP(ptr32[&mVU.cycles], threshold);
 
-	xForwardJNS32 skip;
+	xForwardJGE32 skip;
 
 	xLoadFarAddr(rax, &mVUpBlock->pState);
 	xCALL((void*)mVU.copyPLState);

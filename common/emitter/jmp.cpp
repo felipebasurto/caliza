@@ -69,14 +69,14 @@ namespace x86Emitter
 	void xImpl_FastCall::operator()(const void* f, const xRegister32& a1, const xRegister32& a2) const
 	{
 		prepareRegsForFastcall(a1, a2);
-		uptr disp = ((uptr)xGetPtr() + 5) - (uptr)f;
-		if ((sptr)disp == (s32)disp)
+		sptr disp = (sptr)f - ((sptr)xGetPtr() + 5);
+		if (disp == (s32)disp)
 		{
 			xCALL(f);
 		}
 		else
 		{
-			xLEA(rax, ptr64[f]);
+			xMOV64(rax, (sptr)f);
 			xCALL(rax);
 		}
 	}
@@ -84,14 +84,14 @@ namespace x86Emitter
 	void xImpl_FastCall::operator()(const void* f, const xRegisterLong& a1, const xRegisterLong& a2) const
 	{
 		prepareRegsForFastcall(a1, a2);
-		uptr disp = ((uptr)xGetPtr() + 5) - (uptr)f;
-		if ((sptr)disp == (s32)disp)
+		sptr disp = (sptr)f - ((sptr)xGetPtr() + 5);
+		if (disp == (s32)disp)
 		{
 			xCALL(f);
 		}
 		else
 		{
-			xLEA(rax, ptr64[f]);
+			xMOV64(rax, (sptr)f);
 			xCALL(rax);
 		}
 	}

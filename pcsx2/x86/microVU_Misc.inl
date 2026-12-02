@@ -313,7 +313,7 @@ __fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg)
 		xTEST(xRegister32(gprReg.Id), 0x400);
 		xForwardJNZ8 jmpA; // if addr & 0x4000, reads VU1's VF regs and VI regs
 			xAND(xRegister32(gprReg.Id), 0xff); // if !(addr & 0x4000), wrap around
-			xForwardJump32 jmpB;
+			xForwardJump8 jmpB;
 		jmpA.SetTarget();
 			if (THREAD_VU1)
 			{
