@@ -44,7 +44,7 @@ void WriteFile(const std::string& path, const std::string& content)
 	out.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
 
-std::string HttpGet(uint16_t port, const std::string& target)
+std::string HttpRequest(uint16_t port, const std::string& method, const std::string& target, const std::string& body = {})
 {
 	const int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
@@ -59,9 +59,11 @@ std::string HttpGet(uint16_t port, const std::string& target)
 		return {};
 	}
 	const std::string req =
-		"GET " + target + " HTTP/1.1\r\n"
+		method + " " + target + " HTTP/1.1\r\n"
 		"Host: 127.0.0.1:" + std::to_string(port) + "\r\n"
-		"Connection: close\r\n\r\n";
+		"Content-Type: text/plain\r\n"
+		"Content-Length: " + std::to_string(body.size()) + "\r\n"
+		"Connection: close\r\n\r\n" + body;
 	(void)send(fd, req.data(), req.size(), 0);
 	std::string resp;
 	char buf[4096];
@@ -74,6 +76,11 @@ std::string HttpGet(uint16_t port, const std::string& target)
 	}
 	close(fd);
 	return resp;
+}
+
+std::string HttpGet(uint16_t port, const std::string& target)
+{
+	return HttpRequest(port, "GET", target);
 }
 } // namespace
 
@@ -116,6 +123,7 @@ int main()
 	(void)mkdir(covers.c_str(), 0755);
 	(void)mkdir(cache.c_str(), 0755);
 
+	WriteFile(root + "/gs.ini", "Caliza/Renderer=paraLLEl\n");
 	const std::string chd = games + "/Slow Share Game (USA).chd";
 	WriteFile(chd, "MComprHD");
 	fe::SetSerialCacheFile(cache + "/chd-serials.txt");
@@ -147,6 +155,40 @@ int main()
 		std::this_thread::sleep_for(std::chrono::milliseconds(25));
 	Check(g_chd_open_calls.load() == 1 && g_chd_open_finished.load() == 1,
 		"background serial worker resolved the uncached CHD off the request thread");
+
+	const std::string settings_resp = HttpGet(server.Port(), "/api/settings?id=%40global");
+	Check(settings_resp.find("\"renderer\":\"parallel-gs\"") != std::string::npos,
+		"GET /api/settings exposes the effective paraLLEl-GS renderer");
+	Check(settings_resp.find("\"schema_version\":2") != std::string::npos,
+		"GET /api/settings exposes live schema metadata");
+	Check(settings_resp.find("\"filter\"") != std::string::npos,
+		"schema metadata remains available for renderer filtering");
+	const std::string x2_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=2\n");
+	Check(x2_resp.find("200 OK") != std::string::npos, "POST logical PGS X2 resolution accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("upscale_multiplier=1\n") != std::string::npos && ini.find("pgsSuperSampling=1\n") != std::string::npos,
+			"logical PGS X2 wrote upscale_multiplier + pgsSuperSampling as one backend mutation");
+	}
+	const std::string x4_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=3\n");
+	Check(x4_resp.find("200 OK") != std::string::npos, "POST logical PGS 2x(X4) resolution accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("upscale_multiplier=2\n") != std::string::npos && ini.find("pgsSuperSampling=0\n") != std::string::npos,
+			"logical PGS 2x(X4) wrote upscale_multiplier=2 and reset explicit super sampling");
+	}
+	const std::string reset_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "unset upscale_multiplier\n");
+	Check(reset_resp.find("200 OK") != std::string::npos, "POST PGS resolution reset accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("upscale_multiplier=") == std::string::npos && ini.find("pgsSuperSampling=") == std::string::npos,
+			"PGS resolution reset cleared the composite state");
+	}
+	const std::string invalid_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=4\n");
+	Check(invalid_resp.find("400") != std::string::npos, "web API rejects newly selected unsafe resolution values");
 
 	server.Stop();
 	(void)unlink(chd.c_str());

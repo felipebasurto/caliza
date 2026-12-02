@@ -67,6 +67,7 @@ private:
 	ParallelGS::GSInterface iface;
 	WindowInfo window_info = {};
 	bool has_wsi_begin_frame = false;
+	bool last_present_end_frame_failed = false;
 
 	Vulkan::Program *upscale_program = nullptr;
 	Vulkan::Program *sharpen_program = nullptr;

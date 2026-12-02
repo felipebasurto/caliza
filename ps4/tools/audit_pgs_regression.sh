@@ -29,9 +29,10 @@ set -u
 CORPUS="'"$CORPUS_CONT"'"
 BUILD="'"$BUILD_CONT"'"
 REPRO="$BUILD/tools/parallel-gs-repro"
+TRANSFER_TEST="$BUILD/tools/parallel-gs-transfer-test"
 MODES="x1:1 x4:4 x8:8"
 
-for f in "$REPRO" /usr/share/vulkan/icd.d/lvp_icd.json; do
+for f in "$REPRO" "$TRANSFER_TEST" /usr/share/vulkan/icd.d/lvp_icd.json; do
   [ -e "$f" ] || { echo "[pgs-regression] MISSING: $f (build host tools first)"; exit 2; }
 done
 ls "$CORPUS"/*.gs >/dev/null 2>&1 || { echo "[pgs-regression] no corpus at $CORPUS"; exit 2; }
@@ -42,6 +43,20 @@ export LP_NUM_THREADS=1
 
 WORK=/tmp/pgs-regression-run
 rm -rf "$WORK" && mkdir -p "$WORK"
+
+# Direct VRAM transfer/readback/qword-clear coverage. The UMA run exercises the
+# default path; the opt-in run forces the split device-local/shadow path used on PS4.
+for mode in uma device-local; do
+  extra=""
+  [ "$mode" = device-local ] && extra="--prefer-device-local-vram"
+  if timeout 300 "$TRANSFER_TEST" $extra > "$WORK/transfer-$mode.log" 2>&1; then
+    echo "[pgs-regression] transfer test PASS ($mode)"
+  else
+    echo "[pgs-regression] transfer test FAILED ($mode)"
+    tail -20 "$WORK/transfer-$mode.log"
+    exit 1
+  fi
+done
 
 if [ "${UPDATE_GOLDENS:-0}" = 1 ]; then
   for mode in $MODES; do

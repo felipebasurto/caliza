@@ -20,6 +20,8 @@ const games = [
 ];
 const valuesGlobal = {
   "upscale_multiplier": "2",
+  "pgsSuperSampling": "0",
+  "Caliza/Renderer": "paraLLEl",
   "AspectRatio": "Auto 4:3/3:2",
   "EmuCore/EnableFastBoot": "true",
   "MemoryCards/Slot1_Filename": "Mcd001.ps2",
@@ -30,6 +32,46 @@ const valuesGame = {
   "EmuCore/EnableWideScreenPatches": "true",
 };
 const settingsCache = new Map();
+const harnessSchema = {
+  schema_version: 2,
+  settings: [
+    { key: "upscale_multiplier", presentation: "choice-list", ui_tier: "simple", renderers: ["vulkan", "parallel-gs", "software"] },
+    { key: "Caliza/Renderer", presentation: "segmented", ui_tier: "simple", renderers: ["vulkan", "parallel-gs", "software"] },
+    { key: "filter", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "MaxAnisotropy", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "accurate_blending_unit", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "HWDownloadMode", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "fxaa", presentation: "toggle", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "EmuCore/Speedhacks/OrbisMTVURingKB", presentation: "hidden", ui_tier: "hidden", renderers: ["vulkan", "parallel-gs", "software"] },
+  ],
+};
+function harnessResolution(values, global) {
+  const renderer = values["Caliza/Renderer"] || global["Caliza/Renderer"] || "Hardware";
+  const kind = renderer === "paraLLEl" ? "parallel-gs" : renderer === "Software" ? "software" : "vulkan";
+  if (kind === "software") return { kind, resolution: { value: "1", custom: false, description: "The software renderer draws on the CPU and has no internal upscaling.", choices: [{ value: "1", label: "1x Native" }] } };
+  if (kind === "parallel-gs") {
+    const upscale = Number(values.upscale_multiplier || global.upscale_multiplier || "1");
+    const ss = Number(values.pgsSuperSampling || global.pgsSuperSampling || "0");
+    let value = "custom";
+    if (ss === 1) value = "2";
+    else if (ss === 2 || (ss === 0 && upscale >= 1.5 && upscale < 2.5)) value = "3";
+    else if (ss === 0 && upscale < 1.5) value = "1";
+    return { kind, resolution: { value, custom: value === "custom", description: "paraLLEl-GS uses supersampling instead of literal texture upscaling.", choices: [
+      { value: "1", label: "1x Native" }, { value: "2", label: "X2 Balanced supersampling" }, { value: "3", label: "2x (X4) High quality" },
+    ] } };
+  }
+  const raw = values.upscale_multiplier || global.upscale_multiplier || "1";
+  const custom = !["1", "2", "3"].includes(raw);
+  return { kind, resolution: { value: custom ? "custom" : raw, custom, description: "Vulkan hardware upscaling.", choices: [
+    { value: "1", label: "1x Native" }, { value: "2", label: "2x" }, { value: "3", label: "3x High · demanding" },
+  ] } };
+}
+function attachHarnessSchema(data) {
+  const renderer = harnessResolution(data.values, data.global || {});
+  data.renderer = renderer.kind;
+  data.resolution = renderer.resolution;
+  data.schema = structuredClone(harnessSchema);
+}
 function settings(id) {
   if (settingsCache.has(id)) return settingsCache.get(id);
   const game = games.find((g) => g.id === id);
@@ -52,6 +94,7 @@ function settings(id) {
       : [{ name: "Modern analog controls", file: "FIX-00001_cafefeed.pnach", description: "Fixture modern-controls patch", enabled: false, kind: "patch" }],
     gamefixes: isGlobal ? undefined : { UserHacks_HalfPixelOffset: "1" },
   };
+  attachHarnessSchema(data);
   settingsCache.set(id, data);
   return data;
 }
@@ -112,12 +155,24 @@ export function createHarnessServer() {
         for (const line of body.split("\n")) {
           if (line.startsWith("set ")) {
             const eq = line.indexOf("=");
-            data.values[line.slice(4, eq)] = line.slice(eq + 1);
-          } else if (line.startsWith("unset ")) delete data.values[line.slice(6)];
+            const key = line.slice(4, eq);
+            const value = line.slice(eq + 1);
+            if (key === "upscale_multiplier" && data.renderer === "parallel-gs") {
+              const writes = value === "1" ? ["1", "0"] : value === "2" ? ["1", "1"] : value === "3" ? ["2", "0"] : null;
+              if (!writes) return json(res, { error: "bad resolution" }, 400);
+              data.values.upscale_multiplier = writes[0];
+              data.values.pgsSuperSampling = writes[1];
+            } else data.values[key] = value;
+          } else if (line.startsWith("unset ")) {
+            const key = line.slice(6);
+            delete data.values[key];
+            if (key === "upscale_multiplier") delete data.values.pgsSuperSampling;
+          }
           else if (line.startsWith("patch+ ")) data.patches.concat(data.modern_controls).forEach((p) => { if (p.name === line.slice(7)) p.enabled = true; });
           else if (line.startsWith("patch- ")) data.patches.concat(data.modern_controls).forEach((p) => { if (p.name === line.slice(7)) p.enabled = false; });
         }
       } else Object.assign(data.values, data.recommended.values);
+      attachHarnessSchema(data);
       return json(res, data);
     }
     if (path === "/api/memcards" && req.method === "GET") return json(res, cards);

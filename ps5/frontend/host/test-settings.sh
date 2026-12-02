@@ -19,7 +19,7 @@ CC=${CC:-clang-18}
 rm -rf "$work"
 mkdir -p "$work/old" "$work/common"
 
-flags=(-O1 -g -Wall -Wno-unused-function -I"$fe" -I"$pcsx2/3rdparty/vulkan/include" -I"$pcsx2/3rdparty/libchdr/include"
+flags=(-O1 -g -Wall -Wno-unused-function -I"$pcsx2" -I"$fe" -I"$pcsx2/3rdparty/vulkan/include" -I"$pcsx2/3rdparty/libchdr/include"
   -I"$pcsx2/ps5/third_party/lz4")
 common=()
 for src in fe_games fe_covers fe_text fe_i18n; do
@@ -29,6 +29,10 @@ done
 "$CC" -O1 -c "$pcsx2/ps5/third_party/lz4/lz4.c" -o "$work/common/lz4.o"
 "$CC" -O1 -I"$pcsx2/3rdparty/libchdr/include" -c "$here/chd_stub.c" -o "$work/common/chd_stub.o"
 common+=("$work/common/lz4.o" "$work/common/chd_stub.o")
+for src in settings_schema catalog_model; do
+  "$CXX" -std=c++17 "${flags[@]}" -c "$pcsx2/caliza/core/$src.cpp" -o "$work/common/$src.o"
+  common+=("$work/common/$src.o")
+done
 
 # This tree: the page (fe_web.cpp over fe_settings.cpp) and the sheet's calls.
 "$CXX" -std=c++20 "${flags[@]}" -DFE_HAVE_SETTINGS "$here/settings_test.cpp" "$fe/fe_web.cpp" "$fe/fe_settings.cpp" "${common[@]}" \

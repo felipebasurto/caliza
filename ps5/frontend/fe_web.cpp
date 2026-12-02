@@ -7,6 +7,7 @@
 #include "fe_modern_controls.h"
 #include "fe_settings.h"
 #include "fe_i18n.h"
+#include "caliza/core/settings_schema.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -173,6 +174,31 @@ std::string KvJson(const IniState& st)
 	for (const auto& p : st.kv)
 		out += (out.size() > 1 ? "," : "") + Json(p.first) + ":" + Json(p.second);
 	return out + "}";
+}
+
+std::string IniValueOr(const IniState& state, const std::string& key, const std::string& fallback)
+{
+	for (const auto& kv : state.kv)
+		if (kv.first == key)
+			return kv.second;
+	return fallback;
+}
+
+caliza::settings::RendererKind EffectiveWebRenderer(const IniState& own, const IniState& global)
+{
+	return caliza::settings::RendererKindForValue(IniValueOr(own, "Caliza/Renderer", IniValueOr(global, "Caliza/Renderer", "Hardware")));
+}
+
+std::string ResolutionJson(caliza::settings::RendererKind renderer, const IniState& own, const IniState& global)
+{
+	const std::string upscale = IniValueOr(own, "upscale_multiplier", IniValueOr(global, "upscale_multiplier", "1"));
+	const std::string ss = IniValueOr(own, "pgsSuperSampling", IniValueOr(global, "pgsSuperSampling", "0"));
+	const caliza::settings::ResolutionPresentationState state = caliza::settings::ResolutionPresentation(renderer, upscale, ss);
+	std::string out = "{\"value\":" + Json(state.value) + ",\"custom\":" + (state.custom ? "true" : "false") +
+	                  ",\"description\":" + Json(state.description) + ",\"choices\":[";
+	for (size_t i = 0; i < state.choices.size(); i++)
+		out += (i ? "," : "") + std::string("{\"value\":") + Json(state.choices[i].value) + ",\"label\":" + Json(state.choices[i].label) + "}";
+	return out + "]}";
 }
 
 std::string ListJson(const std::vector<std::string>& v)
@@ -1110,6 +1136,8 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 	const IniState own = ReadState(text);
 	if (g)
 		ReadFile(m_cfg.gs_ini, global_text);
+	const IniState global_state = ReadState(global_text);
+	const caliza::settings::RendererKind renderer = EffectiveWebRenderer(own, global_state);
 	const bool has_preset = PresetSection(m_cfg.presets, g ? g->serial : std::string("@global"), preset);
 	const IniState rec = ReadState(FilterPresetForPlatform(preset));
 	const std::vector<std::string>& enabled = own.enabled;
@@ -1119,10 +1147,13 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 	std::string out = "{\"id\":" + Json(id) + ",\"title\":" + Json(g ? g->title : "All games") + ",\"serial\":" +
 	                  Json(g ? g->serial : "") + ",\"file\":" + Json(file_label) +
 	                  ",\"exists\":" + (Exists(path) ? "true" : "false") + ",\"values\":" + KvJson(own);
-	out += ",\"global\":" + (g ? KvJson(ReadState(global_text)) : std::string("{}"));
+	out += ",\"global\":" + (g ? KvJson(global_state) : std::string("{}"));
 	out += std::string(",\"recommended\":{\"found\":") + (has_preset ? "true" : "false") + ",\"values\":" + KvJson(rec) +
 	       ",\"patches\":" + ListJson(rec.enabled) + "}";
 	out += std::string(",\"is_recommended\":") + ((has_preset || g) && SameState(own, rec) ? "true" : "false");
+	out += ",\"renderer\":" + Json(caliza::settings::RendererKindName(renderer));
+	out += ",\"resolution\":" + ResolutionJson(renderer, own, global_state);
+	out += ",\"schema\":" + caliza::settings::RegistryToJson(true);
 	// Builds one of "patches"/"cheats": every group in dir, minus the ones fe::IsModernControlsGroup claims for
 	// modern_entries (tagged with kind_tag there instead), plus any enabled-but-fileless orphan by name (a
 	// missing file has nothing for the heuristic to re-match, so an orphan always stays in its original list).
@@ -1216,6 +1247,11 @@ void WebServer::ApiSave(const Request& req, Response& res)
 	std::string text;
 	const bool existed = ReadFile(path, text);
 	const IniState before = ReadState(text);
+	std::string web_global_text;
+	if (g)
+		ReadFile(m_cfg.gs_ini, web_global_text);
+	const IniState web_global_before = ReadState(web_global_text);
+	const caliza::settings::RendererKind web_renderer = EffectiveWebRenderer(before, web_global_before);
 	std::vector<IniLine> lines = ParseIni(text);
 	if (!existed && g)
 	{
@@ -1246,32 +1282,67 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				res.body = Error(("bad setting: " + arg).c_str());
 				return;
 			}
-			bool placed = false;
-			for (size_t i = 0; i < lines.size();)
+			std::vector<std::pair<std::string, std::string>> writes{{key, value}};
+			if (key == "upscale_multiplier")
 			{
-				if (lines[i].kv && lines[i].key == key)
+				const caliza::settings::SettingDef* resolution = caliza::settings::FindSetting("display.upscale-multiplier");
+				const caliza::settings::ValidationResult validation = resolution ? caliza::settings::ValidateValue(*resolution, value) : caliza::settings::ValidationResult{};
+				if (!resolution || !validation.ok)
 				{
-					if (!placed)
+					res.status = 400;
+					res.body = Error(("bad setting: " + arg).c_str());
+					return;
+				}
+				if (web_renderer == caliza::settings::RendererKind::Software && validation.normalized != "1")
+				{
+					res.status = 400;
+					res.body = Error("software rendering is fixed at native 1x resolution");
+					return;
+				}
+				if (web_renderer == caliza::settings::RendererKind::ParallelGS)
+				{
+					caliza::settings::ResolutionPgsWrite composite;
+					std::string translate_error;
+					if (!caliza::settings::ResolutionPgsWriteForChoice(validation.normalized, &composite, &translate_error))
 					{
-						lines[i].raw = key + "=" + value;
-						lines[i].value = value;
-						placed = true;
-						i++;
+						res.status = 400;
+						res.body = Error(translate_error.c_str());
+						return;
 					}
-					else
-						lines.erase(lines.begin() + static_cast<long>(i)); // one line a key
+					writes = {{"upscale_multiplier", composite.upscale_multiplier}, {"pgsSuperSampling", composite.pgs_super_sampling}};
 				}
 				else
-					i++;
+					writes[0].second = validation.normalized;
 			}
-			if (!placed)
+			for (const auto& write : writes)
 			{
-				IniLine l;
-				l.raw = key + "=" + value;
-				l.key = key;
-				l.value = value;
-				l.kv = true;
-				lines.push_back(l);
+				bool placed = false;
+				for (size_t i = 0; i < lines.size();)
+				{
+					if (lines[i].kv && lines[i].key == write.first)
+					{
+						if (!placed)
+						{
+							lines[i].raw = write.first + "=" + write.second;
+							lines[i].value = write.second;
+							placed = true;
+							i++;
+						}
+						else
+							lines.erase(lines.begin() + static_cast<long>(i)); // one line a key
+					}
+					else
+						i++;
+				}
+				if (!placed)
+				{
+					IniLine l;
+					l.raw = write.first + "=" + write.second;
+					l.key = write.first;
+					l.value = write.second;
+					l.kv = true;
+					lines.push_back(l);
+				}
 			}
 			changes++;
 		}
@@ -1285,6 +1356,8 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				return;
 			}
 			lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == key; }), lines.end());
+			if (key == "upscale_multiplier")
+				lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == "pgsSuperSampling"; }), lines.end());
 			changes++;
 		}
 		else if ((verb == "patch+" || verb == "patch-" || verb == "cheat+" || verb == "cheat-") && g)

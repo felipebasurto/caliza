@@ -13,7 +13,7 @@
 
 namespace caliza::settings
 {
-constexpr uint32_t kSchemaVersion = 1;
+constexpr uint32_t kSchemaVersion = 2;
 
 enum class ScopeMask : uint32_t
 {
@@ -65,6 +65,42 @@ enum class Inheritance
 	Fixed,         // no inherited layer; only this file/default applies
 	InheritGlobal, // a game's value follows gs.ini before the schema default
 };
+
+// Renderer applicability for rows whose meaning depends on the selected GS renderer.
+// Compatibility keys are never removed when a row is hidden for another renderer.
+enum class RendererMask : uint32_t
+{
+	None = 0,
+	VulkanHW = 1u << 0,
+	ParallelGS = 1u << 1,
+	Software = 1u << 2,
+	All = VulkanHW | ParallelGS | Software,
+};
+constexpr uint32_t RendererMaskBits(RendererMask value)
+{
+	return static_cast<uint32_t>(value);
+}
+constexpr bool HasRenderer(uint32_t mask, RendererMask renderer)
+{
+	return (mask & static_cast<uint32_t>(renderer)) != 0;
+}
+
+enum class UiTier : uint8_t
+{
+	Simple,
+	Advanced,
+	Hidden,
+};
+
+enum class RendererKind
+{
+	VulkanHW,
+	ParallelGS,
+	Software,
+};
+RendererMask RendererMaskFor(RendererKind renderer);
+RendererKind RendererKindForValue(const std::string& value);
+const char* RendererKindName(RendererKind renderer);
 
 enum class ApplyTiming
 {
@@ -130,7 +166,31 @@ struct SettingDef
 	std::string pair_id;                  // two controls rendered as one combo pair
 	int pair_part = 0;                    // 1 or 2 within pair_id
 	std::string note;                     // integration caveat, intentionally not user-facing copy
+	uint32_t renderer_mask = RendererMaskBits(RendererMask::All); // renderers where this row has a real consumer
+	UiTier ui_tier = UiTier::Advanced;    // native/web importance tier; hidden is implementation-only
 };
+
+struct ResolutionPgsWrite
+{
+	std::string upscale_multiplier;
+	std::string pgs_super_sampling;
+};
+struct ResolutionPresentationState
+{
+	std::vector<Choice> choices;
+	std::string value;
+	std::string description;
+	bool custom = false;
+};
+// Renderer-aware logical state of the one user-facing Resolution row. Projection and web/API adapters share this
+// helper so inherited/custom values are interpreted in exactly one place.
+ResolutionPresentationState ResolutionPresentation(RendererKind renderer, const std::string& upscale_multiplier,
+	const std::string& pgs_super_sampling);
+// Translates the logical renderer-aware Resolution row used for paraLLEl-GS into the pair of
+// compatibility keys the renderer actually consumes. Only backend/adapters call this; presentation
+// layers never write pgsSuperSampling themselves.
+bool ResolutionPgsWriteForChoice(const std::string& logical_value, ResolutionPgsWrite* out, std::string* error = nullptr);
+
 
 struct LegacyKeyMigration
 {

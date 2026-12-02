@@ -150,9 +150,9 @@ void TestCompleteSchemaProjection()
 		if (projected.count(def.id) == 0 && projected.count(def.compatibility_key) == 0)
 			Fail(__FILE__, __LINE__, "schema setting missing from snapshot: " + def.id);
 	}
-	CHECK_TRUE(projected.count("Caliza/UiTextScalePercent") != 0);
-	CHECK_TRUE(projected.count("UserHacks_HalfPixelOffset") != 0);
-	CHECK_TRUE(projected.count("Caliza/MouseButtons") != 0);
+	CHECK_TRUE(projected.count("accessibility.text-scale") != 0);
+	CHECK_TRUE(projected.count("hardware-fixes.user-hacks-half-pixel-offset") != 0);
+	CHECK_TRUE(projected.count("keyboard-and-mouse.mouse-buttons") != 0);
 	CHECK_TRUE(snapshot.settings.size() >= settings::Groups().size());
 }
 
@@ -172,7 +172,7 @@ void TestSerializedSettingsAndAccessibilityMutation()
 	const Snapshot snapshot = backend.GetSnapshot();
 	CHECK_TRUE(snapshot.revision >= second_done.revision);
 	CHECK_TRUE(snapshot.accessibility.high_contrast);
-	const SettingItem* aspect = FindSettingItem(snapshot, "AspectRatio");
+	const SettingItem* aspect = FindSettingItem(snapshot, "display.aspect-ratio");
 	CHECK_TRUE(aspect != nullptr);
 	if (aspect)
 	{
@@ -292,7 +292,7 @@ void TestLaunchHandoffAndRuntimeHonesty()
 	CHECK_EQ(static_cast<int>(select.status), static_cast<int>(CommandStatus::Succeeded));
 	const Snapshot selected_snapshot = backend.GetSnapshot();
 	CHECK_EQ(selected_snapshot.selected_game_id, scanned_snapshot.games.front().id);
-	const SettingItem* aspect = FindSettingItem(selected_snapshot, "AspectRatio");
+	const SettingItem* aspect = FindSettingItem(selected_snapshot, "display.aspect-ratio");
 	CHECK_TRUE(aspect != nullptr);
 	if (aspect)
 		CHECK_EQ(aspect->value, std::string("4:3"));
@@ -668,7 +668,7 @@ void TestLegacyPauseComboMigration()
 		EventLog log;
 		const Snapshot fresh = backend.GetSnapshot();
 		CHECK_TRUE(!fresh.pause_trigger_chosen);
-		const SettingItem* pt = find_item(fresh, "Caliza/PauseTrigger");
+		const SettingItem* pt = find_item(fresh, "buttons.pause-trigger");
 		CHECK_TRUE(pt != nullptr && pt->value == "l3_r3");
 
 		const CommandEvent saved = WaitTerminal(backend, log,
@@ -703,7 +703,7 @@ void TestLegacyPauseComboMigration()
 		ConsoleBackend backend(options);
 		const Snapshot snap = backend.GetSnapshot();
 		CHECK_TRUE(snap.pause_trigger_chosen);
-		const SettingItem* pt = find_item(snap, "Caliza/PauseTrigger");
+		const SettingItem* pt = find_item(snap, "buttons.pause-trigger");
 		CHECK_TRUE(pt != nullptr && pt->value == "l3_r3_l1");
 		const std::string on_disk = ReadFile(options.global_settings_path);
 		CHECK_TRUE(on_disk.find("Caliza/PauseTrigger=l3_r3_l1") != std::string::npos);
@@ -745,7 +745,7 @@ void TestPerGameSettingsSerialAndMigration()
 			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, beta->id))).status),
 				static_cast<int>(CommandStatus::Succeeded));
 			const Snapshot selected = backend.GetSnapshot();
-			const SettingItem* aspect = FindSettingItem(selected, "AspectRatio");
+			const SettingItem* aspect = FindSettingItem(selected, "display.aspect-ratio");
 			CHECK_TRUE(aspect != nullptr && aspect->value == "4:3");
 		}
 	}
@@ -767,7 +767,7 @@ void TestPerGameSettingsSerialAndMigration()
 			CHECK_EQ(g.serial, std::string("SLUS-20010"));
 			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, g.id))).status),
 				static_cast<int>(CommandStatus::Succeeded));
-			const SettingItem* aspect = FindSettingItem(backend.GetSnapshot(), "AspectRatio");
+			const SettingItem* aspect = FindSettingItem(backend.GetSnapshot(), "display.aspect-ratio");
 			CHECK_TRUE(aspect != nullptr && aspect->value == "4:3");
 
 			const std::string id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "display.aspect-ratio", g.id);
@@ -881,6 +881,119 @@ void TestWebPanelSettingsScopeRegression()
 }
 
 
+void TestRendererAwareSettingsAndPgsCompositeMutation()
+{
+	// paraLLEl-GS: hardware-only rows leave the projected surface, logical resolution choices write the real key pair.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/Renderer=paraLLEl\n"));
+		ConsoleBackend backend(options);
+		EventLog log;
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") == nullptr);
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.max-anisotropy") == nullptr);
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.accurate-blending-unit") == nullptr);
+		CHECK_TRUE(FindSettingItem(snapshot, "performance.hwdownload-mode") == nullptr);
+		CHECK_TRUE(FindSettingItem(snapshot, "display.aspect-ratio") != nullptr);
+		CHECK_TRUE(FindSettingItem(snapshot, "display.pgs-super-sampling") == nullptr);
+		const SettingItem* resolution = FindSettingItem(snapshot, "display.upscale-multiplier");
+		CHECK_TRUE(resolution != nullptr && resolution->choices.size() == 3 && resolution->value == "1");
+		if (resolution)
+		{
+			CHECK_EQ(resolution->choices[0].value, std::string("1"));
+			CHECK_EQ(resolution->choices[1].value, std::string("2"));
+			CHECK_EQ(resolution->choices[2].value, std::string("3"));
+			CHECK_TRUE(resolution->choices[1].label.find("X2") != std::string::npos);
+			CHECK_TRUE(resolution->choices[2].label.find("X4") != std::string::npos);
+		}
+
+		struct Case { const char* logical; const char* upscale; const char* ss; };
+		const Case cases[] = {
+			{"1", "upscale_multiplier=1\n", "pgsSuperSampling=0\n"},
+			{"2", "upscale_multiplier=1\n", "pgsSuperSampling=1\n"},
+			{"3", "upscale_multiplier=2\n", "pgsSuperSampling=0\n"},
+		};
+		for (const Case& test : cases)
+		{
+			const CommandEvent done = WaitTerminal(backend, log,
+				backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, test.logical)));
+			CHECK_EQ(static_cast<int>(done.status), static_cast<int>(CommandStatus::Succeeded));
+			const std::string ini = ReadFile(options.global_settings_path);
+			CHECK_TRUE(ini.find(test.upscale) != std::string::npos);
+			CHECK_TRUE(ini.find(test.ss) != std::string::npos);
+		}
+		const CommandEvent reset = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::ResetSetting, "display.upscale-multiplier")));
+		CHECK_EQ(static_cast<int>(reset.status), static_cast<int>(CommandStatus::Succeeded));
+		const std::string ini = ReadFile(options.global_settings_path);
+		CHECK_TRUE(ini.find("upscale_multiplier=") == std::string::npos);
+		CHECK_TRUE(ini.find("pgsSuperSampling=") == std::string::npos);
+	}
+
+	// Vulkan rejects newly selected values above the safe ceiling but never rewrites an existing custom ini value.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		ConsoleBackend backend(options);
+		EventLog log;
+		const CommandEvent rejected = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, "4")));
+		CHECK_EQ(static_cast<int>(rejected.status), static_cast<int>(CommandStatus::Failed));
+		CHECK_TRUE(ReadFile(options.global_settings_path).find("upscale_multiplier=4") == std::string::npos);
+	}
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "upscale_multiplier=4\n"));
+		ConsoleBackend backend(options);
+		const SettingItem* row = FindSettingItem(backend.GetSnapshot(), "display.upscale-multiplier");
+		CHECK_TRUE(row != nullptr && row->value == "custom");
+		CHECK_EQ(ReadFile(options.global_settings_path), std::string("upscale_multiplier=4\n"));
+	}
+
+	// A game-scoped renderer override drives the selected game's inherited projection, not merely game-owned rows.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/Renderer=Hardware\n"));
+		CHECK_TRUE(WriteFile(root.path + "/settings/SLUS-20010.ini", "Caliza/Renderer=paraLLEl\n"));
+		ConsoleBackend backend(options);
+		EventLog log;
+		MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+		CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll))).status), static_cast<int>(CommandStatus::Succeeded));
+		const Snapshot scanned = backend.GetSnapshot();
+		CHECK_EQ(scanned.games.size(), 1u);
+		if (!scanned.games.empty())
+		{
+			CHECK_TRUE(FindSettingItem(scanned, "graphics.filter") != nullptr);
+			CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, scanned.games.front().id))).status), static_cast<int>(CommandStatus::Succeeded));
+			const Snapshot selected = backend.GetSnapshot();
+			CHECK_TRUE(FindSettingItem(selected, "graphics.filter") == nullptr);
+			const SettingItem* row = FindSettingItem(selected, "display.upscale-multiplier");
+			CHECK_TRUE(row != nullptr && row->choices.size() == 3 && row->choices[1].label.find("X2") != std::string::npos);
+		}
+	}
+
+	// Software: resolution is informational and fixed at native 1x; hardware-only rows remain hidden.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/Renderer=Software\nupscale_multiplier=4\n"));
+		ConsoleBackend backend(options);
+		const Snapshot snapshot = backend.GetSnapshot();
+		const SettingItem* row = FindSettingItem(snapshot, "display.upscale-multiplier");
+		CHECK_TRUE(row != nullptr && row->choices.size() == 1 && row->value == "1");
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") == nullptr);
+		EventLog log;
+		const CommandEvent rejected = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, "2")));
+		CHECK_EQ(static_cast<int>(rejected.status), static_cast<int>(CommandStatus::Failed));
+		CHECK_EQ(ReadFile(options.global_settings_path), std::string("Caliza/Renderer=Software\nupscale_multiplier=4\n"));
+	}
+}
+
+
 } // namespace
 
 int main()
@@ -900,6 +1013,7 @@ int main()
 	TestLegacyPauseComboMigration();
 	TestPerGameSettingsSerialAndMigration();
 	TestWebPanelSettingsScopeRegression();
+	TestRendererAwareSettingsAndPgsCompositeMutation();
 	if (Failures() == 0)
 	{
 		std::printf("test_console_backend: PASS\n");

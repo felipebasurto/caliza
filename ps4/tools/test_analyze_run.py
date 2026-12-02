@@ -277,6 +277,61 @@ class AnalyzeRunUnitsTest(AnalyzeRunPauseTest):
         self.assertNotIn("copy x", out)
         self.assertNotIn("fbp x", out)
 
+    def test_pgs_diag_extended_fields_and_pcause_are_parsed(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=294912000 ioppc=0000be9c iopcy=1 rec=1/1
+[pgs-diag] submits=10 fence_wait_ms=1.5 ss_disp=4 1x_disp=20 simple_disp=7 fastmsaa_disp=3 qclear_disp=2 compile_fail=0 submit_fail=1 alias=1 step=2 reasons=sub:4,tex:0,copy:0,ovf:0,fbp:0,host:0,pres:1 pcause=prims:0,rp:1,img:2,scratch:0,copies:1,pal:0 black=shown0:0,noimg:0,int0:0,begin:0,present:0,consec:0
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("simple_disp:", out)
+        self.assertIn("fastmsaa_disp:", out)
+        self.assertIn("qclear_disp:", out)
+        self.assertIn("compile_fail:", out)
+        self.assertIn("submit_fail:", out)
+        self.assertIn("pc_prims:", out)
+        self.assertIn("pc_img:", out)
+        self.assertIn("6. PGS shading: simple 7.0/ventana, fastmsaa 3.0/ventana, qclear 2.0/ventana", out)
+        self.assertIn("7. pressure causes: rp 1.0, img 2.0, copies 1.0", out)
+
+    def test_pgs_diag_old_pressure_name_and_missing_new_fields_stay_compatible(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=294912000 ioppc=0000be9c iopcy=1 rec=1/1
+[pgs-diag] submits=10 fence_wait_ms=1.5 ss_disp=4 1x_disp=20 simple_disp=2 alias=1 step=2 reasons=sub:4,tex:0,copy:0,ovf:0,fbp:0,host:0,pres:1 pres_causes=prim:1,rp:0,img:0,scr:1,copy:0,pal:0
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("pc_prims:", out)
+        self.assertIn("pc_scratch:", out)
+        self.assertIn("6. PGS shading: simple 2.0/ventana", out)
+        self.assertIn("7. pressure causes: prim 1.0, scratch 1.0", out)
+
+    def test_blackguard_lines_are_reported_without_being_errors(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=294912000 ioppc=0000be9c iopcy=1 rec=1/1
+[pgs-black] ALERT consecutive_bad_vsyncs=150 shown0=120 noimg=27 int0=0 begin=2 present=1 compile_fail=0 submit_fail=0 render_passes=42
+[pgs-black] recovered after 151 bad vsyncs internal=640x448 render_passes=42
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("== PGS BLACK GUARD (2) ==", out)
+        self.assertIn("8. black guard: ALERTA (1 eventos)", out)
+        self.assertIn("== ERRORES (0) ==", out)
+
+    def test_extended_threads_and_mtvu_feed_summary(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=294912000 ioppc=0000be9c iopcy=1 rec=1/1
+[threads] gs_idle_ms=700.0 ee_waitgs_ms=10.0 ee_ringfull_ms=0.0 ee_waitvu_ms=20.0 ee_vuring_ms=30.0 ee_vsyncq_ms=5.0 ee_busy_ms=930.0 ee_throttle_ms=40.0 gpu_busy_ms=610.0
+[mtvu] per s: kicks=10 coalesced=1 ringstalls=0 laps ee/vu=1/1 wakeups=1 spin/sleep=0/0 | backlog hwm 1 KB (cap 512 KB) vuring=30ms waitvu=20ms vu_busy=345ms vu_exec_credit=0ms vu_wait_spin/sleep=0/0ms ee_spin/yield=0/0 mpg_total=7/10
+[mtvu] per s: kicks=10 coalesced=1 ringstalls=0 laps ee/vu=1/1 wakeups=1 spin/sleep=0/0 | backlog hwm 1 KB (cap 512 KB) vuring=30ms waitvu=20ms vu_busy=355ms vu_exec_credit=0ms vu_wait_spin/sleep=0/0ms ee_spin/yield=0/0 mpg_total=14/20
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("== MTVU/VU ==", out)
+        self.assertIn("mpg hit rate sesion: 70.0%", out)
+        self.assertIn("2. EE CPU: 930/930 ms/s", out)
+        self.assertIn("3. VU: busy 350/355 ms/s mpg 70%", out)
+        self.assertIn("5. GPU: busy 610/610 ms/s real", out)
+
+    def test_extended_threads_gpu_unknown_and_no_pgsts_is_explicit(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=294912000 ioppc=0000be9c iopcy=1 rec=1/1
+[threads] gs_idle_ms=700.0 ee_waitgs_ms=10.0 ee_ringfull_ms=0.0 ee_waitvu_ms=20.0 ee_vuring_ms=30.0 ee_vsyncq_ms=5.0 ee_busy_ms=930.0 ee_throttle_ms=40.0 gpu_busy_ms=-1
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("5. GPU: sin medicion real; gpu_busy_ms ausente/desconocido y pgsts off", out)
+
 
 if __name__ == "__main__":
     unittest.main()

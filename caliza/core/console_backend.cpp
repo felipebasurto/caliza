@@ -850,6 +850,23 @@ private:
 		return out;
 	}
 
+	settings::RendererKind EffectiveRenderer(const settings::DocumentState& own, const settings::DocumentState& global) const
+	{
+		if (const settings::SettingDef* renderer = settings::FindSetting("graphics.renderer"))
+			return settings::RendererKindForValue(settings::EffectiveValue(*renderer, own, global));
+		return settings::RendererKind::VulkanHW;
+	}
+
+	settings::RendererKind EffectiveRendererForPath(const std::string& path, ConsoleSettingScope scope)
+	{
+		settings::DocumentState global_doc, own_doc;
+		std::string error;
+		ReadSettingsDocument(m_options.global_settings_path, &global_doc, &error);
+		if (scope == ConsoleSettingScope::Game)
+			ReadSettingsDocument(path, &own_doc, &error);
+		return EffectiveRenderer(own_doc, global_doc);
+	}
+
 	const GameEntry* FindGameInSnapshot(const std::string& key, Snapshot* snapshot)
 	{
 		*snapshot = m_storage->GetSnapshot();
@@ -1035,6 +1052,30 @@ private:
 				return Failure("the game settings layer was not found in the catalog");
 			path = GameSettingsPath(*game);
 		}
+		if (ref.def->id == "display.upscale-multiplier")
+		{
+			const settings::RendererKind renderer = EffectiveRendererForPath(path, ref.scope);
+			if (renderer == settings::RendererKind::Software && mutation.value != "1")
+				return Failure("software rendering is fixed at native 1x resolution");
+			if (renderer == settings::RendererKind::ParallelGS)
+			{
+				settings::ResolutionPgsWrite write;
+				std::string translate_error;
+				if (!settings::ResolutionPgsWriteForChoice(mutation.value, &write, &translate_error))
+					return Failure(translate_error);
+				mutations.clear();
+				settings::Mutation upscale;
+				upscale.kind = settings::Mutation::Kind::Set;
+				upscale.key = "upscale_multiplier";
+				upscale.value = write.upscale_multiplier;
+				settings::Mutation super_sampling;
+				super_sampling.kind = settings::Mutation::Kind::Set;
+				super_sampling.key = "pgsSuperSampling";
+				super_sampling.value = write.pgs_super_sampling;
+				mutations.push_back(std::move(upscale));
+				mutations.push_back(std::move(super_sampling));
+			}
+		}
 		if (mutation.kind == settings::Mutation::Kind::CheatOn)
 		{
 			settings::Mutation master;
@@ -1092,8 +1133,16 @@ private:
 				return Failure("the game settings layer was not found in the catalog");
 			path = GameSettingsPath(*game);
 		}
+		std::vector<settings::Mutation> mutations{mutation};
+		if (ref.def->id == "display.upscale-multiplier")
+		{
+			settings::Mutation super_sampling;
+			super_sampling.kind = settings::Mutation::Kind::Unset;
+			super_sampling.key = "pgsSuperSampling";
+			mutations.push_back(std::move(super_sampling));
+		}
 		std::string summary, error;
-		if (!EditSettings(path, {mutation}, &summary, &error))
+		if (!EditSettings(path, mutations, &summary, &error))
 			return Failure(error);
 		if (ref.def->compatibility_key == "Caliza/CoversDir")
 		{
@@ -1622,17 +1671,19 @@ private:
 		out.pause_trigger_chosen = settings::HasExplicitPauseTrigger(global_doc);
 
 		// The shared schema projection is the native/web boundary for visible rows. The console surface merges the
-		// global layer with game-scoped rows so the registry is complete in one snapshot; writing a game-only row still
-		// requires the explicit scoped command id because the current contract has no selected-game field.
+		// global layer with game-scoped rows so the registry is complete in one snapshot. SelectGame replaces this
+		// merged surface with the selected game's own inherited projection below.
 		settings::ProjectionOptions projection;
 		projection.scope = settings::ScopeMask::Global;
 		projection.include_composite_memory_cards = true;
+		projection.renderer = EffectiveRenderer(settings::DocumentState(), global_doc);
 		for (const auto& kv : global_doc.values)
 			projection.values[kv.first] = kv.second;
 		const std::vector<SettingCategory> global_settings = settings::ProjectSettings(projection);
 		out.settings = global_settings;
 		projection.scope = settings::ScopeMask::Game;
 		projection.base_values = projection.values;
+		projection.renderer = EffectiveRenderer(settings::DocumentState(), global_doc);
 		const std::vector<SettingCategory> game_projection = settings::ProjectSettings(projection);
 		for (const SettingCategory& game_category : game_projection)
 		{
@@ -1673,12 +1724,20 @@ private:
 				settings::ProjectionOptions selected_projection;
 				selected_projection.scope = settings::ScopeMask::Game;
 				selected_projection.include_composite_memory_cards = true;
+				selected_projection.renderer = EffectiveRenderer(game_doc, global_doc);
 				for (const auto& kv : global_doc.values)
 					selected_projection.base_values[kv.first] = kv.second;
 				for (const auto& kv : game_doc.values)
 					selected_projection.values[kv.first] = kv.second;
 				std::vector<SettingCategory> scoped_settings = settings::ProjectSettings(selected_projection);
-				for (const SettingCategory& global_category : global_settings)
+				settings::ProjectionOptions inherited_global_projection;
+				inherited_global_projection.scope = settings::ScopeMask::Global;
+				inherited_global_projection.include_composite_memory_cards = true;
+				inherited_global_projection.renderer = selected_projection.renderer;
+				for (const auto& kv : global_doc.values)
+					inherited_global_projection.values[kv.first] = kv.second;
+				const std::vector<SettingCategory> scoped_global_settings = settings::ProjectSettings(inherited_global_projection);
+				for (const SettingCategory& global_category : scoped_global_settings)
 				{
 					auto category_it = std::find_if(scoped_settings.begin(), scoped_settings.end(),
 						[&](const SettingCategory& category) { return category.id == global_category.id; });
@@ -1878,7 +1937,7 @@ private:
 			if (category_it == settings->end())
 				continue; // the schema always defines these two categories; defensive only
 			category_it->items.erase(std::remove_if(category_it->items.begin(), category_it->items.end(),
-										  [&](const SettingItem& item) { return item.id == kind.compatibility_key; }),
+										  [&](const SettingItem& item) { return item.id == kind.compatibility_key || item.id == (kind.cheats ? "cheats.enabled" : "patches.enabled"); }),
 				category_it->items.end());
 			std::vector<ConsolePatchGroup> groups;
 			if (m_options.hooks.list_patch_groups)

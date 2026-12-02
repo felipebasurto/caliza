@@ -38,6 +38,7 @@ for script in \
   "$ROOT/ps4/make-pkg.sh" \
   "$ROOT/ps4/tools/collect-console-logs.sh" \
   "$ROOT/ps4/tools/measure_pgs_shader_stats.sh" \
+  "$ROOT/ps4/tools/audit_pgs_regression.sh" \
   "$ROOT/ps4/tools/test_spu2mix_harness.sh"; do
   bash -n "$script"
 done

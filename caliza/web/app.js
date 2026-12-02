@@ -87,7 +87,7 @@ const GROUPS = [
     item(calizaKey("CheatDiscStart"), "Start from the cheat disc", "toggle", "false", { restart: true, short: "Cheat disc %", hint: "Starts supported games through the cheat disc selected in the all-games settings, then continues with the game's own discs." }),
   ]},
   { title: "Display", tab: "settings", items: [
-    item("upscale_multiplier", "Internal resolution", "seg", "1", { short: "%", cols: 4, options: [["1","1x"],["2","2x"],["3","3x"],["4","4x"],["5","5x"],["6","6x"],["8","8x"]], hint: "Higher resolutions sharpen the image and cost more GPU time. 6x is roughly 4K. With the paraLLEl-GS renderer this selects super sampling instead: 2x is 4 samples per pixel, 3x is 8, 4x and up is 16." }),
+    item("upscale_multiplier", "Internal resolution", "seg", "1", { short: "%", cols: 4, options: [["1","1x"],["2","2x"],["3","3x"]], hint: "Higher resolutions sharpen the image and cost more GPU time. The live console adapts the safe choices to the selected renderer." }),
     item("AspectRatio", "Aspect ratio", "seg", "Auto 4:3/3:2", { short: "Aspect %", options: [["Auto 4:3/3:2","Auto"],["4:3","4:3"],["16:9","16:9"],["Stretch","Stretch"]] }),
     item("EmuCore/EnableWideScreenPatches", "Widescreen patches", "toggle", "false", { short: "Widescreen %", hint: "Uses a 16:9 patch when one exists for the game." }),
     item("deinterlace_mode", "Deinterlacing", "seg", "0", { short: "Deinterlace %", cols: 5, options: [["0","Auto"],["8","Adaptive"],["4","Bob"],["6","Blend"],["1","Off"]], hint: "Removes combing lines and flicker from interlaced PS2 games." }),
@@ -106,7 +106,7 @@ const GROUPS = [
     item(calizaKey("TexturesDir"), "Texture folder", "text", "", { restart: true, placeholder: "/mnt/usb0/PS2/textures", hint: "Optional folder containing per-game replacement texture directories." }),
   ]},
   { title: "Performance", tab: "settings", items: [
-    item("EmuCore/Speedhacks/EECycleRate", "EE cycle rate", "seg", "0", { short: "EE %", cols: 4, options: [["-3","50%"],["-2","60%"],["-1","75%"],["0","100%"],["1","130%"],["2","180%"],["3","300%"]], hint: "Values above 100% can reduce original-console slowdown, but some games become unstable." }),
+    item("EmuCore/Speedhacks/EECycleRate", "EE cycle rate", "seg", "0", { short: "EE %", cols: 4, options: [["-3","50%"],["-2","60%"],["-1","75%"],["0","100%"]], hint: "Values above 100% can reduce original-console slowdown, but some games become unstable." }),
     item("EmuCore/Speedhacks/EECycleSkip", "EE cycle skip", "seg", "0", { short: "Cycle skip %", options: [["0","Off"],["1","Mild"],["2","Moderate"],["3","Maximum"]] }),
     item("EmuCore/Speedhacks/vuThread", "MTVU threading", "toggle", "true", { restart: true, short: "MTVU %", hint: "Runs the VU1 processor on its own thread. Applies when the game starts." }),
     item(calizaKey("VUClampMode"), "VU clamp mode", "seg", "-1", { short: "VU clamp %", cols: 5, options: [["-1","Auto"],["0","None"],["1","Normal"],["2","Extra"],["3","Full"]], hint: "Overrides vector unit clamping. Auto follows the game database; Normal or None can speed up VU-heavy games where the database forces Full clamping." }),
@@ -114,7 +114,6 @@ const GROUPS = [
     item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "Automatically lowers blending, resolution or EE clock during play if speed drops." }),
     item("EmuCore/Speedhacks/OrbisMTVUSpin", "MTVU spin wait", "toggle", "true", { short: "VU spin %", hint: "The VU thread waits briefly for work before sleeping. Only matters with MTVU threading." }),
     item("EmuCore/Speedhacks/OrbisMTVUBatch", "MTVU kick batching", "toggle", "false", { short: "VU batch %", hint: "Wakes the VU thread once at the end of a VIF1 transfer instead of for every packet. Try it per game." }),
-    item("EmuCore/Speedhacks/OrbisMTVURingKB", "MTVU ring (KB)", "text", "2048", { short: "VU ring % KB", placeholder: "256–4096", hint: "The EE-to-VU ring length in KB. Shorter can stay in cache; too short can stutter or break a game." }),
   ]},
   { title: "Game system", tab: "settings", items: [
     item(calizaKey("GameLanguage"), "Game language", "seg", "-1", { restart: true, short: "Language %", cols: 3, options: [["-1","Auto"],["0","Japanese"],["1","English"],["2","French"],["3","Spanish"],["4","German"],["5","Italian"],["6","Dutch"],["7","Portuguese"]], hint: "The language reported to multi-language games. Applies when the game starts." }),
@@ -249,6 +248,18 @@ function settingVisibleInScope(it, scope) {
   if (it.only === "global" && scope !== "@global") return false;
   if (it.only === "game" && scope === "@global") return false;
   return true;
+}
+
+function schemaSetting(data, key) {
+  const rows = data && data.schema && Array.isArray(data.schema.settings) ? data.schema.settings : [];
+  return rows.find((row) => row.key === key) || null;
+}
+function settingVisibleForRenderer(data, it) {
+  const row = schemaSetting(data, it.key);
+  if (!row) return true; // older console API: keep the previous surface rather than disappearing settings
+  if (row.presentation === "hidden" || row.ui_tier === "hidden") return false;
+  if (!data.renderer || !Array.isArray(row.renderers) || !row.renderers.length) return true;
+  return row.renderers.includes(data.renderer);
 }
 
 function toast(message) {
@@ -470,7 +481,30 @@ function selectHtml(it, eff, scope, pairRole = "") {
 }
 function renderSettingRow(data, group, it, index, scope) {
   if (it.pair && index > 0 && group.items[index - 1].pair) return "";
-  const eff = effectiveSetting(data, it);
+  const schemaRow = schemaSetting(data, it.key);
+  if (schemaRow) {
+    it = { ...it,
+      label: schemaRow.label || it.label,
+      hint: schemaRow.hint || it.hint,
+      def: schemaRow.default !== undefined ? schemaRow.default : it.def,
+      options: Array.isArray(schemaRow.choices) && schemaRow.choices.length ? schemaRow.choices.map((choice) => [choice.value, choice.label]) : it.options,
+    };
+  }
+  if (it.key === "upscale_multiplier" && data && data.resolution) {
+    it = { ...it,
+      options: (data.resolution.choices || []).map((choice) => [choice.value, choice.label]),
+      hint: data.resolution.description || it.hint,
+      cols: Math.max(1, (data.resolution.choices || []).length),
+    };
+  }
+  let eff = effectiveSetting(data, it);
+  if (it.key === "upscale_multiplier" && data && data.resolution) {
+    eff = { ...eff, value: data.resolution.value };
+    const ownCompanion = data.values && data.values.pgsSuperSampling !== undefined;
+    const globalCompanion = data.id !== "@global" && data.global && data.global.pgsSuperSampling !== undefined;
+    if (eff.from === "default" && ownCompanion) eff = { ...eff, from: "own" };
+    else if (eff.from === "default" && globalCompanion) eff = { ...eff, from: "global" };
+  }
   const tag = it.restart ? '<span class="tag">next launch</span>' : "";
   let extraHint = "";
   if (it.key === calizaKey("PauseTrigger")) {
@@ -496,6 +530,8 @@ function renderSettingRow(data, group, it, index, scope) {
     control = selectHtml(it, eff, scope);
   } else if (it.type === "text") {
     control = '<input class="input" type="text" data-action-input="text-setting" data-key="' + esc(it.key) + '" data-focus-id="setting-' + esc(scope + '-' + it.key) + '" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="' + esc(it.placeholder || "") + '" value="' + esc(eff.from === "default" ? "" : eff.value) + '" aria-label="' + esc(it.label) + '">';
+  } else if (it.key === "upscale_multiplier" && data && data.renderer === "software") {
+    control = '<span class="badge">1x Native</span>';
   } else {
     const style = it.cols ? ' style="--choice-cols:' + it.cols + '"' : "";
     control = '<div class="choice-grid' + (it.cols ? "" : " wrap") + '"' + style + '>' + (it.options || []).map((option) => {
@@ -580,9 +616,12 @@ function renderSettingsEditor(data, scope, tab) {
     if ((group.tab || "settings") !== tab) continue;
     if (group.only === "global" && scope !== "@global") continue;
     if (group.only === "game" && scope === "@global") continue;
+    const visibleItems = group.items.filter((it) => settingVisibleInScope(it, scope) && settingVisibleForRenderer(data, it));
+    if (!visibleItems.length) continue;
+    const visibleGroup = { ...group, items: visibleItems };
     html += '<section class="setting-section"><header><h2>' + esc(group.title) + '</h2>' + (group.hint ? '<p>' + esc(group.hint) + '</p>' : "") + '</header>';
-    group.items.forEach((it, index) => {
-      if (settingVisibleInScope(it, scope)) html += renderSettingRow(data, group, it, index, scope);
+    visibleItems.forEach((it, index) => {
+      html += renderSettingRow(data, visibleGroup, it, index, scope);
     });
     html += '</section>';
   }

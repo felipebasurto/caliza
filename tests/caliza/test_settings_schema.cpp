@@ -39,6 +39,7 @@ const char* const kCompatibilityKeys[] = {
 	"Caliza/DownloadCovers",
 	"Caliza/CheatDiscStart",
 	"upscale_multiplier",
+	"pgsSuperSampling",
 	"AspectRatio",
 	"EmuCore/EnableWideScreenPatches",
 	"deinterlace_mode",
@@ -220,6 +221,8 @@ uint64_t SettingsInventoryHash()
 		HashText(hash, def.pair_id);
 		HashU64(hash, static_cast<uint64_t>(def.pair_part));
 		HashText(hash, def.note);
+		HashU64(hash, static_cast<uint64_t>(def.renderer_mask));
+		HashU64(hash, static_cast<uint64_t>(def.ui_tier));
 		for (const Choice& choice : def.choices)
 		{
 			HashText(hash, choice.value);
@@ -269,11 +272,11 @@ void CheckHash(uint64_t actual, uint64_t expected, const char* name)
 void TestInventory()
 {
 	using namespace caliza::settings;
-	CHECK(kSchemaVersion == 1);
+	CHECK(kSchemaVersion == 2);
 	CHECK(Groups().size() == 21);
-	CHECK(Settings().size() == 125);
+	CHECK(Settings().size() == 126);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0xc4099dd526eed047ull, "settings");
+	CheckHash(SettingsInventoryHash(), 0x4d5d6bca0b82904eull, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -302,7 +305,7 @@ void TestInventory()
 	if (resolution)
 	{
 		CHECK(resolution->default_value == "1");
-		CHECK(resolution->choices.size() == 7);
+		CHECK(resolution->choices.size() == 3);
 		CHECK(resolution->apply_timing == ApplyTiming::Live);
 		CHECK(HasScope(resolution->scopes, ScopeMask::Global) && HasScope(resolution->scopes, ScopeMask::Game));
 	}
@@ -320,7 +323,7 @@ void TestInventory()
 	if (ee)
 	{
 		CHECK(ee->default_value == "0");
-		CHECK(ee->choices.size() == 7);
+		CHECK(ee->choices.size() == 4);
 	}
 
 	const SettingDef* renderer = FindSettingByKey("Caliza/Renderer");
@@ -335,6 +338,14 @@ void TestInventory()
 	CHECK(cas != nullptr && cas->implementation_detail && cas->presentation == Presentation::Hidden);
 	if (cas)
 		CHECK(cas->choices.size() == 3 && cas->default_value == "0" && cas->apply_timing == ApplyTiming::Live);
+
+	const SettingDef* pgs_ss = FindSettingByKey("pgsSuperSampling");
+	CHECK(pgs_ss != nullptr && pgs_ss->implementation_detail && pgs_ss->presentation == Presentation::Hidden && pgs_ss->ui_tier == UiTier::Hidden);
+	const SettingDef* ring_row = FindSettingByKey("EmuCore/Speedhacks/OrbisMTVURingKB");
+	CHECK(ring_row != nullptr && ring_row->implementation_detail && ring_row->presentation == Presentation::Hidden && ring_row->ui_tier == UiTier::Hidden);
+	const SettingDef* filtering = FindSettingByKey("filter");
+	CHECK(filtering != nullptr && filtering->renderer_mask == RendererMaskBits(RendererMask::VulkanHW) && filtering->ui_tier == UiTier::Advanced);
+	CHECK(resolution != nullptr && resolution->ui_tier == UiTier::Simple && resolution->renderer_mask == RendererMaskBits(RendererMask::All));
 
 	const SettingDef* mtvu = FindSettingByKey("EmuCore/Speedhacks/vuThread");
 	CHECK(mtvu != nullptr);
@@ -626,7 +637,7 @@ void TestSerialization()
 		CHECK(EffectiveValue(*resolution, own, global, &inherited) == "4");
 		CHECK(!inherited);
 		CHECK(ValidateValue(*resolution, "8x").ok == false);
-		CHECK(ValidateValue(*resolution, "8").ok);
+		CHECK(!ValidateValue(*resolution, "8").ok);
 	}
 
 	const SettingDef* hold = FindSettingByKey("Caliza/StateHold");
@@ -667,7 +678,7 @@ void TestSerialization()
 	CHECK(!ParseMutationBatch("", batch, &error));
 
 	const std::string json = RegistryToJson(false);
-	CHECK(json.find("\"schema_version\":1") != std::string::npos);
+	CHECK(json.find("\"schema_version\":2") != std::string::npos);
 	CHECK(json.find("\"key\":\"upscale_multiplier\"") != std::string::npos);
 	CHECK(json.find("\"key\":\"Caliza/ButtonCross\"") != std::string::npos);
 	CHECK(json.find(caliza::legacy::RetiredIniNamespace()) == std::string::npos);

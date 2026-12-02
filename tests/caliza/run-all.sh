@@ -82,7 +82,8 @@ echo '== web panel non-blocking serials =='
   -I. -Ips5/frontend -I3rdparty/libchdr/include -Ips5/third_party/lz4 -pthread \
   tests/caliza/test_web_nonblocking.cpp ps5/frontend/fe_web.cpp ps5/frontend/fe_games.cpp \
   ps5/frontend/fe_covers.cpp ps5/frontend/fe_text.cpp ps5/frontend/fe_i18n.cpp \
-  ps5/frontend/fe_modern_controls.cpp ps5/frontend/fe_settings.cpp "$out/lz4.o" -lz \
+  ps5/frontend/fe_modern_controls.cpp ps5/frontend/fe_settings.cpp \
+  caliza/core/settings_schema.cpp caliza/core/catalog_model.cpp "$out/lz4.o" -lz \
   -o "$out/test_web_nonblocking"
 "$out/test_web_nonblocking"
 
