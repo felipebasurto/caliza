@@ -3744,7 +3744,9 @@ extern "C" int ps4_kstate_counts(int* out_running, int* out_ready_starved, int* 
                                  int* out_on_lock);
 extern "C" void ps4_thread_cpu_sample(int slot);
 extern "C" double ps4_thread_cpu_seconds(int slot);
+extern "C" void ps4_sampler_register_thread(const char* name);
 extern "C" void ps4_sampler_set_enabled(int on);
+extern "C" void ps4_sampler_set_code_dumps(int on);
 extern "C" void ps4_hot_profiler_set_enabled(int on);
 extern "C" __attribute__((weak)) void ac_ps4_get_gpu_busy(uint64_t* busy_ticks, uint64_t* span_ticks);
 extern "C" __attribute__((weak)) void ac_ps4_get_stats(uint64_t* submitted, uint64_t* completed, uint64_t* bo_bytes,
@@ -5023,7 +5025,11 @@ int main()
   // placed inside the memory map -> stack corruption -> NULL calls).
 #ifdef ORBIS_PS4
   if (orbis_flag("ps4sampler"))
+  {
+    ps4_sampler_register_thread("EE");
+    ps4_sampler_set_code_dumps(!orbis_flag("ps4nocodedumps"));
     ps4_sampler_set_enabled(1);
+  }
   if (orbis_flag("ps4hotprof"))
     ps4_hot_profiler_set_enabled(1);
 #endif

@@ -108,8 +108,7 @@ string(APPEND CMAKE_EXE_LINKER_FLAGS " --script ${CMAKE_CURRENT_SOURCE_DIR}/orbi
 # PS5SX2's weak references to the PS5 driver (ps5vk), checked for null before use: null here, as in PS5SX2's own RADV
 # eboot (create-fself refuses a weak name nothing defines).
 foreach (sym orbis_ps5vk_war_shim ps5vk_debug_threads ps5vk_debug_timestamp_flush ps5vk_output_refresh_millihertz
-         ps5vk_output_restore_default ps5vk_output_status
-         ps4_jit_owner ps4_jit_dump_function) # CEMUPS4 port/ps4_sampler.cpp: Cemu's JIT lookups, weak
+         ps5vk_output_restore_default ps5vk_output_status) # ps4_jit_owner / ps4_jit_dump_function live in ps4_jit_prof.cpp
     string(APPEND CMAKE_EXE_LINKER_FLAGS " --defsym=${sym}=0")
 endforeach ()
 # CEMUPS4's resolver (port/ps4_net.cpp) falls back to the C library's lookups through __real_; ld.lld doesn't take a

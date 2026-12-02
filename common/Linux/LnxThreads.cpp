@@ -8,6 +8,7 @@
 #include "common/Threading.h"
 #include "common/Assertions.h"
 
+#include <cstring>
 #include <memory>
 #include <sys/mman.h>
 
@@ -354,6 +355,7 @@ Threading::ThreadHandle& Threading::Thread::operator=(Thread&& thread)
 
 #ifdef __PS4__
 extern "C" __attribute__((weak)) void ps4_watch_thread(const char* name);
+extern "C" __attribute__((weak)) void ps4_sampler_register_thread(const char* name);
 #endif
 
 void Threading::SetNameOfCurrentThread(const char* name)
@@ -366,7 +368,15 @@ void Threading::SetNameOfCurrentThread(const char* name)
 	pthread_set_name_np(pthread_self(), name);
 #endif
 #ifdef __PS4__
-	if (ps4_watch_thread)
+	if (name && ps4_sampler_register_thread &&
+	    (std::strcmp(name, "GS") == 0 || std::strcmp(name, "MTVU") == 0 ||
+	     std::strcmp(name, "CPU Thread") == 0 || std::strncmp(name, "GS-SW-", 6) == 0))
+	{
+		ps4_sampler_register_thread(name);
+	}
+	else if (ps4_watch_thread)
+	{
 		ps4_watch_thread(name);
+	}
 #endif
 }

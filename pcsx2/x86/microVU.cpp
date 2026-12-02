@@ -3,6 +3,10 @@
 
 #include "microVU.h"
 
+#ifdef ORBIS_PS4
+#include "ps4/ps4_jit_prof.h"
+#endif
+
 #include "common/AlignedMalloc.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
@@ -32,6 +36,14 @@ void mVUinit(microVU& mVU, uint vuIndex)
 	mVU.progMemMask  =  mVU.progSize-1;
 	mVU.cache        = vuIndex ? SysMemory::GetVU1Rec() : SysMemory::GetVU0Rec();
 	mVU.prog.x86end  = (vuIndex ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd()) - (mVUcacheSafeZone * _1mb);
+#ifdef ORBIS_PS4
+	if (vuIndex == 1)
+	{
+		OrbisJitProfInit(OrbisJitKind::VU1,
+			reinterpret_cast<uint64_t>(mVU.cache),
+			reinterpret_cast<uint64_t>(SysMemory::GetVU1RecEnd()));
+	}
+#endif
 
 	mVU.regAlloc.reset(new microRegAlloc(mVU.index));
 }
@@ -65,6 +77,11 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState));
 #ifdef ORBIS_VULKAN
 	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
+#endif
+#ifdef ORBIS_PS4
+	mVU.pendingJitCount = 0;
+	if (mVU.index == 1)
+		OrbisJitProfReset(OrbisJitKind::VU1);
 #endif
 	mVU.profiler.Reset(mVU.index);
 

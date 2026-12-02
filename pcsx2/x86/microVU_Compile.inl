@@ -3,6 +3,10 @@
 
 #pragma once
 
+#ifdef ORBIS_PS4
+#include "ps4/ps4_jit_prof.h"
+#endif
+
 //------------------------------------------------------------------
 // Messages Called at Execution Time...
 //------------------------------------------------------------------
@@ -705,6 +709,20 @@ static void* mVUcompileBlock(microVU& mVU, u32 startPC, uptr pState)
 	microFlagCycles mFC;
 	u8* thisPtr = x86Ptr;
 	const u32 endCount = (((microRegInfo*)pState)->blockType) ? 1 : (mVU.microMemSize / 8);
+#ifdef ORBIS_PS4
+	const u32 pendingIdx = (mVU.index == 1 && mVU.pendingJitCount < microVU::MaxPendingJitBlocks)
+		? mVU.pendingJitCount++
+		: microVU::MaxPendingJitBlocks;
+	if (pendingIdx < microVU::MaxPendingJitBlocks)
+	{
+		mVU.pendingJitBlocks[pendingIdx] = {
+			reinterpret_cast<uint64_t>(thisPtr),
+			0,
+			startPC,
+			0
+		};
+	}
+#endif
 
 	// First Pass
 	iPC = startPC / 4;
@@ -867,6 +885,10 @@ static void* mVUcompileBlock(microVU& mVU, u32 startPC, uptr pState)
 	// Fix up vi15 const info for propagation through blocks
 	mVUregs.vi15 = (doConstProp && mVUconstReg[15].isValid) ? (u16)mVUconstReg[15].regValue : 0;
 	mVUregs.vi15v = (doConstProp && mVUconstReg[15].isValid) ? 1 : 0;
+#ifdef ORBIS_PS4
+	if (pendingIdx < microVU::MaxPendingJitBlocks)
+		mVU.pendingJitBlocks[pendingIdx].guest_bytes = static_cast<uint32_t>(mVUcount) * 8u;
+#endif
 	mVUsetFlags(mVU, mFC);           // Sets Up Flag instances
 	mVUoptimizePipeState(mVU);       // Optimize the End Pipeline State for nicer Block Linking
 	mVUdebugPrintBlocks(mVU, false); // Prints Start/End PC of blocks executed, for debugging...
@@ -1013,6 +1035,10 @@ static void* mVUcompileBlock(microVU& mVU, u32 startPC, uptr pState)
 
 perf_and_return:
 
+#ifdef ORBIS_PS4
+	if (pendingIdx < microVU::MaxPendingJitBlocks)
+		mVU.pendingJitBlocks[pendingIdx].raw_end = reinterpret_cast<uint64_t>(x86Ptr);
+#endif
 	if (mVU.regs().start_pc == startPC)
 	{
 		if (mVU.index)
@@ -1050,7 +1076,32 @@ void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 		~EmitterScope()
 		{
 			if (--mVU.compileDepth == 0)
+			{
 				mVU.prog.x86ptr = x86Ptr;
+#ifdef ORBIS_PS4
+				if (mVU.index == 1 && mVU.pendingJitCount > 0)
+				{
+					const uint64_t final_end = reinterpret_cast<uint64_t>(x86Ptr);
+					for (u32 i = 0; i < mVU.pendingJitCount; i++)
+					{
+						const auto& b = mVU.pendingJitBlocks[i];
+						const uint64_t next_start = (i + 1 < mVU.pendingJitCount)
+							? mVU.pendingJitBlocks[i + 1].host_start
+							: final_end;
+						const uint64_t end = (b.raw_end > 0 && b.raw_end < next_start) ? b.raw_end : next_start;
+						const uint32_t host_size = (end > b.host_start) ? static_cast<uint32_t>(end - b.host_start) : 0;
+						OrbisJitProfAddBlockWrapped(OrbisJitKind::VU1,
+							b.host_start, host_size,
+							0x40000000u | b.guest_pc,
+							mVU.regs().Micro,
+							static_cast<uint32_t>(mVU.microMemSize - 1),
+							b.guest_pc,
+							b.guest_bytes);
+					}
+					mVU.pendingJitCount = 0;
+				}
+#endif
+			}
 		}
 	} emitter_scope(mVU);
 #endif

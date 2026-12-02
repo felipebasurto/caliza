@@ -18,6 +18,9 @@
 #include "x86/BaseblockEx.h"
 #include "x86/iR5900.h"
 #include "x86/iR5900Analysis.h"
+#ifdef ORBIS_PS4
+#include "ps4/ps4_jit_prof.h"
+#endif
 
 #include <atomic>
 #include <cstring>
@@ -746,6 +749,11 @@ static void recReserve()
 	fflush(stdout);
 	recPtr = SysMemory::GetEERec();
 	recPtrEnd = SysMemory::GetEERecEnd() - _64kb;
+#ifdef ORBIS_PS4
+	OrbisJitProfInit(OrbisJitKind::EE,
+		reinterpret_cast<uint64_t>(SysMemory::GetEERec()),
+		reinterpret_cast<uint64_t>(SysMemory::GetEERecEnd()));
+#endif
 	recReserveRAM();
 
 	pxAssertRel(!s_pInstCache, "InstCache not allocated");
@@ -771,6 +779,9 @@ static void recResetRaw()
 	}
 
 	EE::Profiler.Reset();
+#ifdef ORBIS_PS4
+	OrbisJitProfReset(OrbisJitKind::EE);
+#endif
 
 	printf("[dbg] recreset: textptr=%p\n", (void*)R5900_TEXTPTR);
 	fflush(stdout);
@@ -3104,6 +3115,20 @@ StartRecomp:
 	}
 #endif
 	Perf::ee.RegisterPC((void*)s_pCurBlockEx->fnptr, s_pCurBlockEx->x86size, s_pCurBlockEx->startpc);
+#ifdef ORBIS_PS4
+	{
+		const uint32_t guest_bytes = s_pCurBlockEx->size * 4;
+		const void* guest_src = (HWADDR(startpc) + guest_bytes <= Ps2MemSize::ExposedRam)
+			? static_cast<const void*>(&recRAMCopy[HWADDR(startpc)])
+			: PSM(startpc);
+		OrbisJitProfAddBlock(OrbisJitKind::EE,
+			static_cast<uint64_t>(s_pCurBlockEx->fnptr),
+			s_pCurBlockEx->x86size,
+			s_pCurBlockEx->startpc,
+			guest_src,
+			guest_bytes);
+	}
+#endif
 
 	recPtr = xGetPtr();
 

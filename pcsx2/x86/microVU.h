@@ -122,6 +122,18 @@ struct microVU
 	u32 totalCycles;  // Total Cycles that mVU is expected to run for
 	s32 cycles;       // Cycles Counter
 	u32 compileDepth; // PS5 port: mVUcompile nesting; the outermost one sets and saves the emitter pointers
+#ifdef ORBIS_PS4
+	struct PendingJitBlock
+	{
+		uint64_t host_start;
+		uint64_t raw_end;
+		uint32_t guest_pc;
+		uint32_t guest_bytes;
+	};
+	static constexpr u32 MaxPendingJitBlocks = 256;
+	u32 pendingJitCount = 0;
+	PendingJitBlock pendingJitBlocks[MaxPendingJitBlocks] = {};
+#endif
 #ifdef ORBIS_VULKAN
 	// PS5 port (vk-285-11): mVUexecute's recent program/block lookups (microVU_Execute.inl). A lookup
 	// walks the quick table, the program's block array and the block manager's variants: cold cache

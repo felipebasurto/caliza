@@ -119,6 +119,8 @@ void ps4_crash_guest_regs(int fd)
 	line.flush(fd);
 }
 
+extern "C" int ps4_jit_owner(uint64_t rip, uint32_t* guest_start, uint64_t* host_start) __attribute__((weak));
+
 // The recompiler's exact block ownership is not yet recoverable. Even this range check is useful in
 // crash.log: it distinguishes JIT code, guest-data corruption, and library/runtime code immediately.
 void ps4_crash_jit_info(int fd, uint64_t rip, int brief)
@@ -141,12 +143,25 @@ void ps4_crash_jit_info(int fd, uint64_t rip, int brief)
 		}
 		return;
 	}
+	uint32_t guest = 0;
+	uint64_t host = 0;
 	Line line;
 	line.text("jit: rip ");
 	line.hex64(rip);
 	line.text(" is recompiler memory +");
 	line.hex64(rip - base);
-	line.text(" (block owner not mapped yet)");
+	if (ps4_jit_owner && ps4_jit_owner(rip, &guest, &host))
+	{
+		line.text(" (guest ");
+		line.hex(guest, 8);
+		line.text(" +");
+		line.hex64(rip - host);
+		line.ch(')');
+	}
+	else
+	{
+		line.text(" (block owner unmapped)");
+	}
 	if (!brief)
 		line.text("; range is direct executable memory");
 	line.ch('\n');
