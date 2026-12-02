@@ -12,16 +12,18 @@ endif ()
 set(PS4_PORT_DIR "$ENV{HOME}/cemups4" CACHE PATH "CEMUPS4 checkout (toolchain/ and port/)")
 include(${PS4_PORT_DIR}/toolchain/ps4-love-style.cmake)
 
-# Use Caliza's bounded copy of the crashlog runtime. CEMUPS4's ps4_crashlog.cpp scans 400 words of
-# stack from every open(); shallow worker threads do not have that much stack above them, so the
-# diagnostic itself can cross the guard page. The copy keeps the direct caller without scanning.
+# Use Caliza's bounded copies of the crashlog/sampler/kstate runtime. CEMUPS4's ps4_crashlog.cpp scans 400
+# words of stack from every open(), and ps4_sampler.cpp lacks kernel thread-state inspection and bounded caps.
 set(_caliza_runtime_sources)
 foreach (_runtime_source IN LISTS PS4_RUNTIME_SOURCES)
-    if (NOT _runtime_source MATCHES "/ps4_crashlog\\.cpp$")
+    if (NOT _runtime_source MATCHES "/ps4_(crashlog|sampler)\\.cpp$")
         list(APPEND _caliza_runtime_sources "${_runtime_source}")
     endif ()
 endforeach ()
-list(APPEND _caliza_runtime_sources "${CMAKE_CURRENT_SOURCE_DIR}/../ps4_crashlog_safe.cpp")
+list(APPEND _caliza_runtime_sources
+     "${CMAKE_CURRENT_SOURCE_DIR}/../ps4_crashlog_safe.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../ps4_sampler_caliza.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../ps4_kstate.c")
 set(PS4_RUNTIME_SOURCES "${_caliza_runtime_sources}")
 
 set(PCSX2_OBJECTS_FILE "" CACHE FILEPATH "objects.txt written by Makefile.ps4")

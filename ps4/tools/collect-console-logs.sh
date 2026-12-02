@@ -20,7 +20,7 @@ case "${PS4_LOG_ROOT:-caliza}" in
     legacy) log_root=/data/PCSX2 ;;
     *) echo "PS4_LOG_ROOT must be caliza or legacy" >&2; exit 2 ;;
 esac
-mkdir -p "$out" "$out/rotated"
+mkdir -p "$out" "$out/rotated" "$out/gpu/flight"
 ftp="ftp://${PS4_HOST}:${PS4_FTP_PORT:-2121}"
 
 fetch() {
@@ -53,8 +53,15 @@ fetch_app_log boot.log required || status=1
 fetch_app_log emulog.txt required || status=1
 fetch_app_log stderr.log optional || true
 fetch_app_log settings.log optional || true
-fetch boot-trace.log optional /data/Crema/boot-trace.log || true
-fetch crash.log optional /data/Crema/crash.log || true
+fetch boot-trace.log optional "$log_root/boot-trace.log" || true
+fetch crash.log optional "$log_root/crash.log" || true
+fetch samples.log optional "$log_root/samples.log" || true
+fetch profile.log optional "$log_root/profile.log" || true
+fetch gpu/gpu-hang.txt optional "$log_root/gpu/gpu-hang.txt" || true
+fetch gpu/gpu-fault.txt optional "$log_root/gpu/gpu-fault.txt" || true
+for slot in 0 1 2 3; do
+    fetch "gpu/flight/hang-${slot}.bin" optional "$log_root/gpu/flight/hang-${slot}.bin" || true
+done
 
 rotations="${PS4_LOG_ROTATIONS:-2}"
 case "$rotations" in ''|*[!0-9]*) rotations=2 ;; esac

@@ -2371,10 +2371,16 @@ void VMManager::ResetFrameLimiter()
 }
 
 unsigned long long g_orbis_ee_throttle_ticks; // eerec-281
+#ifdef ORBIS_PS4
+extern "C" void ps4_thread_cpu_sample(int slot);
+#endif
 void VMManager::Internal::Throttle()
 {
 	struct OrbisThrottleTimer { unsigned long long t0 = __builtin_ia32_rdtsc(); ~OrbisThrottleTimer() { g_orbis_ee_throttle_ticks += __builtin_ia32_rdtsc() - t0; } } orbis_throttle_timer; // eerec-281
 	OrbisEEWaitScope orbis_wait; // vk-285-8
+#ifdef ORBIS_PS4
+	ps4_thread_cpu_sample(0);
+#endif
 	if (s_target_speed == 0.0f || s_use_vsync_for_timing)
 		return;
 

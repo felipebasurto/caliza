@@ -523,7 +523,7 @@ bool PageFaultHandler::Install(Error* error)
 	struct sigaction sa;
 
 	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
 	sa.sa_sigaction = SignalHandler;
 
 	if (sigaction(SIGSEGV, &sa, nullptr) != 0)
