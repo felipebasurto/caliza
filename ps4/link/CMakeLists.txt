@@ -73,7 +73,11 @@ if (PS4_LTO STREQUAL "1" OR PS4_NATIVE_LLD STREQUAL "1")
 endif ()
 if (PS4_LTO STREQUAL "1")
     target_compile_options(pcsx2 PRIVATE -flto=thin)
-    string(APPEND CMAKE_EXE_LINKER_FLAGS " --lto-O3 -z norelro") # LLVM 21 otherwise splits RELRO into a second RW PT_LOAD, which create-fself cannot represent safely
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " --lto-O3")
+    if (NOT PS4_NATIVE_LLD STREQUAL "1")
+        # Legacy ld.lld 12 without pad_relro.py otherwise splits RELRO into a second RW PT_LOAD.
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " -z norelro")
+    endif ()
     # Without LTO this reaches the backend while each object is compiled. With LTO the backend runs here instead,
     # and clang does not encode that -mllvm answer in the bitcode, so ld.lld needs it again.
     if (PS4_NARROW STREQUAL "1")

@@ -20,7 +20,8 @@ case "$mode" in
 esac
 
 # Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts.
-# LTO stays off by default: the ThinLTO link (-z norelro) makes an eboot the console refuses to start (CE-41839-5).
+# LTO stays off by default until real-console A/B measures L1I/L2 footprint vs cross-TU inlining: with
+# PS4_NATIVE_LLD=1 (ld.lld-21) + pad_relro.py (without -z norelro), LTO=1 now emits a valid 1 RW LOAD + SCE_RELRO OELF.
 #   NARROW=0|1 and LTO=0|1 select Makefile.ps4's compile flags; ORBIS_ORDER=<file|none> selects the order file.
 narrow="${NARROW:-1}"
 lto="${LTO:-0}"
