@@ -461,7 +461,7 @@ void ps4_kstate_report(int fd, const char* title, int interval_ms) {
         ks_num(&l, t->tid);
         ks_str(&l, ", prio ");
         if (t->priority > 0) ks_num(&l, t->priority);
-        else ks_num(l, t->pri_raw[0]);
+        else ks_num(&l, t->pri_raw[0]);
         ks_str(&l, "): ");
         if (was) {
             put_state(&l, was);
