@@ -3749,6 +3749,7 @@ extern "C" void ps4_hot_profiler_set_enabled(int on);
 extern "C" __attribute__((weak)) void ac_ps4_get_gpu_busy(uint64_t* busy_ticks, uint64_t* span_ticks);
 extern "C" __attribute__((weak)) void ac_ps4_get_stats(uint64_t* submitted, uint64_t* completed, uint64_t* bo_bytes,
                                                         uint64_t* bo_count);
+extern "C" __attribute__((weak)) void ps4_heap_trim(void);
 #endif
 
 int main()
@@ -5188,6 +5189,9 @@ int main()
           ringfull_ms, g_orbis_ee_stall_n - p4, waitvu_ms, vuring_ms, vsyncq_ms, throttle_ms, ee_busy_ms,
           gpu_busy_ms, gpu_worksum_ms, gpu_window_ms, gpu_overlap, cpu_start);
 #endif
+        static uint32_t s_heap_trim_ticks = 0;
+        if ((++s_heap_trim_ticks % 5u) == 0 && ps4_heap_trim)
+          ps4_heap_trim();
         threads_prev_time = t_threads;
         threads_prev_valid = true;
         p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks; p8 = g_orbis_ee_vsyncq_ticks; p9 = g_orbis_ee_throttle_ticks;

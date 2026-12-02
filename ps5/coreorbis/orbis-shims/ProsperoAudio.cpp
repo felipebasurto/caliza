@@ -15,6 +15,9 @@
 
 void OrbisHelperThreadAdd(pthread_t thread);
 void OrbisHelperThreadRemove(pthread_t thread);
+#ifdef ORBIS_PS4
+extern "C" __attribute__((weak)) void ps4_watch_thread(const char* name);
+#endif
 
 // (AudioDevice::CreateDevice/GetInputDeviceList live in usb-mic.cpp already.)
 
@@ -180,6 +183,10 @@ private:
 
   void Run(const std::shared_ptr<OrbisAudioShared>& shared)
   {
+#ifdef ORBIS_PS4
+    if (ps4_watch_thread)
+      ps4_watch_thread("PS4AudioOut");
+#endif
     alignas(64) float buf[GRAIN * 2];
     bool refill_completed = false;
     while (!shared->quit.load(std::memory_order_relaxed))

@@ -352,6 +352,10 @@ Threading::ThreadHandle& Threading::Thread::operator=(Thread&& thread)
 	return *this;
 }
 
+#ifdef __PS4__
+extern "C" __attribute__((weak)) void ps4_watch_thread(const char* name);
+#endif
+
 void Threading::SetNameOfCurrentThread(const char* name)
 {
 #if defined(__linux__)
@@ -360,5 +364,9 @@ void Threading::SetNameOfCurrentThread(const char* name)
 	prctl(PR_SET_NAME, name, 0, 0, 0);
 #elif defined(__unix__)
 	pthread_set_name_np(pthread_self(), name);
+#endif
+#ifdef __PS4__
+	if (ps4_watch_thread)
+		ps4_watch_thread(name);
 #endif
 }

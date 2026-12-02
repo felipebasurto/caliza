@@ -3,6 +3,8 @@
 
 #include <sys/cpuset.h>
 
+#include "ps4_kit.h"
+
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -36,8 +38,23 @@ void ps4_boot_trace(const char* stage);
 // DolphinPS4 and CEMUPS4 load theirs the same way). The PS5 loads a title's modules for it, so PS5SX2 never does: this
 // runs first in main() (main-boot.cpp, ORBIS_PS4). The list is the eboot's imports (llvm-readelf -d: NEEDED), less
 // libkernel, libSceLibcInternal and libSceSysmodule, which come with the process. Needs proper testing on the console.
+void ps4_kit_configure_heap(ps4_kit_heap_options* o)
+{
+	o->log_tag = "caliza";
+	o->system_pool_max = 512u << 20;
+	o->auto_arena_waits = 32;
+	o->auto_arena_size = 4u << 20;
+	o->max_auto_arenas = 12;
+}
+
 void orbis_ps4_load_system_modules()
 {
+	static const char* const kArenaThreads[] = {
+		"CPU Thread",     "MTVU",        "GS",        "GS-SW-*",
+		"ISO Decompress", "Symbol Worker", "PS4AudioOut", "pgs-*",
+		"radv*",          "ps4 guard",   "caliza-*",  "ImGuiFullscreen*",
+	};
+	ps4_kit_set_arena_threads(kArenaThreads, static_cast<int>(std::size(kArenaThreads)));
 	struct Module
 	{
 		const char* name;

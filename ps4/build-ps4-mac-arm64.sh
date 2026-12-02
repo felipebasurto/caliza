@@ -49,6 +49,10 @@ if [ -n "${PGS_SRC:-}" ]; then
     CALIZA_PGS_STAMP="${CALIZA_PGS_COMMIT:-unknown}:${pgs_dirty}"
     run_args+=(-e "CALIZA_PGS_STAMP=$CALIZA_PGS_STAMP")
 fi
+if [ -n "${PS4_MESA_BUILD:-}" ]; then
+    mesa_build_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PS4_MESA_BUILD")"
+    run_args+=(-v "$mesa_build_real:/mesa-build:ro" -e PS4_MESA_BUILD=/mesa-build)
+fi
 
 for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH CALIZA_BUILD_COMMIT CALIZA_PGS_COMMIT REBUILD_PGS; do
     if [ -n "${!var+x}" ]; then
