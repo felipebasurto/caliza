@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Crash diagnostics for Caliza PS4 builds.
 //
-// Modified copy of CEMUPS4's port/ps4_crashlog.cpp (Mozilla Public License 2.0). Caliza keeps this
-// copy because open() diagnostics must never read past a shallow worker thread's stack, and
-// all diagnostic paths stay strictly inside /data/caliza without legacy root migration here.
+// Modified copy of ps4-kit runtime/ps4_crashlog.cpp (Mozilla Public License 2.0). Caliza keeps this
+// copy because open() diagnostics must never read past a shallow worker thread's stack, stack scans
+// must filter for true CALL return addresses via pipe-probed readability checks, and all diagnostic
+// paths stay strictly inside /data/caliza without legacy root migration here.
 
 #define PS4_KIT_DIAG_INTERNAL
 #include "ps4_kit_diag.h"
@@ -26,13 +27,13 @@
 #include <exception>
 #include <typeinfo>
 
-extern "C" char __text_start[];
 extern "C" __attribute__((weak)) const char ps4_diag_config_data_dir[] = "/data/caliza";
 extern "C" __attribute__((weak)) void ps4_crash_guest_info();
 extern "C" __attribute__((weak)) void ps4_crash_guest_regs(int fd);
 extern "C" __attribute__((weak)) void ps4_crash_jit_info(int fd, uint64_t rip, int brief);
 extern "C" __attribute__((weak)) void ps4_crash_note();
 extern "C" __attribute__((weak)) void ps4_crash_restart();
+extern "C" __attribute__((weak)) int ps4_lazy_stack_fault(uint64_t address);
 
 [[noreturn]] static void endAfterCrash(int status) {
     if (ps4_crash_restart)
@@ -67,6 +68,7 @@ constexpr const char* kRegNames[] = {"rdi", "rsi", "rdx", "rcx", "r8",  "r9",  "
                                      "rbp", "r10", "r11", "r12", "r13", "r14", "r15"};
 
 int g_traceFd = -1;
+int g_probePipe[2] = {-1, -1};
 std::atomic<bool> g_crash_log_on{true};
 std::atomic<bool> g_boot_trace_on{true};
 std::atomic<bool> g_open_track_on{true};
@@ -135,6 +137,29 @@ __attribute__((format(printf, 2, 3))) void writeFormat(int fd, const char* fmt, 
     writeAll(fd, line);
 }
 
+// Non-faulting readability probe: kernel copies 8 bytes into g_probePipe and returns EFAULT if unmapped.
+bool readable(const void* address) {
+    if (g_probePipe[0] < 0 || reinterpret_cast<uintptr_t>(address) < 0x10000)
+        return false;
+    if (write(g_probePipe[1], address, 8) != 8)
+        return false;
+    char drain[8];
+    read(g_probePipe[0], drain, sizeof(drain));
+    return true;
+}
+
+// Reads stack words from `start` while mapped: probes word 0 and every 4 KiB page boundary.
+template <typename Visit>
+void scanStack(const uint64_t* start, int maxWords, Visit visit) {
+    for (int i = 0; i < maxWords; i++) {
+        const uint64_t* p = start + i;
+        if ((i == 0 || (reinterpret_cast<uintptr_t>(p) & 0xfff) == 0) && !readable(p))
+            return;
+        if (!visit(i, *p))
+            return;
+    }
+}
+
 void setHandler(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -145,11 +170,14 @@ void setHandler(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
 }
 
 void crashHandler(int sig, siginfo_t* info, void* context) {
+    const auto* regs = ps4diag::regsOf(context);
+    const uint64_t address = *reinterpret_cast<const uint64_t*>(reinterpret_cast<char*>(info) + 24);
+    if ((sig == kSigSegv || sig == kSigBus) && ps4_lazy_stack_fault && ps4_lazy_stack_fault(address))
+        return;
+
     static volatile int s_depth = 0;
     {
-        const auto* regs = ps4diag::regsOf(context);
         const uint64_t rip = regs[ps4diag::kRipIndex];
-        const uint64_t address = *reinterpret_cast<const uint64_t*>(reinterpret_cast<char*>(info) + 24);
         static char early[200];
         if (g_traceFd >= 0) {
             const int n = snprintf(early, sizeof(early),
@@ -177,10 +205,8 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
         fd = traceFd();
     }
     if (fd >= 0) {
-        const auto* regs = ps4diag::regsOf(context);
         const uint64_t rip = regs[ps4diag::kRipIndex];
         const uint64_t rsp = regs[ps4diag::kRspIndex];
-        const uint64_t address = *reinterpret_cast<const uint64_t*>(reinterpret_cast<char*>(info) + 24);
         struct timespec mono{};
         clock_gettime(CLOCK_MONOTONIC, &mono);
         writeFormat(fd, "\n=== signal %d (code %d), pid %d, mono_s %llu, fault address 0x%llx\n", sig,
@@ -190,11 +216,12 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
         writeFormat(fd, "rip 0x%llx%s elf 0x%llx, rsp 0x%llx, text at %p\n",
                     static_cast<unsigned long long>(rip), ps4diag::isCode(rip) ? "" : " (not eboot code)",
                     static_cast<unsigned long long>(ps4diag::toElf(rip)), static_cast<unsigned long long>(rsp),
-                    static_cast<void*>(__text_start));
+                    reinterpret_cast<const void*>(ps4diag::textStart()));
         for (int i = 0; i < 15; i++)
             writeFormat(fd, "%s 0x%llx%s", kRegNames[i], static_cast<unsigned long long>(regs[1 + i]),
                         i % 4 == 3 ? "\n" : "  ");
-        if (address < rsp && rsp - address < 0x10000)
+        const bool overflow = address < rsp && rsp - address < 0x10000;
+        if (overflow)
             writeAll(fd, "\nthe fault is just below the stack pointer: this thread ran out of stack\n");
         if (ps4_crash_guest_regs) {
             writeAll(fd, "\n");
@@ -202,15 +229,39 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
         }
         if (ps4_crash_jit_info && !ps4diag::isCode(rip))
             ps4_crash_jit_info(fd, rip, 0);
+
+        // Return addresses only (CALL rel32 / FF /2 / REX+FF /2 before the address) via pipe-probed stack reads.
         writeAll(fd, "\ncode addresses on the stack (elf):\n");
-        const auto* stack = reinterpret_cast<const uint64_t*>(rsp);
+        uintptr_t scanFrom = rsp & ~7ull;
+        if (overflow && !readable(reinterpret_cast<const uint64_t*>(scanFrom)))
+            scanFrom = (scanFrom + 0xfff) & ~uintptr_t(0xfff);
         int found = 0;
-        for (int i = 0; i < 2048 && found < 48; i++) {
-            if (ps4diag::isCode(stack[i])) {
-                writeFormat(fd, "  [rsp+0x%x] 0x%llx\n", i * 8,
-                            static_cast<unsigned long long>(ps4diag::toElf(stack[i])));
+        scanStack(reinterpret_cast<const uint64_t*>(scanFrom), 2048, [&](int i, uint64_t value) {
+            if (ps4diag::isReturnAddress(value)) {
+                writeFormat(fd, "  [rsp+0x%llx] 0x%llx\n",
+                            static_cast<unsigned long long>(scanFrom - rsp + static_cast<uintptr_t>(i) * 8),
+                            static_cast<unsigned long long>(ps4diag::toElf(value)));
                 found++;
             }
+            return found < 48;
+        });
+        if (overflow) {
+            constexpr int kKeep = 32;
+            uint64_t last[kKeep]{};
+            uint64_t where[kKeep]{};
+            int count = 0;
+            scanStack(reinterpret_cast<const uint64_t*>(scanFrom), 4 << 20, [&](int i, uint64_t value) {
+                if (ps4diag::isReturnAddress(value)) {
+                    last[count % kKeep] = value;
+                    where[count % kKeep] = scanFrom - rsp + static_cast<uintptr_t>(i) * 8;
+                    count++;
+                }
+                return true;
+            });
+            writeFormat(fd, "\noutermost code addresses (%d found in all):\n", count);
+            for (int k = count > kKeep ? count - kKeep : 0; k < count; k++)
+                writeFormat(fd, "  [rsp+0x%llx] 0x%llx\n", static_cast<unsigned long long>(where[k % kKeep]),
+                            static_cast<unsigned long long>(ps4diag::toElf(last[k % kKeep])));
         }
         if (ownFile)
             close(fd);
@@ -264,8 +315,12 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
 
 __attribute__((constructor(101))) void earlyInit() {
     if (traceFd() >= 0)
-        writeFormat(traceFd(), "static init (text at %p)\n", static_cast<void*>(__text_start));
+        writeFormat(traceFd(), "static init (text at %p)\n", reinterpret_cast<const void*>(ps4diag::textStart()));
     std::set_terminate(terminateHandler);
+    if (pipe(g_probePipe) == 0) {
+        fcntl(g_probePipe[0], F_SETFL, O_NONBLOCK);
+        fcntl(g_probePipe[1], F_SETFL, O_NONBLOCK);
+    }
     ps4_install_signal_stack();
     const int signals[] = {kSigIll, kSigAbrt, kSigFpe, kSigBus, kSigSegv};
     for (int sig : signals)
@@ -288,13 +343,14 @@ extern "C" __attribute__((noinline)) void ps4_trace_callers(const char* what) {
     char line[320];
     int len = snprintf(line, sizeof(line), "%s: callers", what);
     int found = 0;
-    for (int i = 0; i < 512 && found < 10 && len < 280; i++) {
-        if (ps4diag::isCode(stack[i])) {
+    scanStack(stack, 512, [&](int, uint64_t value) {
+        if (ps4diag::isReturnAddress(value)) {
             len += snprintf(line + len, sizeof(line) - len, " 0x%llx",
-                            static_cast<unsigned long long>(ps4diag::toElf(stack[i])));
+                            static_cast<unsigned long long>(ps4diag::toElf(value)));
             found++;
         }
-    }
+        return found < 10 && len < 280;
+    });
     ps4_boot_trace(line);
 }
 
@@ -375,9 +431,17 @@ extern "C" __attribute__((noinline)) int __wrap_open(const char* path, int flags
         const size_t length = path ? strlen(path) : 0;
         const char* tail = length >= sizeof(record.path) ? path + length - (sizeof(record.path) - 1) : path;
         memset(record.callers, 0, sizeof(record.callers));
-        const uint64_t caller = reinterpret_cast<uint64_t>(__builtin_return_address(0));
-        if (ps4diag::isCode(caller))
-            record.callers[0] = static_cast<uint32_t>(ps4diag::toElf(caller));
+        int found = 0;
+        scanStack(static_cast<const uint64_t*>(__builtin_frame_address(0)), 400, [&](int, uint64_t value) {
+            if (ps4diag::isReturnAddress(value))
+                record.callers[found++] = static_cast<uint32_t>(ps4diag::toElf(value));
+            return found < 5;
+        });
+        if (found == 0) {
+            const uint64_t caller = reinterpret_cast<uint64_t>(__builtin_return_address(0));
+            if (ps4diag::isCode(caller))
+                record.callers[0] = static_cast<uint32_t>(ps4diag::toElf(caller));
+        }
         snprintf(record.path, sizeof(record.path), "%s", tail ? tail : "(null)");
         record.seconds = secondsSinceStart();
         record.used = true;

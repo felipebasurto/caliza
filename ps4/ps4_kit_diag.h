@@ -134,7 +134,13 @@ inline bool isReturnAddress(uint64_t a) {
         const uint8_t* p = r - length;
         if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2 && indirectCallLength(p[1], p[2]) == length)
             return true;
+        if (length >= 3 && (p[0] & 0xF0) == 0x40 && p[1] == 0xFF && ((p[2] >> 3) & 7) == 2 &&
+            indirectCallLength(p[2], p[3]) == length - 1)
+            return true;
     }
+    if (r[-8] >= 0x40 && r[-8] <= 0x4F && r[-7] == 0xFF && ((r[-6] >> 3) & 7) == 2 &&
+        indirectCallLength(r[-6], r[-5]) == 7)
+        return true;
     return false;
 }
 

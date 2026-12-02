@@ -28,6 +28,7 @@ run_cpp test_ps4_emu_adoptions ps4/tests/test_ps4_emu_adoptions.cpp -O2 -I"$ROOT
 run_cpp test_ps4_runtime_ab ps4/tests/test_ps4_runtime_ab.cpp -O2 -pthread
 run_cpp test_vk_drawpath_ab ps4/tests/test_vk_drawpath_ab.cpp -O2
 run_cpp test_vk_pipeline_cache_store ps4/tests/test_vk_pipeline_cache_store.cpp -I"$ROOT"
+run_cpp test_crashlog_return_addr ps4/tests/test_crashlog_return_addr.cpp -O2 -I"$ROOT"
 run_cpp test_statewrapper_bounds ps4/tests/test_statewrapper_bounds.cpp -std=c++20 -Wno-unused-parameter -I"$ROOT" -I"$ROOT/3rdparty/fmt/include" "$ROOT/pcsx2/StateWrapper.cpp"
 run_py package_stage_validator ps4/tools/test_validate_package_stage.py
 run_py savestate_validator ps4/tools/test_validate_savestate.py
