@@ -1663,13 +1663,14 @@ static bool orbis_vu1_speed_from(const SettingsInterface& si)
       printf("[boot] MTVU: VU thread spin %s, kick batching %s (EmuCore/Speedhacks/OrbisMTVUSpin, OrbisMTVUBatch)\n",
         spin ? "on" : "off", batch ? "on" : "off");
     // vk-285-90: EmuCore/Speedhacks/OrbisMTVURingKB (256 KiB through the target maximum, defaulting to the whole buffer): the
-    // EE-to-VU ring's length, taken at its next wrap (pcsx2/MTVU.cpp). PS4 port (AI-assisted): 2048 KB
-    // there, so Jaguar's small caches still hold the EE's writes when the ring comes around; a setting wins.
-    // PS4 also caps the backing store at 2048 KB so the unused upstream maximum is not resident.
+    // EE-to-VU ring's length, taken at its next wrap (pcsx2/MTVU.cpp). PS4 keeps 2048 KB
+    // there by default so Jaguar's small caches still hold the EE's writes when the ring comes around;
+    // a setting wins, and flags/mtvu4m opts into the 4096 KB A/B lap.
     extern std::atomic<u32> g_orbis_mtvu_ring_kb;
 #ifdef ORBIS_PS4
-    constexpr int kOrbisMtvuRingDefaultKB = 2048;
-    constexpr int kOrbisMtvuRingMaxKB = 2048;
+    const bool ring_flag_4m = OrbisFlag("mtvu4m");
+    const int kOrbisMtvuRingDefaultKB = ring_flag_4m ? 4096 : 2048;
+    constexpr int kOrbisMtvuRingMaxKB = 4096;
     const bool ring_user = si.ContainsValue("EmuCore/Speedhacks", "OrbisMTVURingKB");
 #else
     constexpr int kOrbisMtvuRingDefaultKB = 16384;
@@ -1681,13 +1682,13 @@ static bool orbis_vu1_speed_from(const SettingsInterface& si)
 #ifdef ORBIS_PS4
     static std::atomic<u32> s_ring_logged_value{0};
     static std::atomic<int> s_ring_logged_source{-1};
-    const int ring_source = ring_user ? 1 : 0;
+    const int ring_source = ring_user ? 1 : (ring_flag_4m ? 2 : 0);
     const u32 old_ring = g_orbis_mtvu_ring_kb.exchange(ring, std::memory_order_relaxed);
     const bool logged_value_changed = s_ring_logged_value.exchange(ring, std::memory_order_relaxed) != ring;
     const bool logged_source_changed = s_ring_logged_source.exchange(ring_source, std::memory_order_relaxed) != ring_source;
     if (old_ring != ring || logged_value_changed || logged_source_changed)
-      printf("[boot] MTVU ring %u KB (%s; EmuCore/Speedhacks/OrbisMTVURingKB)\n", ring,
-        ring_user ? "user override" : "PS4 default");
+      printf("[boot] MTVU ring %u KB (%s; EmuCore/Speedhacks/OrbisMTVURingKB, flags/mtvu4m)\n", ring,
+        ring_user ? "user override" : (ring_flag_4m ? "4 MiB test flag" : "PS4 default"));
 #else
     if (g_orbis_mtvu_ring_kb.exchange(ring, std::memory_order_relaxed) != ring)
       printf("[boot] MTVU ring %u KB (EmuCore/Speedhacks/OrbisMTVURingKB)\n", ring);

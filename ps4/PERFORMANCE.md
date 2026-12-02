@@ -35,6 +35,15 @@ Metrics:
 - RSS/flexible/direct memory if measurable;
 - boot-to-first-frame time.
 
+
+## Experimental paraLLEl-GS flags
+
+These flags are A/B switches only. They are off by default and are not performance claims until the same scene is measured on real PS4 hardware:
+
+- `/data/caliza/flags/pgsmsaa`: enables MSAA-like fast shading for fully covered super-sampled sample groups. Texture/color evaluation is shared inside the pixel group, so the result is intentionally not bit-exact. Z, edges and blending still use the super-sampled pipeline.
+- `/data/caliza/flags/pgstilewide`: widens paraLLEl-GS coarse binning tiles by one power of two. This should reduce binning list work but makes shading tiles scan more primitives; it is exact in principle, but the performance tradeoff is scene-dependent.
+- `/data/caliza/flags/mtvu4m`: uses a 4096 KiB MTVU lap instead of the default 2048 KiB. This only adds buffering; if VU1 execution is already saturated, it is expected to move or delay stalls rather than create new throughput.
+
 ## Instrumentation now available
 
 - `[ps4wsi]`: noteworthy present/acquire/VideoOut registration deltas.
@@ -44,7 +53,7 @@ Metrics:
 ## Safe performance hypotheses to test later
 
 1. Measure EE thread breakdown before considering an IOP thread.
-2. Validate the fixed 2048 KiB PS4 MTVU ring on hardware using MTVU counters. Larger laps are no longer available on PS4 because the upstream 16 MiB backing is not kept resident; compare only against a separately built experimental wide-ring candidate if that tradeoff is questioned.
+2. Validate the 2048 KiB PS4 MTVU ring on hardware using MTVU counters. The backing store now also allows an experimental 4096 KiB lap (`/data/caliza/flags/mtvu4m` or `EmuCore/Speedhacks/OrbisMTVURingKB=4096`); compare ring stalls, `vu_busy` and end-to-end speed in the same scene before changing the default.
 3. Measure spin vs sleep behavior by scene; do not assume spinning is always better.
 4. Measure base PS4 native vs Pro 2x defaults separately.
 5. Measure shader pipeline compile hitches from `[shaders]` before considering VU/pipeline caching.
@@ -52,7 +61,7 @@ Metrics:
 
 ## Static-memory reduction checkpoint
 
-The current normal candidate has reduced ELF `.bss` from the original 99,733,824-byte reference to 24,445,952 bytes. The largest single step caps the PS4 MTVU backing at its existing 2048 KiB default lap instead of keeping the upstream 16 MiB maximum resident. Default PS4 behavior is unchanged because the logical ring already defaulted to 2048 KiB; explicit user settings above 2048 KiB are now clamped. This is a deliberate memory-pressure tradeoff and needs proper hardware testing.
+The current normal candidate has reduced ELF `.bss` from the original 99,733,824-byte reference to about 26.5 MiB. The largest single step caps the PS4 MTVU backing at 4096 KiB instead of keeping the upstream 16 MiB maximum resident. Default PS4 behavior is unchanged because the logical ring still defaults to 2048 KiB; values through 4096 KiB remain available as an experiment. This is a deliberate memory-pressure tradeoff and needs proper hardware testing.
 
 ## ThinLTO experiment checkpoint (2026-11-26)
 

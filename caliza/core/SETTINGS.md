@@ -137,7 +137,7 @@ The schema includes the PS4 web panel's MTVU implementation rows:
 
 - `EmuCore/Speedhacks/OrbisMTVUSpin`, default `true`, live, player-owned;
 - `EmuCore/Speedhacks/OrbisMTVUBatch`, default `false`, live, player-owned;
-- `EmuCore/Speedhacks/OrbisMTVURingKB`, numeric 256-2048 KiB in 256 KiB steps, default `2048`, live,
+- `EmuCore/Speedhacks/OrbisMTVURingKB`, numeric 256-4096 KiB in 256 KiB steps, default `2048`, live,
   player-owned.
 
 On PS4 the MTVU master row defaults on, renderer choices are Vulkan/paraLLEl-GS/Software, and EE

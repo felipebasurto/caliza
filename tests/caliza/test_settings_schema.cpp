@@ -273,7 +273,7 @@ void TestInventory()
 	CHECK(Groups().size() == 21);
 	CHECK(Settings().size() == 125);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0xd634a09045d064d6ull, "settings");
+	CheckHash(SettingsInventoryHash(), 0xc4099dd526eed047ull, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -364,9 +364,10 @@ void TestInventory()
 	CHECK(ring != nullptr && ring->default_value == "2048" && ring->player_owned && ring->type == ValueType::Number);
 	if (ring)
 	{
-		CHECK(ring->number_min == 256.0 && ring->number_max == 2048.0 && ring->number_step == 256.0);
+		CHECK(ring->number_min == 256.0 && ring->number_max == 4096.0 && ring->number_step == 256.0);
 		CHECK(ValidateValue(*ring, "1024").ok);
-		CHECK(!ValidateValue(*ring, "3000").ok);
+		CHECK(ValidateValue(*ring, "4096").ok);
+		CHECK(!ValidateValue(*ring, "5000").ok);
 	}
 
 	const SettingDef* hide = FindSettingByKey("Caliza/HideGame");

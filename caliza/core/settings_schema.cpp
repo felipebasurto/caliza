@@ -149,7 +149,7 @@ static const std::vector<SettingDef> kPs4PerformanceSettings = {
 	{"performance.mtvu-kick-batching","EmuCore/Speedhacks/OrbisMTVUBatch","MTVU kick batching","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Boolean,Presentation::Toggle,ApplyTiming::Live,"false",{{"false","Off"},{"true","On"}},
 		"Groups work for the VU1 thread into fewer, larger batches. Can speed up some games; try it one game at a time. Only applies with MTVU on.","VU batch %","","",0,0.0,0.0,0.0,false,false,false,false,true,false,false,"",0,""},
 	{"performance.mtvu-ring","EmuCore/Speedhacks/OrbisMTVURingKB","MTVU ring (KB)","performance",UiTab::Settings,(ScopeMask::Global | ScopeMask::Game),Inheritance::InheritGlobal,ValueType::Number,Presentation::Text,ApplyTiming::Live,"2048",{},
-		"The size of the buffer that carries work to the VU1 thread, from 256 to 2048 KB. Leave it at 2048 unless you are testing a specific game; too small can stutter or break it.","VU ring % KB","","",0,256.0,2048.0,256.0,true,false,false,false,true,false,false,"",0,""},
+		"The size of the buffer that carries work to the VU1 thread, from 256 to 4096 KB. Leave it at 2048 unless you are testing a specific game; too small can stutter or break it, and larger laps are experimental.","VU ring % KB","","",0,256.0,4096.0,256.0,true,false,false,false,true,false,false,"",0,""},
 };
 
 // Additional rows and storage keys that the static GROUPS table coordinates dynamically or renders

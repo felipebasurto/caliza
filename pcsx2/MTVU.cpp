@@ -61,7 +61,7 @@ std::atomic<int> g_orbis_mtvu_batch{0};
 // the whole backing store by default. A shorter lap keeps the lines the EE thread writes in the caches
 // (a 16 MB lap comes back to lines long gone to memory). 256 KiB through ORBIS_MTVU_RING_MAX_KB.
 // Needs proper testing.
-std::atomic<u32> g_orbis_mtvu_ring_kb{ORBIS_MTVU_RING_MAX_KB};
+std::atomic<u32> g_orbis_mtvu_ring_kb{ORBIS_MTVU_RING_DEFAULT_KB};
 // PS4 port (AI-assisted): ring telemetry for the once-a-second GS line. Each counter has one writer;
 // the load+store increments below are deliberate (a locked add per kick would cost more than the event
 // being counted). The writer/reader lines are separate so the telemetry itself does not add sharing.

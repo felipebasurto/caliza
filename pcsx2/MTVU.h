@@ -17,9 +17,13 @@
 // default lap length and the console cannot spare the upstream 16 MiB maximum as
 // always-resident BSS. PS5/other targets keep the upstream maximum.
 #ifdef ORBIS_PS4
-static constexpr u32 ORBIS_MTVU_RING_MAX_KB = 2048;
+// Keep the PS4 default lap at 2 MiB, but leave a 4 MiB backing store so the
+// larger lap can be A/B tested without making the upstream 16 MiB maximum resident.
+static constexpr u32 ORBIS_MTVU_RING_MAX_KB = 4096;
+static constexpr u32 ORBIS_MTVU_RING_DEFAULT_KB = 2048;
 #else
 static constexpr u32 ORBIS_MTVU_RING_MAX_KB = 16384;
+static constexpr u32 ORBIS_MTVU_RING_DEFAULT_KB = ORBIS_MTVU_RING_MAX_KB;
 #endif
 
 // Notes:

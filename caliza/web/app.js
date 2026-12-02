@@ -114,7 +114,7 @@ const GROUPS = [
     item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "Automatically lowers blending, resolution or EE clock during play if speed drops." }),
     item("EmuCore/Speedhacks/OrbisMTVUSpin", "MTVU spin wait", "toggle", "true", { short: "VU spin %", hint: "The VU thread waits briefly for work before sleeping. Only matters with MTVU threading." }),
     item("EmuCore/Speedhacks/OrbisMTVUBatch", "MTVU kick batching", "toggle", "false", { short: "VU batch %", hint: "Wakes the VU thread once at the end of a VIF1 transfer instead of for every packet. Try it per game." }),
-    item("EmuCore/Speedhacks/OrbisMTVURingKB", "MTVU ring (KB)", "text", "2048", { short: "VU ring % KB", placeholder: "256–2048", hint: "The EE-to-VU ring length in KB. Shorter can stay in cache; too short can stutter or break a game." }),
+    item("EmuCore/Speedhacks/OrbisMTVURingKB", "MTVU ring (KB)", "text", "2048", { short: "VU ring % KB", placeholder: "256–4096", hint: "The EE-to-VU ring length in KB. Shorter can stay in cache; too short can stutter or break a game." }),
   ]},
   { title: "Game system", tab: "settings", items: [
     item(calizaKey("GameLanguage"), "Game language", "seg", "-1", { restart: true, short: "Language %", cols: 3, options: [["-1","Auto"],["0","Japanese"],["1","English"],["2","French"],["3","Spanish"],["4","German"],["5","Italian"],["6","Dutch"],["7","Portuguese"]], hint: "The language reported to multi-language games. Applies when the game starts." }),
