@@ -30,6 +30,7 @@ extern "C" {
 // (VKSwapChain.cpp). Needs proper testing on the console.
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName);
 VkSurfaceKHR CreateOrbisDisplaySurface(VkInstance instance, VkPhysicalDevice physical_device);
+void OrbisGSSetOsdResolution(int source_w, int source_h, int output_w, int output_h);
 #include "common/Path.h"
 #include <vector>
 #endif
@@ -1052,6 +1053,9 @@ bool GSRendererPGS::present(bool frame_is_duped)
 	}
 
 #ifdef ORBIS_VULKAN
+	OrbisGSSetOsdResolution(vsync.image ? int(vsync.internal_width) : 0,
+		vsync.image ? int(vsync.internal_height) : 0,
+		int(std::round(vp_width)), int(std::round(vp_height)));
 	prepare_osd_overlay(); // first: it drives the shared CPU-side composition of all the panels
 	prepare_pause_overlay();
 	prepare_bezel_overlay();

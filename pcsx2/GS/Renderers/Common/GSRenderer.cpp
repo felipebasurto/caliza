@@ -2463,9 +2463,26 @@ static void OrbisPrepareOsdPills(bool tick)
 // pause overlay (the MTGS present). Needs proper testing on the console.
 void OrbisGSPrepareOsdExternal()
 {
+	// paraLLEl-GS has no GSDevice, but the OSD composition itself is device-independent.
+	// Enable the same CPU-side state that OrbisLiveTune initializes for the classic renderer.
+	static bool s_external_osd_init = false;
+	if (!s_external_osd_init)
+	{
+		s_external_osd_init = true;
+		s_orbis_gl = true;
+		s_orbis_fps_box = !OrbisFlag("nofps");
+	}
 	OrbisPrepareOsdPills(false);
 	OrbisPrepareBezel(); // device-independent since the bezel pixels are kept CPU-side too
 	OrbisPrepareChallengeIcons(); // same for the badges
+}
+
+void OrbisGSSetOsdResolution(int source_w, int source_h, int output_w, int output_h)
+{
+	s_orbis_res[0] = source_w;
+	s_orbis_res[1] = source_h;
+	s_orbis_res[2] = output_w;
+	s_orbis_res[3] = output_h;
 }
 
 // The RetroAchievements challenge badges for the paraLLEl-GS present path (no GSDevice there).
