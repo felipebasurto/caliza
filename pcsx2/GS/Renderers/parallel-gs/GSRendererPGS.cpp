@@ -526,6 +526,10 @@ bool GSRendererPGS::Init()
 	hacks.unsynced_readbacks = GSConfig.PGSDisableReadbackSync != 0;
 	hacks.backbuffer_promotion = GSConfig.PGSSharpBackbuffer != 0;
 	hacks.allow_blend_demote = GSConfig.PGSBlendDemotion != 0;
+#ifdef ORBIS_VULKAN
+	hacks.fast_msaa = OrbisFlag("pgsmsaa");
+	hacks.coarse_tile_bias = OrbisFlag("pgstilewide") ? 1 : 0;
+#endif
 	iface.set_hacks(hacks);
 
 	return true;
@@ -594,6 +598,10 @@ void GSRendererPGS::UpdateConfig()
 	hacks.unsynced_readbacks = GSConfig.PGSDisableReadbackSync != 0;
 	hacks.backbuffer_promotion = GSConfig.PGSSharpBackbuffer != 0;
 	hacks.allow_blend_demote = GSConfig.PGSBlendDemotion != 0;
+#ifdef ORBIS_VULKAN
+	hacks.fast_msaa = OrbisFlag("pgsmsaa");
+	hacks.coarse_tile_bias = OrbisFlag("pgstilewide") ? 1 : 0;
+#endif
 	iface.set_hacks(hacks);
 }
 
