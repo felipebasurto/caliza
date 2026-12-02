@@ -932,6 +932,65 @@ void TestRendererAwareSettingsAndPgsCompositeMutation()
 		CHECK_TRUE(ini.find("pgsSuperSampling=") == std::string::npos);
 	}
 
+	// PCSX2's still-supported numeric renderer fallback projects as paraLLEl-GS when no
+	// non-empty Caliza/Renderer value overrides it (the same precedence boot uses).
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "EmuCore/GS/Renderer=18\n"));
+		ConsoleBackend backend(options);
+		EventLog log;
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") == nullptr);
+		const SettingItem* row = FindSettingItem(snapshot, "display.upscale-multiplier");
+		CHECK_TRUE(row != nullptr && row->choices.size() == 3 && row->choices[1].label.find("X2") != std::string::npos);
+		const CommandEvent done = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, "2")));
+		CHECK_EQ(static_cast<int>(done.status), static_cast<int>(CommandStatus::Succeeded));
+		const std::string ini = ReadFile(options.global_settings_path);
+		CHECK_TRUE(ini.find("EmuCore/GS/Renderer=18\n") != std::string::npos || ini.find("Renderer=18\n") != std::string::npos);
+		CHECK_TRUE(ini.find("upscale_multiplier=1\n") != std::string::npos);
+		CHECK_TRUE(ini.find("pgsSuperSampling=1\n") != std::string::npos);
+	}
+
+	// Numeric 13 means software. Resolution is fixed native even though the legacy key remains untouched.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "EmuCore/GS/Renderer=13\n"));
+		ConsoleBackend backend(options);
+		EventLog log;
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") == nullptr);
+		const SettingItem* row = FindSettingItem(snapshot, "display.upscale-multiplier");
+		CHECK_TRUE(row != nullptr && row->choices.size() == 1 && row->value == "1");
+		const CommandEvent rejected = WaitTerminal(backend, log,
+			backend.Post(MakeCommand(CommandType::SetSetting, "display.upscale-multiplier", {}, "2")));
+		CHECK_EQ(static_cast<int>(rejected.status), static_cast<int>(CommandStatus::Failed));
+		CHECK_EQ(ReadFile(options.global_settings_path), std::string("EmuCore/GS/Renderer=13\n"));
+	}
+
+	// Caliza/Renderer precedence is not limited to the same file: boot merges global and game layers,
+	// so a non-empty Caliza renderer suppresses the numeric fallback there too.
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/Renderer=Hardware\nEmuCore/GS/Renderer=18\n"));
+		ConsoleBackend backend(options);
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") != nullptr);
+	}
+	{
+		TempDir root;
+		ConsoleBackendOptions options = TestOptions(root);
+		CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/Renderer=paraLLEl\nEmuCore/GS/Renderer=13\n"));
+		ConsoleBackend backend(options);
+		const Snapshot snapshot = backend.GetSnapshot();
+		CHECK_TRUE(FindSettingItem(snapshot, "graphics.filter") == nullptr);
+		const SettingItem* row = FindSettingItem(snapshot, "display.upscale-multiplier");
+		CHECK_TRUE(row != nullptr && row->choices.size() == 3 && row->choices[1].label.find("X2") != std::string::npos);
+	}
+
 	// Vulkan rejects newly selected values above the safe ceiling but never rewrites an existing custom ini value.
 	{
 		TempDir root;

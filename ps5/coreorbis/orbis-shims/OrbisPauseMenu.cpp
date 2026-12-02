@@ -8,6 +8,7 @@
 #include "OrbisPauseMenu.h"
 
 #include "caliza/core/pause_menu.h"
+#include "caliza/core/settings_schema.h"
 #include "ps5/frontend/fe_settings.h"
 
 #include "Config.h"
@@ -265,14 +266,6 @@ std::vector<caliza::PauseSlotInfo> ScanSlots(const std::string& serial, u32 crc)
 	return out;
 }
 
-std::string FormatUpscale(float v)
-{
-	const int iv = static_cast<int>(std::lround(v));
-	if (iv <= 1) return "1";
-	if (iv >= 4) return "4";
-	return std::to_string(iv);
-}
-
 std::string FormatAspect(AspectRatioType t)
 {
 	switch (t)
@@ -284,17 +277,32 @@ std::string FormatAspect(AspectRatioType t)
 	}
 }
 
+std::string FormatRuntimeUpscale(float value)
+{
+	// std::to_string(float) would produce "1.000000", which the integer ini projection rightly treats
+	// as custom. Integral live values keep their exact ini spelling; fractional legacy values are passed
+	// through as decimal text and therefore project as custom rather than being silently rounded.
+	const int integral = static_cast<int>(std::lround(value));
+	if (std::fabs(value - static_cast<float>(integral)) < 0.0001f)
+		return std::to_string(integral);
+	return std::to_string(value);
+}
+
+caliza::settings::RendererKind RuntimeRendererKind()
+{
+	// The running renderer is already boot-resolved; PCSX2's numeric enum uses the same 13/18 values
+	// as the ini compatibility path shared with projection and the web backend.
+	return caliza::settings::RendererKindForIniValues({}, std::to_string(static_cast<int>(EmuConfig.GS.Renderer)));
+}
+
 caliza::PauseQuickSettings ReadCurrentQuickSettings()
 {
 	caliza::PauseQuickSettings q;
-	if (EmuConfig.GS.Renderer == GSRendererType::ParallelGS)
-		q.renderer = caliza::settings::RendererKind::ParallelGS;
-	else if (EmuConfig.GS.Renderer == GSRendererType::SW)
-		q.renderer = caliza::settings::RendererKind::Software;
-	else
-		q.renderer = caliza::settings::RendererKind::VulkanHW;
-	q.upscale = FormatUpscale(EmuConfig.GS.UpscaleMultiplier);
-	q.pgs_super_sampling = std::to_string(static_cast<int>(EmuConfig.GS.PGSSuperSampling));
+	const caliza::settings::RendererKind renderer = RuntimeRendererKind();
+	q.renderer = caliza::settings::RendererKindName(renderer);
+	const caliza::settings::ResolutionPresentationState resolution = caliza::settings::ResolutionPresentation(renderer,
+		FormatRuntimeUpscale(EmuConfig.GS.UpscaleMultiplier), std::to_string(static_cast<unsigned int>(EmuConfig.GS.PGSSuperSampling)));
+	q.upscale = resolution.value;
 	q.aspect = FormatAspect(EmuConfig.GS.AspectRatio);
 	q.deinterlace = std::to_string(static_cast<int>(EmuConfig.GS.InterlaceMode));
 	q.fxaa = EmuConfig.GS.FXAA;
@@ -562,13 +570,23 @@ void ExecuteCommand(const QueuedCommand& qc)
 				changes.push_back({fe::settings::Change::Set, "EmuCore/Speedhacks/EECycleRate", rate});
 				changes.push_back({fe::settings::Change::Set, "EmuCore/Speedhacks/EECycleSkip", skip});
 			}
+			else if (qc.command.id == "upscale_multiplier")
+			{
+				caliza::settings::ResolutionWrite resolution_write;
+				std::string resolution_error;
+				if (!caliza::settings::ResolutionWriteForRenderer(RuntimeRendererKind(), qc.command.value, &resolution_write, &resolution_error))
+				{
+					PushEvent(qc.id, qc.command.type, caliza::CommandStatus::Failed,
+						resolution_error.empty() ? "Unsupported resolution for this renderer" : resolution_error);
+					return;
+				}
+				changes.push_back({fe::settings::Change::Set, "upscale_multiplier", resolution_write.upscale_multiplier});
+				if (resolution_write.write_pgs_super_sampling)
+					changes.push_back({fe::settings::Change::Set, "pgsSuperSampling", resolution_write.pgs_super_sampling});
+			}
 			else
 			{
-				caliza::settings::RendererKind active_renderer = caliza::settings::RendererKind::VulkanHW;
-				if (EmuConfig.GS.Renderer == GSRendererType::ParallelGS)
-					active_renderer = caliza::settings::RendererKind::ParallelGS;
-				else if (EmuConfig.GS.Renderer == GSRendererType::SW)
-					active_renderer = caliza::settings::RendererKind::Software;
+				const caliza::settings::RendererKind active_renderer = RuntimeRendererKind();
 
 				const caliza::settings::SettingDef* def = caliza::settings::FindSettingByKey(qc.command.id);
 				if (!def)

@@ -839,7 +839,7 @@ struct PGSBlackGuardState
 	bool alerted = false;
 	u32 shown0 = 0, noimg = 0, int0 = 0, begin = 0, present = 0;
 	u32 win_shown0 = 0, win_noimg = 0, win_int0 = 0, win_begin = 0, win_present = 0;
-	u64 compile_fail = 0, submit_fail = 0;
+	u64 compile_fail_win50 = 0, submit_fail_win50 = 0;
 };
 
 PGSBlackGuardState s_pgs_black;
@@ -864,27 +864,30 @@ void pgs_black_note_frame(bool begin_failed, bool present_failed, bool no_image,
 	}
 
 	s_pgs_black.consecutive++;
+	// Causes are independent, not a priority chain: one vsync can fail begin
+	// and still have no game image, and the counters must describe both facts.
 	if (begin_failed)
 	{
 		s_pgs_black.begin++;
 		s_pgs_black.win_begin++;
 	}
-	else if (present_failed)
+	if (present_failed)
 	{
 		s_pgs_black.present++;
 		s_pgs_black.win_present++;
 	}
-	else if (internal_zero)
+	if (internal_zero)
 	{
 		s_pgs_black.int0++;
 		s_pgs_black.win_int0++;
-		s_pgs_black.shown0++;
-		s_pgs_black.win_shown0++;
 	}
-	else if (no_image)
+	if (no_image)
 	{
 		s_pgs_black.noimg++;
 		s_pgs_black.win_noimg++;
+	}
+	if (no_image || internal_zero)
+	{
 		s_pgs_black.shown0++;
 		s_pgs_black.win_shown0++;
 	}
@@ -892,11 +895,11 @@ void pgs_black_note_frame(bool begin_failed, bool present_failed, bool no_image,
 	if (s_pgs_black.consecutive == 150 ||
 	    (s_pgs_black.consecutive > 150 && (s_pgs_black.consecutive - 150) % 250 == 0))
 	{
-		std::printf("[pgs-black] ALERT%s consecutive_bad_vsyncs=%u shown0=%u noimg=%u int0=%u begin=%u present=%u compile_fail=%llu submit_fail=%llu render_passes=%u\n",
+		std::printf("[pgs-black] ALERT%s consecutive_bad_vsyncs=%u shown0=%u noimg=%u int0=%u begin=%u present=%u compile_fail_win50=%llu submit_fail_win50=%llu render_passes=%u\n",
 			s_pgs_black.alerted ? " still_black" : "", s_pgs_black.consecutive,
 			s_pgs_black.shown0, s_pgs_black.noimg, s_pgs_black.int0, s_pgs_black.begin, s_pgs_black.present,
-			static_cast<unsigned long long>(s_pgs_black.compile_fail),
-			static_cast<unsigned long long>(s_pgs_black.submit_fail), render_passes);
+			static_cast<unsigned long long>(s_pgs_black.compile_fail_win50),
+			static_cast<unsigned long long>(s_pgs_black.submit_fail_win50), render_passes);
 		std::fflush(stdout);
 		s_pgs_black.alerted = true;
 	}
@@ -977,7 +980,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	s_diag_1x += stats.num_single_sample_dispatches;
 	s_diag_alias += stats.num_fb_z_alias;
 	s_diag_step += stats.num_single_primitive_step;
-	s_diag_simple += stats.num_simple_shading_dispatches;
+	s_diag_simple += stats.num_simple_family_dispatches;
 	s_diag_fastmsaa += stats.num_fast_msaa_dispatches;
 	s_diag_qclear += stats.num_qword_clear_dispatches;
 	s_diag_spec_simple += stats.num_simple_shading_passes;
@@ -1044,13 +1047,13 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 		const u64 submit_delta = submit_total >= s_prev_submit_fail ? submit_total - s_prev_submit_fail : 0;
 		s_prev_compile_fail = compile_total;
 		s_prev_submit_fail = submit_total;
-		s_pgs_black.compile_fail = compile_delta;
-		s_pgs_black.submit_fail = submit_delta;
+		s_pgs_black.compile_fail_win50 = compile_delta;
+		s_pgs_black.submit_fail_win50 = submit_delta;
 		const auto reason = [](FlushReason why) {
 			const int i = int(why);
 			return (i >= 0 && i < 8) ? s_diag_reasons[i] : 0u;
 		};
-		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u simple_disp=%u fastmsaa_disp=%u qclear_disp=%u compile_fail=%llu submit_fail=%llu spec_simple=%u spec_notex=%u spec_nomip=%u spec_nofdd=%u specp_simple=%u specp_notex=%u specp_nomip=%u specp_nofdd=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u pcause=prims:%u,rp:%u,img:%u,scratch:%u,copies:%u,pal:%u black=shown0:%u,noimg:%u,int0:%u,begin:%u,present:%u,consec:%u\n",
+		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u simplefam_disp=%u fastmsaa_disp=%u qclear_disp=%u compile_fail=%llu submit_fail=%llu spec_simple=%u spec_notex=%u spec_nomip=%u spec_nofdd=%u specp_simple=%u specp_notex=%u specp_nomip=%u specp_nofdd=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u pcause=prims:%u,rp:%u,img:%u,scratch:%u,copies:%u,pal:%u black=shown0:%u,noimg:%u,int0:%u,begin:%u,present:%u,consec:%u\n", 
 			static_cast<unsigned long long>(submits_delta), static_cast<double>(fence_delta) / 1e6,
 			s_diag_ss, s_diag_1x, s_diag_simple, s_diag_fastmsaa, s_diag_qclear,
 			static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta),
@@ -1065,7 +1068,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			s_pgs_black.win_begin, s_pgs_black.win_present, s_pgs_black.consecutive);
 		if (compile_delta || submit_delta)
 		{
-			std::printf("[pgs-black] ALERT pipeline/submit failure compile_fail=%llu submit_fail=%llu consecutive_bad_vsyncs=%u\n",
+			std::printf("[pgs-black] ALERT pipeline/submit failure compile_fail_win50=%llu submit_fail_win50=%llu consecutive_bad_vsyncs=%u\n",
 				static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta), s_pgs_black.consecutive);
 		}
 		s_diag_ss = s_diag_1x = s_diag_alias = s_diag_step = 0;

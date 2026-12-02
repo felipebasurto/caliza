@@ -644,6 +644,29 @@ RendererKind RendererKindForValue(const std::string& value)
 	return RendererKind::VulkanHW;
 }
 
+RendererKind RendererKindForIniValues(const std::string& caliza_renderer, const std::string& numeric_renderer)
+{
+	const std::string caliza_value = Trim(caliza_renderer);
+	if (!caliza_value.empty())
+		return RendererKindForValue(caliza_value);
+	const std::string numeric_value = Trim(numeric_renderer);
+	if (!numeric_value.empty())
+	{
+		char* end = nullptr;
+		const long value = std::strtol(numeric_value.c_str(), &end, 10);
+		if (end != numeric_value.c_str() && end && *end == '\0')
+		{
+			// PCSX2 GSRendererType values accepted by the boot loader's compatibility path.
+			if (value == 13)
+				return RendererKind::Software;
+			if (value == 18)
+				return RendererKind::ParallelGS;
+		}
+	}
+	return RendererKind::VulkanHW;
+}
+
+
 const char* RendererKindName(RendererKind renderer)
 {
 	switch (renderer)
@@ -849,6 +872,49 @@ ValidationResult ValidateValue(const SettingDef& def, const std::string& value)
 	}
 	result.error = "unknown value type";
 	return result;
+}
+
+bool ResolutionWriteForRenderer(RendererKind renderer, const std::string& logical_value, ResolutionWrite* out, std::string* error)
+{
+	if (!out)
+		return false;
+	const SettingDef* resolution = FindSetting("display.upscale-multiplier");
+	if (!resolution)
+	{
+		if (error)
+			*error = "resolution schema row is missing";
+		return false;
+	}
+	const ValidationResult validation = ValidateValue(*resolution, logical_value);
+	if (!validation.ok)
+	{
+		if (error)
+			*error = validation.error;
+		return false;
+	}
+	if (renderer == RendererKind::Software && validation.normalized != "1")
+	{
+		if (error)
+			*error = "software rendering is fixed at native 1x resolution";
+		return false;
+	}
+	out->upscale_multiplier = validation.normalized;
+	out->write_pgs_super_sampling = false;
+	out->pgs_super_sampling.clear();
+	if (renderer != RendererKind::ParallelGS)
+		return true;
+	ResolutionPgsWrite pgs_write;
+	std::string translate_error;
+	if (!ResolutionPgsWriteForChoice(validation.normalized, &pgs_write, &translate_error))
+	{
+		if (error)
+			*error = translate_error;
+		return false;
+	}
+	out->upscale_multiplier = pgs_write.upscale_multiplier;
+	out->write_pgs_super_sampling = true;
+	out->pgs_super_sampling = pgs_write.pgs_super_sampling;
+	return true;
 }
 
 bool SameSettingValue(const SettingDef& def, const std::string& a, const std::string& b)

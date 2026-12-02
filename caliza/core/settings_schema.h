@@ -100,6 +100,10 @@ enum class RendererKind
 };
 RendererMask RendererMaskFor(RendererKind renderer);
 RendererKind RendererKindForValue(const std::string& value);
+// Boot-compatible renderer detection from the two supported ini spellings. A non-empty Caliza/Renderer
+// value wins; when it is empty, PCSX2's numeric EmuCore/GS/Renderer values 13 (software) and 18
+// (paraLLEl-GS) are honored. Unknown or absent values mean the hardware Vulkan path.
+RendererKind RendererKindForIniValues(const std::string& caliza_renderer, const std::string& numeric_renderer);
 const char* RendererKindName(RendererKind renderer);
 
 enum class ApplyTiming
@@ -182,6 +186,12 @@ struct ResolutionPresentationState
 	std::string description;
 	bool custom = false;
 };
+struct ResolutionWrite
+{
+	std::string upscale_multiplier;
+	bool write_pgs_super_sampling = false;
+	std::string pgs_super_sampling;
+};
 // Renderer-aware logical state of the one user-facing Resolution row. Projection and web/API adapters share this
 // helper so inherited/custom values are interpreted in exactly one place.
 ResolutionPresentationState ResolutionPresentation(RendererKind renderer, const std::string& upscale_multiplier,
@@ -190,6 +200,12 @@ ResolutionPresentationState ResolutionPresentation(RendererKind renderer, const 
 // compatibility keys the renderer actually consumes. Only backend/adapters call this; presentation
 // layers never write pgsSuperSampling themselves.
 bool ResolutionPgsWriteForChoice(const std::string& logical_value, ResolutionPgsWrite* out, std::string* error = nullptr);
+// Validates one logical Resolution choice for the active renderer and returns the compatibility-key
+// writes that represent it. Vulkan accepts only the safe schema choices through 3x; software accepts
+// only native 1x; paraLLEl-GS returns the upscale_multiplier/pgsSuperSampling pair. Mutation adapters
+// share this so no surface can bypass the renderer-aware ceiling or leave stale explicit super sampling.
+bool ResolutionWriteForRenderer(RendererKind renderer, const std::string& logical_value, ResolutionWrite* out,
+	std::string* error = nullptr);
 
 
 struct LegacyKeyMigration

@@ -39,6 +39,9 @@ VSYNCQ_RE = re.compile(r"ee_vsyncq_ms=([\d.]+)")
 EE_BUSY_RE = re.compile(r"ee_busy_ms=([\d.]+)")
 EE_THROTTLE_RE = re.compile(r"ee_throttle_ms=([\d.]+)")
 GPU_BUSY_RE = re.compile(r"gpu_busy_ms=(-?[\d.]+)")
+GPU_WORKSUM_RE = re.compile(r"gpu_worksum_ms=(-?[\d.]+)")
+GPU_WINDOW_RE = re.compile(r"gpu_window_ms=(-?[\d.]+)")
+GPU_OVERLAP_RE = re.compile(r"gpu_overlap=(-?[\d.]+)")
 MTVU_VU_BUSY_RE = re.compile(r"\[mtvu\].*?vu_busy=([\d.]+)ms")
 MPG_TOTAL_RE = re.compile(r"(?:mpg_total|vu1 mpg same)=(\d+)/(\d+)")
 PGS_BLACK_RE = re.compile(r"\[pgs-black\]\s*(.*)")
@@ -79,8 +82,11 @@ def parse_threads(line):
     vq = VSYNCQ_RE.search(line)
     vals.append(float(vq.group(1)) if vq else None)
     # Optional Ronda 7 fields. Keep positional compatibility with the old five
-    # fields plus vsyncq; absent means unknown, never zero.
-    for regex in (EE_BUSY_RE, EE_THROTTLE_RE, GPU_BUSY_RE):
+    # fields plus vsyncq; absent means unknown, never zero. gpu_worksum is the
+    # unclamped sum of timestamped GPU stages normalized to the measured wall
+    # window; it may overlap, while gpu_busy is its clamped saturation ceiling.
+    for regex in (EE_BUSY_RE, EE_THROTTLE_RE, GPU_BUSY_RE,
+                  GPU_WORKSUM_RE, GPU_WINDOW_RE, GPU_OVERLAP_RE):
         match = regex.search(line)
         vals.append(float(match.group(1)) if match else None)
     return vals
@@ -99,24 +105,27 @@ def _parse_named_counts(text):
     return counts
 
 
+def _extract_nested_field(body, names):
+    # reasons/pcause/black are comma-separated nested fields. They have no spaces
+    # inside the value, so extract only that token instead of discarding every
+    # scalar field that happens to come after them.
+    pattern = re.compile(r"(?:^|\s)(?:" + "|".join(names) + r")=([^\s]*)")
+    match = pattern.search(body)
+    if not match:
+        return body, ""
+    value = match.group(1).strip()
+    body = (body[:match.start()] + " " + body[match.end():]).strip()
+    return body, value
+
+
 def parse_diag(line):
     m = DIAG_RE.search(line)
     if not m:
         return None
     body = m.group(1).strip()
-    reasons = ""
-    pcause = ""
-    # reasons/pcause values contain commas. In Ronda 7 logs they are followed by
-    # pcause/black; in older logs reasons is the final field.
-    rm = re.search(r"(?:^|\s)reasons=(.*?)(?=\s+(?:pcause|pres_causes|black)=|$)", body)
-    if rm:
-        reasons = rm.group(1).strip()
-    pm = re.search(r"(?:^|\s)(?:pcause|pres_causes)=(.*?)(?=\s+black=|$)", body)
-    if pm:
-        pcause = pm.group(1).strip()
-    body = re.sub(r"\s+reasons=.*$", "", body).strip()
-    body = re.sub(r"\s+(?:pcause|pres_causes)=.*$", "", body).strip()
-    body = re.sub(r"\s+black=.*$", "", body).strip()
+    body, reasons = _extract_nested_field(body, ("reasons",))
+    body, pcause = _extract_nested_field(body, ("pcause", "pres_causes"))
+    body, black = _extract_nested_field(body, ("black",))
     fields = {name: float(val) for name, val in DIAG_NUM_RE.findall(body)}
     aliases = {
         "prims": "pc_prims", "prim": "pc_prims", "rp": "pc_rp",
@@ -126,6 +135,15 @@ def parse_diag(line):
     for name, val in _parse_named_counts(pcause).items():
         if name in aliases:
             fields[aliases[name]] = val
+    for name, val in _parse_named_counts(black).items():
+        fields["black_" + name] = val
+    # simple_disp was the short-lived Ronda 7 name. The producer counted the
+    # whole mutually-exclusive simple family (bits 8/9/11), so expose the honest
+    # name even when reading those older lines.
+    if "simple_disp" in fields:
+        if "simplefam_disp" not in fields:
+            fields["simplefam_disp"] = fields["simple_disp"]
+        del fields["simple_disp"]
     return fields, reasons
 
 
@@ -191,15 +209,46 @@ def mean_p90(values):
     return st.mean(values), p90
 
 
+def black_diag_summary(diags):
+    cause_names = ("shown0", "noimg", "int0", "begin", "present")
+    sums = {name: 0.0 for name in cause_names}
+    max_consec = None
+    present = False
+    for fields, _reason in diags:
+        for name in cause_names:
+            key = "black_" + name
+            if key in fields:
+                sums[name] += fields[key]
+                present = True
+        if "black_consec" in fields:
+            value = fields["black_consec"]
+            max_consec = value if max_consec is None else max(max_consec, value)
+            present = True
+    if not present:
+        return ""
+    bits = []
+    if max_consec is not None:
+        bits.append(f"racha max {max_consec:.0f}/150")
+    causes = [f"{name} {sums[name]:.0f}" for name in cause_names if sums[name] > 0]
+    if causes:
+        bits.append("causas " + ", ".join(causes))
+    return "; diag " + ", ".join(bits) if bits else ""
+
+
 def parse_mtvu(line):
-    if "[mtvu]" not in line:
-        return None
     vu = MTVU_VU_BUSY_RE.search(line)
     mpg = MPG_TOTAL_RE.search(line)
-    return {
-        "vu_busy": float(vu.group(1)) if vu else None,
-        "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2))) if mpg else None,
-    }
+    if "[mtvu]" in line:
+        return {
+            "vu_busy": float(vu.group(1)) if vu else None,
+            "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2))) if mpg else None,
+        }
+    # Current pre-Ronda-7 visibility for the MPG fix is the cumulative
+    # "vu1 mpg same=<same>/<total>" fragment inside [eefast]. Accept it as an
+    # MPG-only sample; it carries no vu_busy measurement.
+    if "[eefast]" in line and mpg:
+        return {"vu_busy": None, "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2)))}
+    return None
 
 
 def fmt_ms(mean, p90):
@@ -349,6 +398,12 @@ def main():
         vsyncq_all = [t[5] for t in values if t[5] is not None]
         if vsyncq_all:
             print(f"ee_vsyncq:  {pct_stats(vsyncq_all)}")
+        gpu_window_all = [t[10] for t in values if len(t) > 10 and t[10] is not None]
+        if gpu_window_all:
+            print(f"gpu_window: {pct_stats(gpu_window_all)}")
+        gpu_worksum_all = [t[9] for t in values if len(t) > 9 and t[9] is not None and t[9] >= 0]
+        if gpu_worksum_all:
+            print(f"gpu_worksum: {pct_stats(gpu_worksum_all)} (suma de etapas GPU; puede solapar)")
         # The whole-session median hides a saturated GS: full-speed seconds sit
         # at hundreds of ms idle, and the slow seconds sit at ~0. The verdict
         # has to look at the seconds that are actually below 97%.
@@ -649,7 +704,7 @@ def main():
         # as approximate because EE idle can also be a throttle.
         vals = []
         for t, _bt in th:
-            waits = t[1] + t[3] + (t[5] or 0.0)
+            waits = t[1] + t[2] + t[3] + t[4] + (t[5] or 0.0) + (t[7] or 0.0)
             vals.append(max(0.0, min(1000.0, 1000.0 - waits)))
         em, ep = mean_p90(vals)
         ee_txt = fmt_ms(em, ep) + " aprox"
@@ -675,7 +730,19 @@ def main():
     gpu_vals = [t[0][8] for t in th if len(t[0]) > 8 and t[0][8] is not None and t[0][8] >= 0]
     if gpu_vals:
         gm, gp = mean_p90(gpu_vals)
-        print(f"5. GPU: busy {fmt_ms(gm, gp)} real")
+        suffix = ""
+        worksum_vals = [t[0][9] for t in th
+                        if len(t[0]) > 9 and t[0][9] is not None and t[0][9] >= 0]
+        if worksum_vals:
+            wm, wp = mean_p90(worksum_vals)
+            overlap_seen = any(len(t[0]) > 11 and t[0][11] is not None for t in th)
+            overlap_txt = ""
+            if overlap_seen:
+                overlap_n = sum(1 for t in th
+                                if len(t[0]) > 11 and t[0][11] is not None and t[0][11] >= 0.5)
+                overlap_txt = f", overlap {overlap_n}/{len(worksum_vals)}"
+            suffix = f" (suma etapas {fmt_ms(wm, wp)}{overlap_txt}, busy clampado)"
+        print(f"5. GPU: busy {fmt_ms(gm, gp)} real{suffix}")
     elif wall_mean is not None:
         print(f"5. GPU: busy {wall_mean:.0f}/{wall_p90:.0f} ms/s (estimado desde pgsts)")
     else:
@@ -685,7 +752,7 @@ def main():
         return st.mean(vals) if vals else None
     if diags:
         parts = []
-        for label, key in (("simple", "simple_disp"), ("fastmsaa", "fastmsaa_disp"), ("qclear", "qclear_disp")):
+        for label, key in (("simplefam", "simplefam_disp"), ("fastmsaa", "fastmsaa_disp"), ("qclear", "qclear_disp")):
             val = diag_mean(key)
             if val is not None:
                 parts.append(f"{label} {val:.1f}/ventana")
@@ -702,11 +769,12 @@ def main():
         print("7. pressure causes: sin [pgs-diag]")
     black_alerts = [l for l in black_lines if "ALERT" in l]
     if black_alerts:
-        print(f"8. black guard: ALERTA ({len(black_alerts)} eventos); ultimo: {black_alerts[-1][:80]}")
+        black_status = f"ALERTA ({len(black_alerts)} eventos); ultimo: {black_alerts[-1][:80]}"
     elif any("recovered" in l for l in black_lines):
-        print("8. black guard: hubo racha negra pero se recupero")
+        black_status = "hubo racha negra pero se recupero"
     else:
-        print("8. black guard: sin alertas")
+        black_status = "sin alertas"
+    print(f"8. black guard: {black_status}{black_diag_summary(diags)}")
     if gs_saturated or vsyncq_hi:
         print("9. cuello probable: GS/GPU, no EE")
         print("10. accion: bajar resolucion/SSAA o revisar pcause + pgsts; no subir clocks EE a ciegas")

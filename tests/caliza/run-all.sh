@@ -29,9 +29,8 @@ echo '== cover art (download/cache/path mechanics) =='
 "$out/test_covers"
 
 echo '== pause menu model =='
-"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -Icaliza/core \
-  caliza/core/pause_menu.cpp caliza/core/settings_schema.cpp caliza/core/catalog_model.cpp \
-  tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
+"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -I. -Icaliza/core \
+  caliza/core/pause_menu.cpp caliza/core/settings_schema.cpp tests/caliza/test_pause_menu.cpp -o "$out/test_pause_menu"
 "$out/test_pause_menu"
 
 echo '== diagnostics classifier & fault recovery =='

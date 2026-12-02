@@ -186,7 +186,20 @@ std::string IniValueOr(const IniState& state, const std::string& key, const std:
 
 caliza::settings::RendererKind EffectiveWebRenderer(const IniState& own, const IniState& global)
 {
-	return caliza::settings::RendererKindForValue(IniValueOr(own, "Caliza/Renderer", IniValueOr(global, "Caliza/Renderer", "Hardware")));
+	// ParseIni canonicalizes EmuCore/GS/Renderer to bare Renderer. Match boot's merged-ini
+	// precedence: a non-empty effective Caliza/Renderer wins; otherwise numeric 13 is software
+	// and numeric 18 is paraLLEl-GS.
+	const std::string caliza_renderer = IniValueOr(own, "Caliza/Renderer", IniValueOr(global, "Caliza/Renderer", ""));
+	const std::string numeric_renderer = IniValueOr(own, "Renderer", IniValueOr(global, "Renderer", ""));
+	return caliza::settings::RendererKindForIniValues(caliza_renderer, numeric_renderer);
+}
+
+IniState StateFromLines(const std::vector<IniLine>& lines)
+{
+	std::string text;
+	for (const IniLine& line : lines)
+		text += line.raw + "\n";
+	return ReadState(text);
 }
 
 std::string ResolutionJson(caliza::settings::RendererKind renderer, const IniState& own, const IniState& global)
@@ -1251,17 +1264,8 @@ void WebServer::ApiSave(const Request& req, Response& res)
 	if (g)
 		ReadFile(m_cfg.gs_ini, web_global_text);
 	const IniState web_global_before = ReadState(web_global_text);
-	IniState web_own_cur = before;
-	caliza::settings::RendererKind web_renderer = EffectiveWebRenderer(web_own_cur, g ? web_global_before : IniState{});
 	const auto is_coordinated_hidden_key = [](const std::string& k) {
 		return k == "MemoryCards/Slot1_Enable" || k == "MemoryCards/Slot2_Enable" || k == "EmuCore/EnableCheats";
-	};
-	const auto set_cur_renderer_key = [&](const std::string& val, bool present) {
-		web_own_cur.kv.erase(std::remove_if(web_own_cur.kv.begin(), web_own_cur.kv.end(),
-			[](const auto& kv) { return kv.first == "Caliza/Renderer"; }), web_own_cur.kv.end());
-		if (present)
-			web_own_cur.kv.emplace_back("Caliza/Renderer", val);
-		web_renderer = EffectiveWebRenderer(web_own_cur, g ? web_global_before : IniState{});
 	};
 	std::vector<IniLine> lines = ParseIni(text);
 	if (!existed && g)
@@ -1293,6 +1297,10 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				res.body = Error(("bad setting: " + arg).c_str());
 				return;
 			}
+			// Batch lines are applied in order. Re-read the in-memory file now, not the pre-batch
+			// state, so a renderer change or unset earlier in this same POST controls validation and translation.
+			const IniState current_lines = StateFromLines(lines);
+			const caliza::settings::RendererKind current_renderer = EffectiveWebRenderer(current_lines, g ? web_global_before : current_lines);
 			const caliza::settings::SettingDef* def = caliza::settings::FindSettingByKey(key);
 			if (!def)
 			{
@@ -1308,7 +1316,7 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				res.body = Error(("setting is hidden or unvalidated: " + def->compatibility_key).c_str());
 				return;
 			}
-			if (!caliza::settings::HasRenderer(def->renderer_mask, caliza::settings::RendererMaskFor(web_renderer)))
+			if (!caliza::settings::HasRenderer(def->renderer_mask, caliza::settings::RendererMaskFor(current_renderer)))
 			{
 				res.status = 400;
 				res.body = Error(("setting does not apply to the active renderer: " + def->compatibility_key).c_str());
@@ -1324,27 +1332,18 @@ void WebServer::ApiSave(const Request& req, Response& res)
 			std::vector<std::pair<std::string, std::string>> writes{{def->compatibility_key, validation.normalized}};
 			if (def->compatibility_key == "upscale_multiplier")
 			{
-				if (web_renderer == caliza::settings::RendererKind::Software && validation.normalized != "1")
+				caliza::settings::ResolutionWrite resolution_write;
+				std::string translate_error;
+				if (!caliza::settings::ResolutionWriteForRenderer(current_renderer, validation.normalized, &resolution_write, &translate_error))
 				{
 					res.status = 400;
-					res.body = Error("software rendering is fixed at native 1x resolution");
+					res.body = Error((translate_error.empty() ? ("bad setting: " + arg) : translate_error).c_str());
 					return;
 				}
-				if (web_renderer == caliza::settings::RendererKind::ParallelGS)
-				{
-					caliza::settings::ResolutionPgsWrite composite;
-					std::string translate_error;
-					if (!caliza::settings::ResolutionPgsWriteForChoice(validation.normalized, &composite, &translate_error))
-					{
-						res.status = 400;
-						res.body = Error(translate_error.c_str());
-						return;
-					}
-					writes = {{"upscale_multiplier", composite.upscale_multiplier}, {"pgsSuperSampling", composite.pgs_super_sampling}};
-				}
+				writes = {{"upscale_multiplier", resolution_write.upscale_multiplier}};
+				if (resolution_write.write_pgs_super_sampling)
+					writes.push_back({"pgsSuperSampling", resolution_write.pgs_super_sampling});
 			}
-			if (def->compatibility_key == "Caliza/Renderer")
-				set_cur_renderer_key(validation.normalized, true);
 			for (const auto& write : writes)
 			{
 				bool placed = false;
@@ -1389,8 +1388,7 @@ void WebServer::ApiSave(const Request& req, Response& res)
 			lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == key; }), lines.end());
 			if (key == "upscale_multiplier")
 				lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const IniLine& l) { return l.kv && l.key == "pgsSuperSampling"; }), lines.end());
-			if (key == "Caliza/Renderer")
-				set_cur_renderer_key("", false);
+
 			changes++;
 		}
 		else if ((verb == "patch+" || verb == "patch-" || verb == "cheat+" || verb == "cheat-") && g)

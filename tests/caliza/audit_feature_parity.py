@@ -78,8 +78,8 @@ def main() -> int:
         ("settingVisibleForRenderer" in js, "web app does not filter rows with schema renderer metadata"),
         ("data.resolution" in js, "web app does not consume backend resolution projection metadata"),
         ("OrbisMTVURingKB" not in js, "web app exposes the internal MTVU ring control"),
-        ("RegistryToJson" in web_server and "ResolutionPgsWriteForChoice" in web_server,
-         "web server is not using live schema metadata/composite PGS mutation"),
+        ("RegistryToJson" in web_server and "ResolutionWriteForRenderer" in web_server,
+         "web server is not using live schema metadata/renderer-aware resolution mutation"),
     ]
     static_failed = False
     for ok, message in renderer_checks:

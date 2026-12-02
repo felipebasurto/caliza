@@ -10,7 +10,6 @@
 #pragma once
 
 #include "contract.h"
-#include "settings_schema.h"
 
 #include <string>
 #include <vector>
@@ -38,9 +37,11 @@ struct PauseSlotInfo
 
 struct PauseQuickSettings
 {
-	settings::RendererKind renderer = settings::RendererKind::VulkanHW;
+	// Renderer-aware logical Resolution value ("1", "2", "3" or "custom"), not necessarily the
+	// literal upscale_multiplier bytes. renderer uses settings::RendererKindName values
+	// ("vulkan", "parallel-gs" or "software") supplied by the platform adapter.
 	std::string upscale = "1";
-	std::string pgs_super_sampling = "0";
+	std::string renderer = "vulkan";
 	std::string aspect = "Auto 4:3/3:2";
 	std::string deinterlace = "0";
 	bool fxaa = false;

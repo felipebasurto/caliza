@@ -84,7 +84,7 @@ int main()
 	pgs.values["Caliza/Renderer"] = "paraLLEl";
 	const std::vector<SettingCategory> pgs_rows = ProjectSettings(pgs);
 	if (HasItem(pgs_rows, "graphics.filter") || HasItem(pgs_rows, "graphics.max-anisotropy") ||
-		HasItem(pgs_rows, "graphics.accurate-blending") || HasItem(pgs_rows, "performance.hwdownload-mode"))
+		HasItem(pgs_rows, "graphics.accurate-blending-unit") || HasItem(pgs_rows, "performance.hwdownload-mode"))
 		return Fail("paraLLEl-GS projection exposes hardware-only rows") ? 0 : 1;
 	if (!HasItem(pgs_rows, "display.aspect-ratio")) return Fail("paraLLEl-GS projection lost common rows") ? 0 : 1;
 	const SettingItem* pgs_resolution = FindItem(pgs_rows, "display.upscale-multiplier");

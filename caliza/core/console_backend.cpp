@@ -852,9 +852,16 @@ private:
 
 	settings::RendererKind EffectiveRenderer(const settings::DocumentState& own, const settings::DocumentState& global) const
 	{
-		if (const settings::SettingDef* renderer = settings::FindSetting("graphics.renderer"))
-			return settings::RendererKindForValue(settings::EffectiveValue(*renderer, own, global));
-		return settings::RendererKind::VulkanHW;
+		// ParseSettingsDocument canonicalizes EmuCore/GS/Renderer to bare Renderer. Match boot's
+		// merged-ini precedence: any non-empty effective Caliza/Renderer wins; only when it is empty
+		// does the still-supported numeric PCSX2 renderer key select software (13) or PGS (18).
+		const std::string* own_caliza = settings::FindValue(own, "Caliza/Renderer");
+		const std::string* global_caliza = settings::FindValue(global, "Caliza/Renderer");
+		const std::string* own_numeric = settings::FindValue(own, "Renderer");
+		const std::string* global_numeric = settings::FindValue(global, "Renderer");
+		const std::string caliza_value = own_caliza ? *own_caliza : (global_caliza ? *global_caliza : std::string());
+		const std::string numeric_value = own_numeric ? *own_numeric : (global_numeric ? *global_numeric : std::string());
+		return settings::RendererKindForIniValues(caliza_value, numeric_value);
 	}
 
 	settings::RendererKind EffectiveRendererForPath(const std::string& path, ConsoleSettingScope scope)
@@ -1060,24 +1067,22 @@ private:
 			return Failure(ref.def->id + " does not apply to the active renderer (" + settings::RendererKindName(renderer) + ")");
 		if (ref.def->id == "display.upscale-multiplier")
 		{
-			if (renderer == settings::RendererKind::Software && mutation.value != "1")
-				return Failure("software rendering is fixed at native 1x resolution");
-			if (renderer == settings::RendererKind::ParallelGS)
+			settings::ResolutionWrite write;
+			std::string translate_error;
+			if (!settings::ResolutionWriteForRenderer(renderer, mutation.value, &write, &translate_error))
+				return Failure(translate_error);
+			mutations.clear();
+			settings::Mutation upscale;
+			upscale.kind = settings::Mutation::Kind::Set;
+			upscale.key = "upscale_multiplier";
+			upscale.value = write.upscale_multiplier;
+			mutations.push_back(std::move(upscale));
+			if (write.write_pgs_super_sampling)
 			{
-				settings::ResolutionPgsWrite write;
-				std::string translate_error;
-				if (!settings::ResolutionPgsWriteForChoice(mutation.value, &write, &translate_error))
-					return Failure(translate_error);
-				mutations.clear();
-				settings::Mutation upscale;
-				upscale.kind = settings::Mutation::Kind::Set;
-				upscale.key = "upscale_multiplier";
-				upscale.value = write.upscale_multiplier;
 				settings::Mutation super_sampling;
 				super_sampling.kind = settings::Mutation::Kind::Set;
 				super_sampling.key = "pgsSuperSampling";
 				super_sampling.value = write.pgs_super_sampling;
-				mutations.push_back(std::move(upscale));
 				mutations.push_back(std::move(super_sampling));
 			}
 		}

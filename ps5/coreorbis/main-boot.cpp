@@ -5100,13 +5100,58 @@ int main()
         extern unsigned long long g_orbis_ee_waitvu_ticks, g_orbis_ee_vuring_ticks, g_orbis_ee_vsyncq_ticks;
         extern unsigned long long g_orbis_ee_throttle_ticks;
         extern unsigned long long g_orbis_hwdraw_n;
+#ifdef ORBIS_VULKAN
+        extern std::atomic<uint64_t> g_orbis_pgs_gpu_work_ns;
+#endif
         static unsigned long long p0, p1, p2, p3, p4, p5, p6, p7, p8, p9;
+        const double gs_idle_ms = (g_orbis_gs_idle_ticks - p0) / 1596000.0;
+        const double waitgs_ms = (g_orbis_ee_waitgs_ticks - p1) / 1596000.0;
+        const double ringfull_ms = (g_orbis_ee_stall_ticks - p2) / 1596000.0;
+        const double waitvu_ms = (g_orbis_ee_waitvu_ticks - p6) / 1596000.0;
+        const double vuring_ms = (g_orbis_ee_vuring_ticks - p7) / 1596000.0;
+        const double vsyncq_ms = (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0;
+        const double throttle_ms = (g_orbis_ee_throttle_ticks - p9) / 1596000.0;
+        const TickClock::time_point t_threads = TickClock::now();
+        static TickClock::time_point threads_prev_time;
+        static bool threads_prev_valid = false;
+        const double gpu_window_ms = threads_prev_valid ?
+          ms_between(threads_prev_time, t_threads) : ms_between(t_sleep, t_threads);
+        int gpu_busy_ms = -1;
+        double gpu_worksum_ms = -1.0;
+        int gpu_overlap = 0;
+#ifdef ORBIS_VULKAN
+        static uint64_t pgs_gpu_prev = 0;
+        static bool pgs_gpu_prev_valid = false;
+        const uint64_t gpu_ns = g_orbis_pgs_gpu_work_ns.load(std::memory_order_relaxed);
+        if (!OrbisFlag("pgsts"))
+        {
+          // Toggling pgsts on must not turn all pre-enable GPU work into one fake
+          // saturated second. The first enabled tick only establishes the baseline.
+          pgs_gpu_prev = gpu_ns;
+          pgs_gpu_prev_valid = false;
+        }
+        else if (!pgs_gpu_prev_valid)
+        {
+          pgs_gpu_prev = gpu_ns;
+          pgs_gpu_prev_valid = true;
+        }
+        else
+        {
+          const uint64_t gpu_delta_ns = gpu_ns >= pgs_gpu_prev ? gpu_ns - pgs_gpu_prev : 0;
+          if (gpu_window_ms > 0.0)
+          {
+            gpu_worksum_ms = (static_cast<double>(gpu_delta_ns) / 1e6) * (1000.0 / gpu_window_ms);
+            gpu_busy_ms = static_cast<int>(std::clamp(gpu_worksum_ms + 0.5, 0.0, 1000.0));
+            gpu_overlap = gpu_worksum_ms > 1005.0 ? 1 : 0;
+          }
+          pgs_gpu_prev = gpu_ns;
+        }
+#endif
 #ifdef ORBIS_PS4
         static double prev_ee_cpu_s = 0.0;
         const double cur_ee_cpu_s = ps4_thread_cpu_seconds(0);
         const double ee_busy_ms = cur_ee_cpu_s >= prev_ee_cpu_s ? (cur_ee_cpu_s - prev_ee_cpu_s) * 1000.0 : 0.0;
         prev_ee_cpu_s = cur_ee_cpu_s;
-        const double ee_throttle_ms = (g_orbis_ee_throttle_ticks - p9) / 1596000.0;
 
         static uint64_t prev_gpu_busy = 0, prev_gpu_span = 0;
         static uint64_t prev_gpu_sub = 0, prev_gpu_comp = 0;
@@ -5121,27 +5166,30 @@ int main()
         const uint64_t d_gcomp = g_comp >= prev_gpu_comp ? g_comp - prev_gpu_comp : 0;
         prev_gpu_busy = g_busy; prev_gpu_span = g_span;
         prev_gpu_sub = g_sub; prev_gpu_comp = g_comp;
-        const double wall_dt_ms = ms_between(t_flags, t_lines) + ms_between(t_sleep, t_flags);
-        const double gpu_busy_ms = d_gspan > 0 ? (wall_dt_ms * static_cast<double>(d_gbusy) / static_cast<double>(d_gspan)) : -1.0;
+        if (d_gspan > 0 && gpu_busy_ms < 0)
+        {
+          const double wall_dt_ms = gpu_window_ms > 0.0 ? gpu_window_ms : (ms_between(t_flags, t_lines) + ms_between(t_sleep, t_flags));
+          gpu_busy_ms = static_cast<int>(std::clamp((wall_dt_ms * static_cast<double>(d_gbusy) / static_cast<double>(d_gspan)) + 0.5, 0.0, 1000.0));
+        }
 
         int ks_run = 0, ks_rdy = 0, ks_umtx = 0, ks_slp = 0, ks_lock = 0;
         const int ks_n = ps4_kstate_counts(&ks_run, &ks_rdy, &ks_umtx, &ks_slp, &ks_lock);
-        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ee_busy_ms=%.0f ee_throttle_ms=%.0f gpu_busy_ms=%.0f gpu_sub=%llu/%llu pres=%llu/%llu kstate=%d/%d/%d/%d/%d(%d) ticker_cpu=%d\n",
-          g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
-          (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
-          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0,
-          (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0,
-          ee_busy_ms, ee_throttle_ms, gpu_busy_ms,
+        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ee_throttle_ms=%.0f ee_busy_ms=%.0f gpu_busy_ms=%d gpu_worksum_ms=%.0f gpu_window_ms=%.0f gpu_overlap=%d gpu_sub=%llu/%llu pres=%llu/%llu kstate=%d/%d/%d/%d/%d(%d) ticker_cpu=%d\n",
+          g_orbis_hwdraw_n - p5, gs_idle_ms, waitgs_ms, g_orbis_ee_waitgs_n - p3,
+          ringfull_ms, g_orbis_ee_stall_n - p4, waitvu_ms, vuring_ms, vsyncq_ms, throttle_ms, ee_busy_ms,
+          gpu_busy_ms, gpu_worksum_ms, gpu_window_ms, gpu_overlap,
           static_cast<unsigned long long>(d_gsub), static_cast<unsigned long long>(d_gcomp),
           wsi_presents, wsi_present_failures,
           ks_run, ks_rdy, ks_umtx, ks_slp, ks_lock, ks_n, cpu_start);
 #else
-        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ticker_cpu=%d\n",
-          g_orbis_hwdraw_n - p5, (g_orbis_gs_idle_ticks - p0) / 1596000.0, (g_orbis_ee_waitgs_ticks - p1) / 1596000.0, g_orbis_ee_waitgs_n - p3,
-          (g_orbis_ee_stall_ticks - p2) / 1596000.0, g_orbis_ee_stall_n - p4,
-          (g_orbis_ee_waitvu_ticks - p6) / 1596000.0, (g_orbis_ee_vuring_ticks - p7) / 1596000.0,
-          (g_orbis_ee_vsyncq_ticks - p8) / 1596000.0, cpu_start);
+        const double ee_busy_ms = std::clamp(1000.0 - (waitgs_ms + ringfull_ms + waitvu_ms + vuring_ms + vsyncq_ms + throttle_ms), 0.0, 1000.0);
+        printf("[threads] draws=%llu gs_idle_ms=%.0f ee_waitgs_ms=%.0f(%llu) ee_ringfull_ms=%.0f(%llu) ee_waitvu_ms=%.0f ee_vuring_ms=%.0f ee_vsyncq_ms=%.0f ee_throttle_ms=%.0f ee_busy_ms=%.0f gpu_busy_ms=%d gpu_worksum_ms=%.0f gpu_window_ms=%.0f gpu_overlap=%d ticker_cpu=%d\n",
+          g_orbis_hwdraw_n - p5, gs_idle_ms, waitgs_ms, g_orbis_ee_waitgs_n - p3,
+          ringfull_ms, g_orbis_ee_stall_n - p4, waitvu_ms, vuring_ms, vsyncq_ms, throttle_ms, ee_busy_ms,
+          gpu_busy_ms, gpu_worksum_ms, gpu_window_ms, gpu_overlap, cpu_start);
 #endif
+        threads_prev_time = t_threads;
+        threads_prev_valid = true;
         p0 = g_orbis_gs_idle_ticks; p1 = g_orbis_ee_waitgs_ticks; p2 = g_orbis_ee_stall_ticks; p3 = g_orbis_ee_waitgs_n; p4 = g_orbis_ee_stall_n; p5 = g_orbis_hwdraw_n; p6 = g_orbis_ee_waitvu_ticks; p7 = g_orbis_ee_vuring_ticks; p8 = g_orbis_ee_vsyncq_ticks; p9 = g_orbis_ee_throttle_ticks;
       }
 #ifdef ORBIS_VULKAN

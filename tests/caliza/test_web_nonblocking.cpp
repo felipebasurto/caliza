@@ -200,6 +200,68 @@ int main()
 	Check(switch_and_set.find("400") != std::string::npos,
 		"web API tracks renderer change within the same POST batch and rejects 2x on Software");
 
+
+	// Numeric EmuCore/GS/Renderer remains a boot-compatible renderer selector: 18 is paraLLEl-GS.
+	WriteFile(root + "/gs.ini", "EmuCore/GS/Renderer=18\n");
+	const std::string numeric_pgs = HttpGet(server.Port(), "/api/settings?id=%40global");
+	Check(numeric_pgs.find("\"renderer\":\"parallel-gs\"") != std::string::npos,
+		"web projection honors numeric EmuCore/GS/Renderer=18 as paraLLEl-GS");
+	const std::string numeric_x2 = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=2\n");
+	Check(numeric_x2.find("200 OK") != std::string::npos, "numeric PGS logical X2 resolution accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("EmuCore/GS/Renderer=18\n") != std::string::npos,
+			"numeric PGS ini key remains intact through web mutation");
+		Check(ini.find("upscale_multiplier=1\n") != std::string::npos && ini.find("pgsSuperSampling=1\n") != std::string::npos,
+			"numeric PGS resolution mutation wrote the composite key pair");
+	}
+
+	// Numeric 13 is software, with resolution fixed at native 1x.
+	WriteFile(root + "/gs.ini", "EmuCore/GS/Renderer=13\n");
+	const std::string numeric_sw = HttpGet(server.Port(), "/api/settings?id=%40global");
+	Check(numeric_sw.find("\"renderer\":\"software\"") != std::string::npos,
+		"web projection honors numeric EmuCore/GS/Renderer=13 as software");
+	const std::string numeric_sw_rejected = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set upscale_multiplier=2\n");
+	Check(numeric_sw_rejected.find("400") != std::string::npos, "numeric software renderer rejects non-native resolution");
+
+	// A non-empty Caliza/Renderer keeps precedence over either numeric compatibility value.
+	WriteFile(root + "/gs.ini", "Caliza/Renderer=Hardware\nEmuCore/GS/Renderer=18\n");
+	Check(HttpGet(server.Port(), "/api/settings?id=%40global").find("\"renderer\":\"vulkan\"") != std::string::npos,
+		"Caliza Hardware suppresses numeric PGS fallback");
+	WriteFile(root + "/gs.ini", "Caliza/Renderer=paraLLEl\nEmuCore/GS/Renderer=13\n");
+	Check(HttpGet(server.Port(), "/api/settings?id=%40global").find("\"renderer\":\"parallel-gs\"") != std::string::npos,
+		"Caliza paraLLEl suppresses numeric software fallback");
+
+	// Regression: batched commands are sequential. Once the renderer line in the same batch has
+	// switched to PGS, the following logical X2 resolution must use PGS composite translation.
+	WriteFile(root + "/gs.ini", "Caliza/Renderer=Hardware\nupscale_multiplier=3\n");
+	const std::string batch_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global",
+		"set Caliza/Renderer=paraLLEl\nset upscale_multiplier=2\n");
+	Check(batch_resp.find("200 OK") != std::string::npos, "renderer+resolution batch accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("Caliza/Renderer=paraLLEl\n") != std::string::npos,
+			"batched renderer update was written");
+		Check(ini.find("upscale_multiplier=1\n") != std::string::npos && ini.find("pgsSuperSampling=1\n") != std::string::npos,
+			"batched resolution used post-renderer PGS state rather than stale pre-batch hardware state");
+	}
+
+
+	// In a global batch, unsetting Caliza/Renderer must also expose the numeric fallback for the
+	// next command; the pre-batch global snapshot is not a second stale copy of the file being edited.
+	WriteFile(root + "/gs.ini", "Caliza/Renderer=Hardware\nEmuCore/GS/Renderer=18\nupscale_multiplier=3\n");
+	const std::string unset_batch_resp = HttpRequest(server.Port(), "POST", "/api/settings?id=%40global",
+		"unset Caliza/Renderer\nset upscale_multiplier=2\n");
+	Check(unset_batch_resp.find("200 OK") != std::string::npos, "global unset-renderer+resolution batch accepted");
+	{
+		std::ifstream in(root + "/gs.ini", std::ios::binary);
+		const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		Check(ini.find("upscale_multiplier=1\n") != std::string::npos && ini.find("pgsSuperSampling=1\n") != std::string::npos,
+			"global batch used numeric PGS fallback after unsetting Caliza renderer");
+	}
+
 	server.Stop();
 	(void)unlink(chd.c_str());
 	(void)unlink((cache + "/chd-serials.txt").c_str());
