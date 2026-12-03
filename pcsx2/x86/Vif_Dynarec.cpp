@@ -17,6 +17,7 @@ static __fi void OrbisDvifCount(std::atomic<u64>& counter)
 
 void dVifReset(int idx)
 {
+	std::memset(nVif[idx].hotCache, 0, sizeof(nVif[idx].hotCache));
 	nVif[idx].vifBlocks.reset();
 
 	const size_t offset = idx ? HostMemoryMap::VIF1recOffset : HostMemoryMap::VIF0recOffset;
@@ -27,6 +28,7 @@ void dVifReset(int idx)
 
 void dVifRelease(int idx)
 {
+	std::memset(nVif[idx].hotCache, 0, sizeof(nVif[idx].hotCache));
 	nVif[idx].vifBlocks.clear();
 }
 
@@ -517,28 +519,42 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	// values here which cause false recblock cache misses.
 	const u32 key0 = doMask ? vifRegs.mask : 0;
 
-	block.hash_key = hash_key;
-	block.key0 = key0;
-	block.key1 = key1;
-
-	//DevCon.WriteLn("nVif%d: Recompiled Block!", idx);
-	//DevCon.WriteLn(L"[num=% 3d][upkType=0x%02x][scl=%d][cl=%d][wl=%d][mode=%d][m=%d][mask=%s]",
-	//	block.num, block.upkType, block.scl, block.cl, block.wl, block.mode,
-	//	doMask >> 4, doMask ? wxsFormat( L"0x%08x", block.mask ).c_str() : L"ignored"
-	//);
-
-	// Seach in cache before trying to compile the block
-	nVifBlock* b = v.vifBlocks.find(block);
-	if (b) [[likely]]
-		OrbisDvifCount(g_orbis_dvif_stats[idx].cache_hits);
-	else
-		b = dVifCompile<idx>(block, isFill);
-
-	if (!b || !b->startPtr) [[unlikely]]
+	const u64 keys01 = static_cast<u64>(key0) | (static_cast<u64>(key1) << 32);
+	const u32 hot_idx = (hash_key ^ (hash_key >> 4) ^ (hash_key >> 8)) & 15u;
+	nVifHotEntry& hot = v.hotCache[hot_idx];
+	uptr startPtr;
+	u16 length;
+	if (hot.hash_key == static_cast<u16>(hash_key) && hot.keys01 == keys01 && hot.startPtr != 0) [[likely]]
 	{
-		OrbisDvifCount(g_orbis_dvif_stats[idx].interp_fallbacks);
-		_nVifUnpack(idx, data, vifRegs.mode, isFill);
-		return;
+		startPtr = hot.startPtr;
+		length = hot.length;
+		OrbisDvifCount(g_orbis_dvif_stats[idx].cache_hits);
+	}
+	else
+	{
+		block.hash_key = static_cast<u16>(hash_key);
+		block.key0 = key0;
+		block.key1 = key1;
+
+		// Search in cache before trying to compile the block
+		nVifBlock* b = v.vifBlocks.find(block);
+		if (b) [[likely]]
+			OrbisDvifCount(g_orbis_dvif_stats[idx].cache_hits);
+		else
+			b = dVifCompile<idx>(block, isFill);
+
+		if (!b || !b->startPtr) [[unlikely]]
+		{
+			OrbisDvifCount(g_orbis_dvif_stats[idx].interp_fallbacks);
+			_nVifUnpack(idx, data, vifRegs.mode, isFill);
+			return;
+		}
+		startPtr = b->startPtr;
+		length = b->length;
+		hot.keys01 = keys01;
+		hot.startPtr = startPtr;
+		hot.hash_key = static_cast<u16>(hash_key);
+		hot.length = length;
 	}
 
 	{ // Execute the block
@@ -548,15 +564,15 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 		u8* startmem = VU.Mem + (vif.tag.addr & (vuMemLimit - 0x10));
 		u8* endmem   = VU.Mem + vuMemLimit;
 
-		if ((startmem + b->length) <= endmem) [[likely]]
+		if ((startmem + length) <= endmem) [[likely]]
 		{
 			// No wrapping, you can run the fast dynarec
-			((nVifrecCall)b->startPtr)((uptr)startmem, (uptr)data);
+			((nVifrecCall)startPtr)((uptr)startmem, (uptr)data);
 		}
 		else
 		{
 			VIF_LOG("Running Interpreter Block: nVif%x - VU Mem Ptr Overflow; falling back to interpreter. Start = %x End = %x num = %x, wl = %x, cl = %x",
-				v.idx, vif.tag.addr, vif.tag.addr + (block.num * 16), block.num, block.wl, block.cl);
+				v.idx, vif.tag.addr, vif.tag.addr + (vifRegs.num * 16), vifRegs.num, vifRegs.cycle.wl, vifRegs.cycle.cl);
 			OrbisDvifCount(g_orbis_dvif_stats[idx].interp_fallbacks);
 			_nVifUnpack(idx, data, vifRegs.mode, isFill);
 		}

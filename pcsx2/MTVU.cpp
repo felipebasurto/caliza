@@ -495,7 +495,7 @@ void VU_Thread::ExecuteRingBuffer()
 								fflush(stdout);
 							}
 						}
-						else if (std::memcmp(&VU1.Micro[vu_micro_addr], &buffer[m_read_pos], size) == 0)
+						else if (OrbisMemEq(&VU1.Micro[vu_micro_addr], &buffer[m_read_pos], size))
 						{
 							m_read_pos += size_u32(size);
 							OrbisMtvuCount(g_orbis_vu1_mpg_same);
@@ -530,8 +530,9 @@ void VU_Thread::ExecuteRingBuffer()
 					break;
 				case MTVU_VIF_UNPACK:
 				{
-					u32 vif_copy_size = static_cast<u32>((uptr)&vif.StructEnd - (uptr)&vif.tag);
-					Read(&vif.tag, vif_copy_size);
+					constexpr u32 vif_copy_size = static_cast<u32>(offsetof(vifStruct, StructEnd) - offsetof(vifStruct, tag));
+					std::memcpy(&vif.tag, &buffer[m_read_pos], vif_copy_size);
+					m_read_pos += size_u32(vif_copy_size);
 					ReadRegs(&vifRegs);
 					u32 size = Read();
 					OrbisHist(2, (vif.tag.addr >> 4) & 0x3ff, vif.tag.cmd & 0xff, vifRegs.num, size); // vk-285-80
@@ -802,7 +803,7 @@ __fi u32 VU_Thread::Read()
 
 __fi void VU_Thread::Read(void* dest, u32 size)
 {
-	memcpy(dest, &buffer[m_read_pos], size);
+	OrbisCopy(dest, &buffer[m_read_pos], size);
 	m_read_pos += size_u32(size);
 }
 
@@ -826,7 +827,7 @@ __fi void VU_Thread::Write(u32 val)
 
 __fi void VU_Thread::Write(const void* src, u32 size)
 {
-	memcpy(GetWritePtr(), src, size);
+	OrbisCopy(GetWritePtr(), src, size);
 	m_write_pos += size_u32(size);
 }
 

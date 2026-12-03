@@ -33,12 +33,18 @@ union nVifBlock
 		uptr value;
 	};
 
-}; // 16 bytes
+	__fi u64 loadKeys01() const
+	{
+		u64 v;
+		std::memcpy(&v, &key0, sizeof(v));
+		return v;
+	}
 
-// 0x4000 is enough but 0x10000 allow
-// * to skip the compare value of the first double world in lookup
-// * to use a 16 bits move instead of an 'and' mask to compute the hashed key
-#define hSize 0x10000 // [usn*1:mask*1:upk*4:num*8] hash...
+}; // 24 bytes on 64-bit
+static_assert(offsetof(nVifBlock, key0) == 4 && offsetof(nVifBlock, key1) == 8);
+
+// upkType is 6 bits ((cmd & 0x1f) | (usn << 5)) and num is 8 bits -> hash_key is strictly in [0, 0x3FFF].
+#define hSize 0x4000 // [usn*1:mask*1:upk*4:num*8] hash...
 
 // HashBucket is a container which uses a built-in hash function
 // to perform quick searches. It is designed around the nVifBlock structure
@@ -49,23 +55,26 @@ union nVifBlock
 class HashBucket
 {
 protected:
+	alignas(64) static inline nVifBlock s_empty_cell{};
 	std::array<nVifBlock*, hSize> m_bucket;
 
 public:
 	HashBucket()
 	{
-		m_bucket.fill(nullptr);
+		m_bucket.fill(&s_empty_cell);
 	}
 
 	~HashBucket() { clear(); }
 
 	__fi nVifBlock* find(const nVifBlock& dataPtr)
 	{
+		pxAssert(dataPtr.hash_key < hSize);
 		nVifBlock* chainpos = m_bucket[dataPtr.hash_key];
+		const u64 want = dataPtr.loadKeys01();
 
 		while (true)
 		{
-			if (chainpos->key0 == dataPtr.key0 && chainpos->key1 == dataPtr.key1)
+			if (chainpos->loadKeys01() == want && chainpos->startPtr != 0)
 				return chainpos;
 
 			if (chainpos->startPtr == 0)
@@ -77,16 +86,22 @@ public:
 
 	void add(const nVifBlock& dataPtr)
 	{
-		u32 b = dataPtr.hash_key;
+		const u32 b = dataPtr.hash_key;
+		pxAssert(b < hSize);
 
 		u32 size = bucket_size(dataPtr);
 
 		// Warning there is an extra +1 due to the empty cell
 		// Performance note: 64B align to reduce cache miss penalty in `find`
-		if ((m_bucket[b] = (nVifBlock*)pcsx2_aligned_realloc(m_bucket[b], sizeof(nVifBlock) * (size + 2), 64, sizeof(nVifBlock) * (size + 1))) == NULL)
+		nVifBlock* cur = m_bucket[b];
+		nVifBlock* next = (cur == &s_empty_cell)
+			? static_cast<nVifBlock*>(_aligned_malloc(sizeof(nVifBlock) * 2, 64))
+			: static_cast<nVifBlock*>(pcsx2_aligned_realloc(cur, sizeof(nVifBlock) * (size + 2), 64, sizeof(nVifBlock) * (size + 1)));
+		if (next == nullptr)
 		{
 			pxFailRel("Failed to allocate HashBucket Chain");
 		}
+		m_bucket[b] = next;
 
 		// Replace the empty cell by the new block and create a new empty cell
 		memcpy(&m_bucket[b][size++], &dataPtr, sizeof(nVifBlock));
@@ -114,22 +129,15 @@ public:
 	void clear()
 	{
 		for (auto& bucket : m_bucket)
-			safe_aligned_free(bucket);
+		{
+			if (bucket && bucket != &s_empty_cell)
+				_aligned_free(bucket);
+			bucket = &s_empty_cell;
+		}
 	}
 
 	void reset()
 	{
 		clear();
-
-		// Allocate an empty cell for all buckets
-		for (auto& bucket : m_bucket)
-		{
-			if ((bucket = (nVifBlock*)_aligned_malloc(sizeof(nVifBlock), 16)) == nullptr)
-			{
-				pxFailRel("Failed to allocate HashBucket Chain on reset");
-			}
-
-			memset(bucket, 0, sizeof(nVifBlock));
-		}
 	}
 };

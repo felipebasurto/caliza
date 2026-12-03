@@ -182,23 +182,22 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
 			xFastCall((void*)mVU1clearlpStateJIT);
 	}
 
-	// Save P/Q Regs
+	// Save P/Q Regs (SSE4.1 EXTRACTPS avoids 6x PSHUF.D shuffles; xmmPQ is dead on exit).
 	if (qInst)
-		xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-	xMOVSS(ptr32[&mVU.regs().VI[REG_Q].UL], xmmPQ);
-	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-	xMOVSS(ptr32[&mVU.regs().pending_q], xmmPQ);
-	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
+	{
+		xEXTRACTPS(ptr32[&mVU.regs().VI[REG_Q].UL], xmmPQ, 1);
+		xMOVSS(ptr32[&mVU.regs().pending_q], xmmPQ);
+	}
+	else
+	{
+		xMOVSS(ptr32[&mVU.regs().VI[REG_Q].UL], xmmPQ);
+		xEXTRACTPS(ptr32[&mVU.regs().pending_q], xmmPQ, 1);
+	}
 
 	if (isVU1)
 	{
-		if (pInst)
-			xPSHUF.D(xmmPQ, xmmPQ, 0xb4); // Swap Pending/Active P
-		xPSHUF.D(xmmPQ, xmmPQ, 0xC6); // 3 0 1 2
-		xMOVSS(ptr32[&mVU.regs().VI[REG_P].UL], xmmPQ);
-		xPSHUF.D(xmmPQ, xmmPQ, 0x87); // 0 2 1 3
-		xMOVSS(ptr32[&mVU.regs().pending_p], xmmPQ);
-		xPSHUF.D(xmmPQ, xmmPQ, 0x27); // 3 2 1 0
+		xEXTRACTPS(ptr32[&mVU.regs().VI[REG_P].UL], xmmPQ, pInst ? 3 : 2);
+		xEXTRACTPS(ptr32[&mVU.regs().pending_p], xmmPQ, pInst ? 2 : 3);
 	}
 
 	// Save MAC, Status and CLIP Flag Instances
@@ -221,13 +220,13 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
 		xMOV(ptr32[&mVU.regs().micro_statusflags[2]], gprF2);
 		xMOV(ptr32[&mVU.regs().micro_statusflags[3]], gprF3);
 	}
-	else // Flush flag instances
+	else // Flush flag instances (reuse gprT2/gprT1 directly to avoid store-to-load stalls)
 	{
-		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_CLIP_FLAG].UL]);
+		xMOVDZX(xmmT1, gprT2);
 		xSHUF.PS(xmmT1, xmmT1, 0);
 		xMOVAPS(ptr128[&mVU.regs().micro_clipflags], xmmT1);
 
-		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_MAC_FLAG].UL]);
+		xMOVDZX(xmmT1, gprT1);
 		xSHUF.PS(xmmT1, xmmT1, 0);
 		xMOVAPS(ptr128[&mVU.regs().micro_macflags], xmmT1);
 

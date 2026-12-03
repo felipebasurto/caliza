@@ -65,15 +65,12 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	xCMPEQ.PS(regT1, regT2); // Set all F's if each vector is zero
 	xMOVMSKPS(gprT2, regT1); // Used for Zero Flag Calculation
 
-	if (AND_XYZW != 0xf)
-		xAND(mReg, AND_XYZW); // Grab "Is Signed" bits from the previous calculation
+	// Both mReg and gprT2 come from MOVMSKPS (bits 3:0 only, upper bits zero),
+	// so (mReg << 4) | gprT2 packs Sign|Zero cleanly and a single AND masks both.
 	xSHL(mReg, 4);
-
-	//-------------------------Check for Zero flags------------------------------
-
-	if (AND_XYZW != 0xf)
-		xAND(gprT2, AND_XYZW); // Grab "Is Zero" bits from the previous calculation
 	xOR(mReg, gprT2);
+	if (AND_XYZW != 0xf)
+		xAND(mReg, AND_XYZW | (AND_XYZW << 4));
 
 	//-------------------------Overflow Flags-----------------------------------
 	// We can't really do this because of the limited range of x86 and the value MIGHT genuinely be FLT_MAX (x86)

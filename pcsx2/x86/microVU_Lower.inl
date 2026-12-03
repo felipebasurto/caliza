@@ -1988,18 +1988,25 @@ mVUop(mVU_IBEQ)
 	pass1 { mVUanalyzeCondBranch2(mVU, _Is_, _It_); }
 	pass2
 	{
-		if (mVUlow.memReadIs)
-			xMOV(gprT1, ptr32[&mVU.VIbackup]);
-		else
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-
-		if (mVUlow.memReadIt)
-			xXOR(gprT1, ptr32[&mVU.VIbackup]);
+		if (!mVUlow.memReadIs && !mVUlow.memReadIt && (_Is_ == 0 || _It_ == 0))
+		{
+			mVU.regAlloc->moveVIToGPR(gprT1, _Is_ ? _Is_ : _It_);
+		}
 		else
 		{
-			const xRegister32& regT = mVU.regAlloc->allocGPR(_It_);
-			xXOR(gprT1, regT);
-			mVU.regAlloc->clearNeeded(regT);
+			if (mVUlow.memReadIs)
+				xMOV(gprT1, ptr32[&mVU.VIbackup]);
+			else
+				mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
+
+			if (mVUlow.memReadIt)
+				xXOR(gprT1, ptr32[&mVU.VIbackup]);
+			else if (_It_ != 0)
+			{
+				const xRegister32& regT = mVU.regAlloc->allocGPR(_It_);
+				xXOR(gprT1, regT);
+				mVU.regAlloc->clearNeeded(regT);
+			}
 		}
 
 		if (!(isBadOrEvil))
@@ -2093,18 +2100,25 @@ mVUop(mVU_IBNE)
 	pass1 { mVUanalyzeCondBranch2(mVU, _Is_, _It_); }
 	pass2
 	{
-		if (mVUlow.memReadIs)
-			xMOV(gprT1, ptr32[&mVU.VIbackup]);
-		else
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-
-		if (mVUlow.memReadIt)
-			xXOR(gprT1, ptr32[&mVU.VIbackup]);
+		if (!mVUlow.memReadIs && !mVUlow.memReadIt && (_Is_ == 0 || _It_ == 0))
+		{
+			mVU.regAlloc->moveVIToGPR(gprT1, _Is_ ? _Is_ : _It_);
+		}
 		else
 		{
-			const xRegister32& regT = mVU.regAlloc->allocGPR(_It_);
-			xXOR(gprT1, regT);
-			mVU.regAlloc->clearNeeded(regT);
+			if (mVUlow.memReadIs)
+				xMOV(gprT1, ptr32[&mVU.VIbackup]);
+			else
+				mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
+
+			if (mVUlow.memReadIt)
+				xXOR(gprT1, ptr32[&mVU.VIbackup]);
+			else if (_It_ != 0)
+			{
+				const xRegister32& regT = mVU.regAlloc->allocGPR(_It_);
+				xXOR(gprT1, regT);
+				mVU.regAlloc->clearNeeded(regT);
+			}
 		}
 
 		if (!(isBadOrEvil))

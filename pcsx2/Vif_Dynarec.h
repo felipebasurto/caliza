@@ -17,6 +17,16 @@ extern void VifUnpackSSE_Init();
 
 _vifT extern void dVifUnpack(const u8* data, bool isFill);
 
+struct nVifHotEntry
+{
+	u64 keys01;
+	uptr startPtr;
+	u16 hash_key;
+	u16 length;
+	u32 _pad;
+};
+static_assert(sizeof(nVifHotEntry) == 24);
+
 struct nVifStruct
 {
 	// Buffer for partial transfers (should always be first to ensure alignment)
@@ -30,6 +40,9 @@ struct nVifStruct
 
 	u8*                     recWritePtr; // current write pos into the reserve
 	u8*                     recEndPtr;
+
+	// L1D-resident direct-mapped cache for hot unpack blocks (avoids 2-level pointer chase into HashBucket).
+	alignas(16) nVifHotEntry hotCache[16];
 
 	HashBucket              vifBlocks;   // Vif Blocks
 

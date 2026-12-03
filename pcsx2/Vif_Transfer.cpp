@@ -115,6 +115,35 @@ _vifT void vifTransferLoop(u32* &data) {
 						taken++;
 						continue;
 					}
+					if (cmd == 0x20 && left >= 2) // STMASK
+					{
+						vifXRegs.code = code;
+						vifXRegs.mask = d[1];
+						vifX.tag.size = 0;
+						d += 2;
+						left -= 2;
+						taken++;
+						continue;
+					}
+					if ((cmd == 0x30 || cmd == 0x31) && left >= 5 && THREAD_VU1) // STROW / STCOL
+					{
+						vifXRegs.code = code;
+						u32* dst = (cmd == 0x30) ? vifX.MaskRow._u32 : vifX.MaskCol._u32;
+						dst[0] = d[1];
+						dst[1] = d[2];
+						dst[2] = d[3];
+						dst[3] = d[4];
+						vifX.tag.addr = 4;
+						vifX.tag.size = 0;
+						if (cmd == 0x30)
+							vu1Thread.WriteRow(vifX);
+						else
+							vu1Thread.WriteCol(vifX);
+						d += 5;
+						left -= 5;
+						taken++;
+						continue;
+					}
 					if (upk_whole && OrbisIsValidVif1UnpackCmd(cmd) && nVif[idx].bSize == 0)
 					{
 						vifXRegs.code = code;

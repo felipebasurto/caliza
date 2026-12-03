@@ -78,19 +78,22 @@ void mVUsaveReg(const xmm& reg, xAddressVoid ptr, int xyzw, bool modXYZW)
 			xEXTRACTPS(ptr32[ptr + 8], reg, 2);
 			break;
 		case 4: // Y
-			if (!modXYZW)
-				mVUunpack_xyzw(reg, reg, 1);
-			xMOVSS(ptr32[ptr + 4], reg);
+			if (modXYZW)
+				xMOVSS(ptr32[ptr + 4], reg);
+			else
+				xEXTRACTPS(ptr32[ptr + 4], reg, 1);
 			break;
 		case 2: // Z
-			if (!modXYZW)
-				mVUunpack_xyzw(reg, reg, 2);
-			xMOVSS(ptr32[ptr + 8], reg);
+			if (modXYZW)
+				xMOVSS(ptr32[ptr + 8], reg);
+			else
+				xEXTRACTPS(ptr32[ptr + 8], reg, 2);
 			break;
 		case 1: // W
-			if (!modXYZW)
-				mVUunpack_xyzw(reg, reg, 3);
-			xMOVSS(ptr32[ptr + 12], reg);
+			if (modXYZW)
+				xMOVSS(ptr32[ptr + 12], reg);
+			else
+				xEXTRACTPS(ptr32[ptr + 12], reg, 3);
 			break;
 		case 8: // X
 			xMOVSS(ptr32[ptr], reg);

@@ -35,23 +35,13 @@ void mVUdispatcherAB(mV)
 		if (mvuNeedsFPCRUpdate(mVU))
 			xLDMXCSR(ptr32[isVU0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 
-		// Load Regs
-		xMOVAPS (xmmT1, ptr128[&mVU.regs().VI[REG_P].UL]);
-		xMOVAPS (xmmPQ, ptr128[&mVU.regs().VI[REG_Q].UL]);
-		xMOVDZX (xmmT2, ptr32[&mVU.regs().pending_q]);
-		xSHUF.PS(xmmPQ, xmmT1, 0); // wzyx = PPQQ
-		//Load in other Q instance
-		xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-		xMOVSS(xmmPQ, xmmT2);
-		xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-
+		// Load Regs (SSE4.1 INSERTPS builds [Q, pending_q, P, pending_p] in 4 ops instead of 11).
+		xMOVSSZX(xmmPQ, ptr32[&mVU.regs().VI[REG_Q].UL]);
+		xINSERTPS(xmmPQ, ptr32[&mVU.regs().pending_q], _MM_MK_INSERTPS_NDX(0, 1, 0));
 		if (isVU1)
 		{
-			//Load in other P instance
-			xMOVDZX(xmmT2, ptr32[&mVU.regs().pending_p]);
-			xPSHUF.D(xmmPQ, xmmPQ, 0x1B);
-			xMOVSS(xmmPQ, xmmT2);
-			xPSHUF.D(xmmPQ, xmmPQ, 0x1B);
+			xINSERTPS(xmmPQ, ptr32[&mVU.regs().VI[REG_P].UL], _MM_MK_INSERTPS_NDX(0, 2, 0));
+			xINSERTPS(xmmPQ, ptr32[&mVU.regs().pending_p], _MM_MK_INSERTPS_NDX(0, 3, 0));
 		}
 
 		xMOVAPS(xmmT1, ptr128[&mVU.regs().micro_macflags]);

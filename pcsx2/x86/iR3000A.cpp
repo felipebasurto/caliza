@@ -58,6 +58,29 @@ extern void psxBREAK();
 
 u32 g_psxMaxRecMem = 0;
 
+// 1-bit-per-1KiB-page dirty bitmap covering all 8 MiB ExposedIopRam so recClearIOP
+// skips untouched IOP DMA buffers without scanning BASEBLOCK entries word by word.
+static constexpr u32 kPsxRecPageShift = 10;
+static constexpr u32 kPsxRecBitmapLimit = Ps2MemSize::TotalIopRam;
+static u64 s_psxRecPageDirty[(kPsxRecBitmapLimit >> kPsxRecPageShift) / 64] = {};
+
+static __fi void psxRecMarkPagesDirty(u32 hwStart, u32 byteLen)
+{
+	if (hwStart >= kPsxRecBitmapLimit || byteLen == 0)
+		return;
+	const u32 firstPage = hwStart >> kPsxRecPageShift;
+	const u32 hwEnd = std::min<u32>(hwStart + byteLen, kPsxRecBitmapLimit);
+	const u32 lastPage = (hwEnd - 1) >> kPsxRecPageShift;
+	for (u32 p = firstPage; p <= lastPage; ++p)
+		s_psxRecPageDirty[p >> 6] |= (1ULL << (p & 63));
+}
+
+static __fi bool psxRecPageHasCode(u32 hwAddr)
+{
+	const u32 p = hwAddr >> kPsxRecPageShift;
+	return (s_psxRecPageDirty[p >> 6] & (1ULL << (p & 63))) != 0;
+}
+
 uptr psxRecLUT[0x10000];
 u32 psxhwLUT[0x10000];
 
@@ -1055,6 +1078,7 @@ void recResetIOP()
 		memset(s_pInstCache, 0, sizeof(EEINST) * s_nInstCacheSize);
 
 	recBlocks.Reset();
+	std::memset(s_psxRecPageDirty, 0, sizeof(s_psxRecPageDirty));
 	g_psxMaxRecMem = 0;
 
 	psxbranch = 0;
@@ -1151,6 +1175,7 @@ static __fi u32 psxRecClearMem(u32 pc)
 		recBlocks.Remove(toRemoveFirst, (blockidx - 1));
 	}
 
+#ifdef PCSX2_DEVBUILD
 	blockidx = 0;
 	while (BASEBLOCKEX* pexblock = recBlocks[blockidx++])
 	{
@@ -1160,6 +1185,7 @@ static __fi u32 psxRecClearMem(u32 pc)
 			pxFail("[IOP] Impossible block clearing failure");
 		}
 	}
+#endif
 
 	iopClearRecLUT(PSX_GETBLOCK(lowerextent), upperextent - lowerextent);
 
@@ -1169,8 +1195,20 @@ static __fi u32 psxRecClearMem(u32 pc)
 static __fi void recClearIOP(u32 Addr, u32 Size)
 {
 	u32 pc = Addr;
-	while (pc < Addr + Size * 4)
+	const u32 end = Addr + Size * 4;
+	while (pc < end)
+	{
+		if (pc >= g_psxMaxRecMem)
+			return;
+		const u32 hw = HWADDR(pc);
+		if (hw < kPsxRecBitmapLimit && !psxRecPageHasCode(hw))
+		{
+			const u32 nextPage = (pc & ~((1u << kPsxRecPageShift) - 1u)) + (1u << kPsxRecPageShift);
+			pc = (nextPage > pc) ? nextPage : end;
+			continue;
+		}
 		pc += PSXREC_CLEARM(pc);
+	}
 }
 
 void psxSetBranchReg()
@@ -1839,6 +1877,7 @@ StartRecomp:
 
 	pxAssert((psxpc - startpc) >> 2 <= 0xffff);
 	s_pCurBlockEx->size = (psxpc - startpc) >> 2;
+	psxRecMarkPagesDirty(s_pCurBlockEx->startpc, s_pCurBlockEx->size * 4);
 
 	if (!(psxpc & 0x10000000))
 		g_psxMaxRecMem = std::max((psxpc & ~0xa0000000), g_psxMaxRecMem);

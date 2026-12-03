@@ -597,6 +597,33 @@ int main()
 #endif
 	}
 
+	// Verify SSE4.1 INSERTPS/EXTRACTPS P/Q load/save round-trip (microVU_Execute.inl + microVU_Branch.inl).
+	{
+		uint8_t* pq_buf = region.ptr + 61440;
+		x86Emitter::use_avx = true;
+		xSetPtr(pq_buf);
+		xMOVSSZX(xmm15, ptr32[rdi]);
+		xINSERTPS(xmm15, ptr32[rdi + 4], (1 << 4));
+		xINSERTPS(xmm15, ptr32[rdi + 8], (2 << 4));
+		xINSERTPS(xmm15, ptr32[rdi + 12], (3 << 4));
+		xEXTRACTPS(ptr32[rsi], xmm15, 1);
+		xMOVSS(ptr32[rsi + 4], xmm15);
+		xEXTRACTPS(ptr32[rsi + 8], xmm15, 3);
+		xEXTRACTPS(ptr32[rsi + 12], xmm15, 2);
+		xRET();
+		if (static_cast<size_t>(xGetPtr() - pq_buf) == 0)
+			std::abort();
+#if defined(__x86_64__)
+		using PQFn = void (*)(const uint32_t*, uint32_t*);
+		const uint32_t in[4] = {0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u};
+		const uint32_t exp[4] = {0x55667788u, 0x11223344u, 0xddeeff00u, 0x99aabbccu};
+		uint32_t out[4] = {};
+		reinterpret_cast<PQFn>(pq_buf)(in, out);
+		if (std::memcmp(out, exp, 16) != 0)
+			std::abort();
+#endif
+	}
+
 	std::printf("test_jit_codegen_ab: PASS\n");
 	return 0;
 }
