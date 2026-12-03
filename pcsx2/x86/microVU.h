@@ -65,6 +65,8 @@ struct microProgManager
 	microIR<mProgSize> IRinfo;             // IR information
 	microProgramList*  prog [mProgSize/2]; // List of microPrograms indexed by startPC values
 	microProgramQuick  quick[mProgSize/2]; // Quick reference to valid microPrograms for current execution
+	u16                quickUsed[mProgSize/2]; // Populated indices in quick[] for exact range-aware invalidation
+	u32                quickUsedCount;
 	microProgram*      cur;                // Pointer to currently running MicroProgram
 	int                total;              // Total Number of valid MicroPrograms
 	int                isSame;             // Current cached microProgram is Exact Same program as mVU.regs().Micro (-1 = unknown, 0 = No, 1 = Yes)

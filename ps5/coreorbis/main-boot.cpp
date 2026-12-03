@@ -3748,6 +3748,8 @@ extern "C" void ps4_sampler_register_thread(const char* name);
 extern "C" void ps4_sampler_set_enabled(int on);
 extern "C" void ps4_sampler_set_code_dumps(int on);
 extern "C" void ps4_hot_profiler_set_enabled(int on);
+extern "C" __attribute__((weak)) void ps4_watch_thread(const char* name);
+void OrbisJitProfSetEnabled(bool on);
 extern "C" __attribute__((weak)) void ac_ps4_get_gpu_busy(uint64_t* busy_ticks, uint64_t* span_ticks);
 extern "C" __attribute__((weak)) void ac_ps4_get_stats(uint64_t* submitted, uint64_t* completed, uint64_t* bo_bytes,
                                                         uint64_t* bo_count);
@@ -3759,6 +3761,9 @@ int main()
 #ifdef ORBIS_PS4
   // PS4 port (AI-assisted): before any call into a system library (the PS5 loads a title's modules itself).
   orbis_ps4_load_system_modules();
+  // Name the main/EE thread so ps4_runtime assigns it a private 10 MiB dlmalloc arena from kArenaThreads.
+  if (ps4_watch_thread)
+    ps4_watch_thread("CPU Thread");
   orbis_ps4_enable_dmem_aliasing(); // before the guest RAM's views (fastmem) are mapped
   (void)ps4_kstate_init("boot");
 #endif
@@ -5024,13 +5029,17 @@ int main()
   // flexible) so the EE RAM writes can't clobber it (worker pthread stacks were
   // placed inside the memory map -> stack corruption -> NULL calls).
 #ifdef ORBIS_PS4
-  if (orbis_flag("ps4sampler"))
+  const bool want_sampler = orbis_flag("ps4sampler");
+  const bool want_hotprof = orbis_flag("ps4hotprof");
+  if (want_sampler || want_hotprof)
+    OrbisJitProfSetEnabled(true);
+  if (want_sampler)
   {
-    ps4_sampler_register_thread("EE");
+    ps4_sampler_register_thread("CPU Thread");
     ps4_sampler_set_code_dumps(!orbis_flag("ps4nocodedumps"));
     ps4_sampler_set_enabled(1);
   }
-  if (orbis_flag("ps4hotprof"))
+  if (want_hotprof)
     ps4_hot_profiler_set_enabled(1);
 #endif
   ps5::debug::set_line(2, "Execute begin");
@@ -5156,9 +5165,13 @@ int main()
 #endif
 #ifdef ORBIS_PS4
         static double prev_ee_cpu_s = 0.0;
+        static bool prev_ee_cpu_valid = false;
         const double cur_ee_cpu_s = ps4_thread_cpu_seconds(0);
-        const double ee_busy_ms = cur_ee_cpu_s >= prev_ee_cpu_s ? (cur_ee_cpu_s - prev_ee_cpu_s) * 1000.0 : 0.0;
+        double ee_busy_ms = 0.0;
+        if (prev_ee_cpu_valid && cur_ee_cpu_s >= prev_ee_cpu_s && gpu_window_ms > 0.0)
+          ee_busy_ms = std::clamp(((cur_ee_cpu_s - prev_ee_cpu_s) * 1000.0) * (1000.0 / gpu_window_ms), 0.0, 1000.0);
         prev_ee_cpu_s = cur_ee_cpu_s;
+        prev_ee_cpu_valid = (cur_ee_cpu_s > 0.0);
 
         static uint64_t prev_gpu_busy = 0, prev_gpu_span = 0;
         static uint64_t prev_gpu_sub = 0, prev_gpu_comp = 0;

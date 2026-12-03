@@ -399,8 +399,8 @@ const xRegister32
 			}
 			else
 			{
-				if (info.Index == rbp && displacement_size == 0)
-					displacement_size = 1; // forces [ebp] to be encoded as [ebp+0]!
+				if ((info.Index.Id & 7) == rbp.Id && displacement_size == 0)
+					displacement_size = 1; // forces [ebp]/[r13] to be encoded as [reg+0]!
 
 				ModRM(displacement_size, regfield, info.Index.Id & 7);
 			}
@@ -422,8 +422,8 @@ const xRegister32
 			}
 			else
 			{
-				if (info.Base == rbp && displacement_size == 0)
-					displacement_size = 1; // forces [ebp] to be encoded as [ebp+0]!
+				if ((info.Base.Id & 7) == rbp.Id && displacement_size == 0)
+					displacement_size = 1; // forces [ebp+idx]/[r13+idx] to be encoded as [reg+idx+0]!
 
 				ModRM(displacement_size, regfield, ModRm_UseSib);
 				SibSB(info.Scale, info.Index.Id & 7, info.Base.Id & 7);

@@ -392,6 +392,16 @@ class AnalyzeRunUnitsTest(AnalyzeRunPauseTest):
         out = self.run_analyzer(boot)
         self.assertIn("2. EE CPU: 500/500 ms/s aprox", out)
 
+    def test_vu1_saturated_with_unloaded_gpu_and_zero_vsyncq_is_not_blamed_on_gpu(self):
+        boot = """[boot] t+1s state=2 eepc=00081fc0 eecy=100000000 ioppc=0000be9c iopcy=1 rec=1/1
+[boot] t+2s state=2 eepc=00081fc0 eecy=218000000 ioppc=0000be9c iopcy=1 rec=1/1
+[threads] draws=0 gs_idle_ms=0 ee_waitgs_ms=0(0) ee_ringfull_ms=0(0) ee_waitvu_ms=0 ee_vuring_ms=110 ee_vsyncq_ms=0 ee_throttle_ms=0 ee_busy_ms=990 gpu_busy_ms=400 gpu_worksum_ms=400 gpu_window_ms=1003 gpu_overlap=0 ticker_cpu=2
+[mtvu] per s: kicks=80000 coalesced=70000 ringstalls=4500 laps ee/vu=35/35 wakeups=50 spin/sleep=50/0 | backlog hwm 2047 KB (cap 2048 KB) vuring=110ms waitvu=0ms vu_busy=995ms vu_exec_credit=900ms vu_wait_spin/sleep=5/0ms ee_spin/yield=50000/9000 mpg_rate=500/1500 mpg_total=1000/3000
+"""
+        out = self.run_analyzer(boot)
+        self.assertIn("9. cuello probable: VU1/MTVU (+ EE), GS sin backpressure pero cerca del limite", out)
+        self.assertIn("El cuello principal es VU1/MTVU + EE, no GPU.", out)
+
 
 if __name__ == "__main__":
     unittest.main()

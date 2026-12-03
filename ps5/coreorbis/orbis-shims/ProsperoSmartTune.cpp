@@ -428,9 +428,10 @@ void TuneThread(int lead_in_seconds)
 
 	bool baseline_passed = base_m.Passes();
 	float best_avg = base_m.avg;
-	if (!baseline_passed)
+	if (!baseline_passed && !g_orbis_pgs)
 	{
 		// Test whether GPU readbacks (Don't wait) recover full speed at 1x.
+		// Hardware renderer only: paraLLEl-GS never reads GSConfig.HWDownloadMode.
 		Candidate fast_rb = best;
 		fast_rb.readbacks = 3;
 		TuneStatus("TUNE: FAST READBACKS", "MEASURING 1x - PLAY!");

@@ -346,9 +346,18 @@ void report(int fd, ThreadSamples& t, double window_start, ReportScratch& r) {
             const uint64_t address = key & ~kJitTag;
             uint32_t guest = 0;
             uint64_t host = 0;
-            if (ps4_jit_owner && ps4_jit_owner(address, &guest, &host)) {
+            bool owned = false;
+            if (ps4_jit_owner) {
+                owned = ps4_jit_owner(address, &guest, &host) != 0;
+                if (!owned)
+                    owned = ps4_jit_owner(address + 8, &guest, &host) != 0;
+                if (!owned)
+                    owned = ps4_jit_owner(address + 15, &guest, &host) != 0;
+            }
+            if (owned) {
+                const uint64_t off = address >= host ? (address - host) : 0;
                 snprintf(line, sizeof(line), "  %5.1f%% jit 0x%llx guest %08x +%llx\n", percent,
-                         static_cast<unsigned long long>(address), guest, static_cast<unsigned long long>(address - host));
+                         static_cast<unsigned long long>(address), guest, static_cast<unsigned long long>(off));
                 noteHotFunction(guest, host, r.entries[i].count);
             } else {
                 snprintf(line, sizeof(line), "  %5.1f%% jit 0x%llx\n", percent, static_cast<unsigned long long>(address));

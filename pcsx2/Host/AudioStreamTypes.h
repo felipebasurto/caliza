@@ -72,7 +72,11 @@ struct AudioStreamParameters
 	static constexpr u16 DEFAULT_STRETCH_SEEKWINDOW = 20;
 	static constexpr u16 DEFAULT_STRETCH_OVERLAP = 10;
 
+#ifdef ORBIS_PS4
+	static constexpr bool DEFAULT_STRETCH_USE_QUICKSEEK = true;
+#else
 	static constexpr bool DEFAULT_STRETCH_USE_QUICKSEEK = false;
+#endif
 	static constexpr bool DEFAULT_STRETCH_USE_AA_FILTER = false;
 
 	void LoadSave(SettingsWrapper& wrap, const char* section);

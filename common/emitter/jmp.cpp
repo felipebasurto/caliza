@@ -17,6 +17,7 @@
  */
 
 #include "common/emitter/internal.h"
+#include <cstdlib>
 
 namespace x86Emitter
 {
@@ -247,6 +248,8 @@ namespace x86Emitter
 		if (opsize == 1)
 		{
 			pxAssertMsg(is_s8(displacement), "Emitter Error: Invalid short jump displacement.");
+			if (!is_s8(displacement))
+				std::abort();
 			BasePtr[-1] = (s8)displacement;
 		}
 		else

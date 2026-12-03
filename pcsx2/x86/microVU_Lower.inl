@@ -1170,28 +1170,37 @@ mVUop(mVU_ILW)
 	pass2
 	{
 		void* ptr = mVU.regs().Mem + offsetSS;
-		std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, offsetSS));
-		if (!optaddr.has_value())
+		if (!EmuConfig.Gamefixes.IbitHack && _Is_ == 0)
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			if (!EmuConfig.Gamefixes.IbitHack)
+			const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
+			const std::optional<xAddressVoid> optaddr(mVUoptimizeConstantAddr(mVU, 0, _Imm11_, offsetSS));
+			if (optaddr.has_value())
 			{
-				if (_Imm11_ != 0)
-					xADD(gprT1, _Imm11_);
+				xMOVZX(regT, ptr16[optaddr.value()]);
+				mVU.regAlloc->clearNeeded(regT);
+				mVU.profiler.EmitOp(opILW);
+				return;
 			}
-			else
-			{
-				mVUloadCurI(mVU, gprT2); // vk-285-109
-				xSHL(gprT2, 21);
-				xSAR(gprT2, 21);
-
-				xADD(gprT1, gprT2);
-			}
-			mVUaddrFix(mVU, gprT1q, gprT2q);
+			mVU.regAlloc->clearNeeded(regT);
 		}
+		mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
+		if (!EmuConfig.Gamefixes.IbitHack)
+		{
+			if (_Imm11_ != 0)
+				xADD(gprT1, _Imm11_);
+		}
+		else
+		{
+			mVUloadCurI(mVU, gprT2); // vk-285-109
+			xSHL(gprT2, 21);
+			xSAR(gprT2, 21);
+
+			xADD(gprT1, gprT2);
+		}
+		mVUaddrFix(mVU, gprT1q, gprT2q);
 
 		const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-		xMOVZX(regT, ptr16[optaddr.has_value() ? optaddr.value() : mVUmemAddr(mVU, ptr, gprT1q)]);
+		xMOVZX(regT, ptr16[mVUmemAddr(mVU, ptr, gprT1q)]);
 		mVU.regAlloc->clearNeeded(regT);
 		mVU.profiler.EmitOp(opILW);
 	}
@@ -1223,20 +1232,7 @@ mVUop(mVU_ILWR)
 		else
 		{
 			const xRegister32& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-			if ((sptr)ptr != (s32)(sptr)ptr)
-			{
-				// PS5 port (vk-285-83): VU memory lives above 4GB here, and ptr16[ptr] is emitted as a
-				// disp32 absolute address, truncated ("[sibwarn] TRUNCATED absolute memref" in boot.log).
-				// ILWR with vi00 as its base then read a word of the MTVU ring (vu1Thread) instead of VU
-				// memory. Shadow of the Colossus reads its lighting loop's count that way (ILWR.x vi03,
-				// (vi00)), so the loop went round 32768 times or never ended, its stores sweeping VU1
-				// memory. movabs the address like the other VU memory accesses in this file.
-				// Needs proper testing.
-				xMOV64(gprT2q, (sptr)ptr);
-				xMOVZX(regT, ptr16[gprT2q]);
-			}
-			else
-				xMOVZX(regT, ptr16[ptr]);
+			xMOVZX(regT, ptr16[mVUmemAddrConst(mVU, ptr)]);
 			mVU.regAlloc->clearNeeded(regT);
 		}
 		mVU.profiler.EmitOp(opILWR);
@@ -1258,6 +1254,8 @@ mVUop(mVU_ISW)
 	}
 	pass2
 	{
+		// If regT is dirty, the high bits might not be zero.
+		const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
 		std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, 0));
 		if (!optaddr.has_value())
 		{
@@ -1278,8 +1276,6 @@ mVUop(mVU_ISW)
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 		}
 
-		// If regT is dirty, the high bits might not be zero.
-		const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
 		const xAddressVoid ptr(optaddr.has_value() ? optaddr.value() : mVUmemAddr(mVU, mVU.regs().Mem, gprT1q));
 		if (_X) xMOV(ptr32[ptr], regT);
 		if (_Y) xMOV(ptr32[ptr + 4], regT);
@@ -1310,41 +1306,11 @@ mVUop(mVU_ISWR)
 			is = gprT1q;
 		}
 		const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
-		if (!is.IsEmpty() && (sptr)base != (s32)(sptr)base)
-		{
-			int register_offset = -1;
-			auto writeBackAt = [&](int offset) {
-				if (register_offset == -1)
-				{
-					// Orbis: base lives above 4GB; xLEA absolute would
-					// truncate it to disp32. movabs is always correct.
-					xMOV64(gprT2q, (sptr)base + offset);
-					register_offset = offset;
-				}
-				xMOV(ptr32[gprT2q + is + (offset - register_offset)], regT);
-			};
-			if (_X) writeBackAt(0);
-			if (_Y) writeBackAt(4);
-			if (_Z) writeBackAt(8);
-			if (_W) writeBackAt(12);
-		}
-		else if (is.IsEmpty())
-		{
-			// Orbis: base lives above 4GB; absolute memrefs would truncate
-			// it to disp32. movabs per lane into gprT2q (rcx: free here,
-			// SIB-safe base-only) and store via [rcx].
-			if (_X) { xMOV64(gprT2q, (sptr)base);     xMOV(ptr32[gprT2q], regT); }
-			if (_Y) { xMOV64(gprT2q, (sptr)base + 4); xMOV(ptr32[gprT2q], regT); }
-			if (_Z) { xMOV64(gprT2q, (sptr)base + 8); xMOV(ptr32[gprT2q], regT); }
-			if (_W) { xMOV64(gprT2q, (sptr)base + 12); xMOV(ptr32[gprT2q], regT); }
-		}
-		else
-		{
-			if (_X) xMOV(ptr32[base + is], regT);
-			if (_Y) xMOV(ptr32[base + is + 4], regT);
-			if (_Z) xMOV(ptr32[base + is + 8], regT);
-			if (_W) xMOV(ptr32[base + is + 12], regT);
-		}
+		const xAddressVoid ptr(is.IsEmpty() ? mVUmemAddrConst(mVU, base) : mVUmemAddr(mVU, base, is));
+		if (_X) xMOV(ptr32[ptr], regT);
+		if (_Y) xMOV(ptr32[ptr + 4], regT);
+		if (_Z) xMOV(ptr32[ptr + 8], regT);
+		if (_W) xMOV(ptr32[ptr + 12], regT);
 		mVU.regAlloc->clearNeeded(regT);
 
 		mVU.profiler.EmitOp(opISWR);
@@ -1400,7 +1366,10 @@ mVUop(mVU_LQD)
 		{
 			const xRegister32& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
 			xDEC(regS);
-			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
+			if (isVU1)
+				xMOV(gprT1, regS); // mVUaddrFix masks & 0x3ff immediately below
+			else
+				xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
 			mVU.regAlloc->clearNeeded(regS);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 			is = gprT1q;
@@ -1412,17 +1381,7 @@ mVUop(mVU_LQD)
 		if (!mVUlow.noWriteVF)
 		{
 			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
-			if (is.IsEmpty())
-			{
-				// Orbis: ptr lives above 4GB; absolute would truncate.
-				// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-				xMOV64(gprT2q, (sptr)ptr);
-				mVUloadReg(Ft, xAddressVoid(gprT2q), _X_Y_Z_W);
-			}
-			else
-			{
-				mVUloadReg(Ft, mVUmemAddr(mVU, ptr, is), _X_Y_Z_W);
-			}
+			mVUloadReg(Ft, is.IsEmpty() ? mVUmemAddrConst(mVU, ptr) : mVUmemAddr(mVU, ptr, is), _X_Y_Z_W);
 			mVU.regAlloc->clearNeeded(Ft);
 		}
 		mVU.profiler.EmitOp(opLQD);
@@ -1440,7 +1399,10 @@ mVUop(mVU_LQI)
 		if (_Is_)
 		{
 			const xRegister32& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
-			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
+			if (isVU1)
+				xMOV(gprT1, regS); // mVUaddrFix masks & 0x3ff immediately below
+			else
+				xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
 			xINC(regS);
 			mVU.regAlloc->clearNeeded(regS);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
@@ -1449,15 +1411,7 @@ mVUop(mVU_LQI)
 		if (!mVUlow.noWriteVF)
 		{
 			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
-			if (is.IsEmpty())
-			{
-				// Orbis: ptr lives above 4GB; absolute would truncate.
-				// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-				xMOV64(gprT2q, (sptr)ptr);
-				mVUloadReg(Ft, xAddressVoid(gprT2q), _X_Y_Z_W);
-			}
-			else
-				mVUloadReg(Ft, mVUmemAddr(mVU, ptr, is), _X_Y_Z_W);
+			mVUloadReg(Ft, is.IsEmpty() ? mVUmemAddrConst(mVU, ptr) : mVUmemAddr(mVU, ptr, is), _X_Y_Z_W);
 			mVU.regAlloc->clearNeeded(Ft);
 		}
 		mVU.profiler.EmitOp(opLQI);
@@ -1513,7 +1467,10 @@ mVUop(mVU_SQD)
 		{
 			const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, _It_, mVUlow.backupVI);
 			xDEC(regT);
-			xMOVZX(gprT1, xRegister16(regT));
+			if (isVU1)
+				xMOV(gprT1, regT); // mVUaddrFix masks & 0x3ff immediately below
+			else
+				xMOVZX(gprT1, xRegister16(regT));
 			mVU.regAlloc->clearNeeded(regT);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 			it = gprT1q;
@@ -1523,15 +1480,7 @@ mVUop(mVU_SQD)
 			ptr = (void*)((sptr)ptr + (0xffff & (mVU.microMemSize - 8)));
 		}
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
-		if (it.IsEmpty())
-		{
-			// Orbis: ptr lives above 4GB; absolute would truncate.
-			// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-			xMOV64(gprT2q, (sptr)ptr);
-			mVUsaveReg(Fs, xAddressVoid(gprT2q), _X_Y_Z_W, 1);
-		}
-		else
-			mVUsaveReg(Fs, mVUmemAddr(mVU, ptr, it), _X_Y_Z_W, 1);
+		mVUsaveReg(Fs, it.IsEmpty() ? mVUmemAddrConst(mVU, ptr) : mVUmemAddr(mVU, ptr, it), _X_Y_Z_W, 1);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opSQD);
 	}
@@ -1547,21 +1496,16 @@ mVUop(mVU_SQI)
 		if (_It_)
 		{
 			const xRegister32& regT = mVU.regAlloc->allocGPR(_It_, _It_, mVUlow.backupVI);
-			xMOVZX(gprT1, xRegister16(regT));
+			if (isVU1)
+				xMOV(gprT1, regT); // mVUaddrFix masks & 0x3ff immediately below
+			else
+				xMOVZX(gprT1, xRegister16(regT));
 			xINC(regT);
 			mVU.regAlloc->clearNeeded(regT);
 			mVUaddrFix(mVU, gprT1q, gprT2q);
 		}
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
-		if (_It_)
-			mVUsaveReg(Fs, mVUmemAddr(mVU, ptr, gprT1q), _X_Y_Z_W, 1);
-		else
-		{
-			// Orbis: ptr lives above 4GB; absolute would truncate.
-			// movabs to rcx (gprT2q free here, SIB-safe) and use [rcx].
-			xMOV64(gprT2q, (sptr)ptr);
-			mVUsaveReg(Fs, xAddressVoid(gprT2q), _X_Y_Z_W, 1);
-		}
+		mVUsaveReg(Fs, _It_ ? mVUmemAddr(mVU, ptr, gprT1q) : mVUmemAddrConst(mVU, ptr), _X_Y_Z_W, 1);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opSQI);
 	}
@@ -1747,17 +1691,18 @@ void mVU_XGKICK_(u32 addr)
 {
 	addr = (addr & 0x3ff) * 16;
 	u32 diff = 0x4000 - addr;
-	u32 size = gifUnit.GetGSPacketSize(GIF_PATH_1, vuRegs[1].Mem, addr, ~0u, true);
+	bool has_ad = true;
+	u32 size = gifUnit.GetGSPacketSize(GIF_PATH_1, vuRegs[1].Mem, addr, ~0u, true, THREAD_VU1 ? &has_ad : nullptr);
 
 	if (size > diff)
 	{
 		//DevCon.WriteLn(Color_Green, "microVU1: XGkick Wrap!");
 		gifUnit.gifPath[GIF_PATH_1].CopyGSPacketData(&vuRegs[1].Mem[addr], diff, true);
-		gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[0], size - diff, true);
+		gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[0], size - diff, true, has_ad);
 	}
 	else
 	{
-		gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[addr], size, true);
+		gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[addr], size, true, has_ad);
 	}
 }
 

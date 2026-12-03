@@ -137,19 +137,19 @@ namespace
 		u8 type;
 		u32 a, b, c, d;
 	};
-	OrbisMtvuHist s_orbis_hist[24];
+	OrbisMtvuHist s_orbis_hist[32];
 	u32 s_orbis_hist_pos = 0;
 	__fi void OrbisHist(u8 type, u32 a, u32 b, u32 c, u32 d)
 	{
-		s_orbis_hist[s_orbis_hist_pos % 24] = {type, a, b, c, d};
+		s_orbis_hist[s_orbis_hist_pos & 31] = {type, a, b, c, d};
 		s_orbis_hist_pos++;
 	}
 	// The history, oldest first, on the current line (the caller ends it).
 	void OrbisPrintHist()
 	{
-		for (u32 i = 0; i < 24; i++)
+		for (u32 i = 0; i < 32; i++)
 		{
-			const OrbisMtvuHist& h = s_orbis_hist[(s_orbis_hist_pos + i) % 24];
+			const OrbisMtvuHist& h = s_orbis_hist[(s_orbis_hist_pos + i) & 31];
 			switch (h.type)
 			{
 				case 1: printf(" [EXEC pc %04x top %03x at %u]", h.a, h.b, h.c); break;
@@ -339,10 +339,16 @@ void VU_Thread::ExecuteRingBuffer()
 			break;
 
 		const unsigned long long exec_t0 = __builtin_ia32_rdtsc();
+		u32 orbis_pkt_count = 0;
 		while (m_ato_read_pos.load(std::memory_order_relaxed) != GetWritePos())
 		{
-			OrbisCpuSample(2);
-			OrbisRingHighWater(); // uses the write-position line this loop already loads
+			if ((orbis_pkt_count & 63u) == 0)
+			{
+				OrbisRingHighWater(); // uses the write-position line this loop already loads
+				if ((orbis_pkt_count & 4095u) == 0)
+					OrbisCpuSample(2);
+			}
+			orbis_pkt_count++;
 			u32 tag = Read();
 			switch (tag)
 			{
@@ -356,7 +362,7 @@ void VU_Thread::ExecuteRingBuffer()
 					if (addr != -1)
 						VU1.VI[REG_TPC].UL = addr & 0x7FF;
 					// vk-285-80: the lighting program's count, checked before it runs.
-					if (addr != -1 && (addr & 0x7ff) == (0xb0 >> 3))
+					if (addr != -1 && (addr & 0x7ff) == (0xb0 >> 3)) [[unlikely]]
 					{
 						const u32* mem = reinterpret_cast<const u32*>(VU1.Mem);
 						const u32 top = vifRegs.top & 0x3ff;
@@ -405,7 +411,7 @@ void VU_Thread::ExecuteRingBuffer()
 						const u32 c32 = static_cast<u32>(std::min<u64>(c, 0xffffffffu));
 						if (c32 > g_orbis_vu1_run_max.load(std::memory_order_relaxed))
 							g_orbis_vu1_run_max.store(c32, std::memory_order_relaxed);
-						if (b >= 6)
+						if (b >= 6) [[unlikely]]
 						{
 							// vk-285-82: every run of 1M cycles or more, the first 40 of a launch: where and with what it
 							// started (a continuation starts at its TPC with the VI registers the last run left).

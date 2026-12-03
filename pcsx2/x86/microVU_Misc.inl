@@ -351,13 +351,23 @@ __fi std::optional<xAddressVoid> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 off
 	if (srcreg != 0)
 		return std::nullopt;
 
-	// Orbis: VU mem lives above 4GB, and the absolute memref returned below
-	// would be truncated to disp32 by the emitter. Decline the optimization
-	// so callers use the xComplexAddress (movabs) path instead.
-	if ((sptr)mVU.regs().Mem != (s32)(sptr)mVU.regs().Mem)
-		return std::nullopt;
-
 	const s32 addr = 0 + offset;
+
+	// Orbis: VU mem lives above 4GB, so an absolute memref would truncate to disp32.
+	// On VU1, reuse the per-block cached VU1.Mem base register ([base + disp]) instead of
+	// falling back to a 6-instruction address calculation + movabs.
+	if ((sptr)mVU.regs().Mem != (s32)(sptr)mVU.regs().Mem)
+	{
+		if (isVU1 && g_orbis_vu1_mem_reg.load(std::memory_order_relaxed) != 0)
+		{
+			bool reused = false;
+			const xAddressReg base = mVU.regAlloc->getOrLoadMemBase(mVU.regs().Mem, reused);
+			(reused ? g_orbis_vu1_mem_reg_reuses : g_orbis_vu1_mem_reg_loads).fetch_add(1, std::memory_order_relaxed);
+			return xAddressVoid(base, static_cast<s32>(((addr & 0x3FFu) << 4) + offsetSS_));
+		}
+		return std::nullopt;
+	}
+
 	if (isVU1)
 	{
 		return ptr[mVU.regs().Mem + ((addr & 0x3FFu) << 4) + offsetSS_];
@@ -369,6 +379,24 @@ __fi std::optional<xAddressVoid> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 off
 
 		return ptr[mVU.regs().Mem + ((addr & 0xFFu) << 4) + offsetSS_];
 	}
+}
+
+// Constant-offset VU memory operand when no VI index register is used (e.g. vi00 base in
+// ILWR/ISWR/LQI/SQI/LQD/SQD). Uses the cached VU1.Mem base GPR on PS4 instead of movabs.
+static xAddressVoid mVUmemAddrConst(mV, void* mem_ptr)
+{
+	if ((sptr)mem_ptr == (s32)(sptr)mem_ptr)
+		return ptr[mem_ptr];
+	const sptr delta = (sptr)mem_ptr - (sptr)mVU.regs().Mem;
+	if (isVU1 && delta == (s32)delta && g_orbis_vu1_mem_reg.load(std::memory_order_relaxed) != 0)
+	{
+		bool reused = false;
+		const xAddressReg base = mVU.regAlloc->getOrLoadMemBase(mVU.regs().Mem, reused);
+		(reused ? g_orbis_vu1_mem_reg_reuses : g_orbis_vu1_mem_reg_loads).fetch_add(1, std::memory_order_relaxed);
+		return xAddressVoid(base, static_cast<s32>(delta));
+	}
+	xMOV64(gprT2q, (sptr)mem_ptr);
+	return xAddressVoid(gprT2q);
 }
 
 // Adapted from Forja SX2 (GPL-3.0+, app 158, commit a7715d5): VU1 data memory lives above 4 GiB on PS4,
@@ -472,20 +500,36 @@ void MIN_MAX_PS(microVU& mVU, const xmm& to, const xmm& from, const xmm& t1in, c
 		const xmm& c1 = min ? t2 : t1;
 		const xmm& c2 = min ? t1 : t2;
 
-		xMOVAPS  (t1, to);
-		xPSRA.D  (t1, 31);
-		xPSRL.D  (t1,  1);
-		xPXOR    (t1, to);
+		if (x86Emitter::use_avx)
+		{
+			xPSRA.D  (t1, to, 31);
+			xPSRL.D  (t1,  1);
+			xPXOR    (t1, to);
 
-		xMOVAPS  (t2, from);
-		xPSRA.D  (t2, 31);
-		xPSRL.D  (t2,  1);
-		xPXOR    (t2, from);
+			xPSRA.D  (t2, from, 31);
+			xPSRL.D  (t2,  1);
+			xPXOR    (t2, from);
 
-		xPCMP.GTD(c1, c2);
-		xPAND    (to, c1);
-		xPANDN   (c1, from);
-		xPOR     (to, c1);
+			xPCMP.GTD(c1, c2);
+			xBLEND.VPS(to, from, to, c1);
+		}
+		else
+		{
+			xMOVAPS  (t1, to);
+			xPSRA.D  (t1, 31);
+			xPSRL.D  (t1,  1);
+			xPXOR    (t1, to);
+
+			xMOVAPS  (t2, from);
+			xPSRA.D  (t2, 31);
+			xPSRL.D  (t2,  1);
+			xPXOR    (t2, from);
+
+			xPCMP.GTD(c1, c2);
+			xPAND    (to, c1);
+			xPANDN   (c1, from);
+			xPOR     (to, c1);
+		}
 	}
 
 	if (t1 != t1in) mVU.regAlloc->clearNeeded(t1);

@@ -38,21 +38,42 @@ void V_ADSR::UpdateCache()
 	CachedPhases[PHASE_RELEASE].Target = 0;
 }
 
+static constexpr std::array<u32, 32> kAdsrCounterInc = []() constexpr {
+	std::array<u32, 32> tbl{};
+	for (int s = 0; s < 32; s++)
+	{
+		const int sh = s > 11 ? (s - 11) : 0;
+		const u32 v = (sh >= 32) ? 0u : (0x8000u >> sh);
+		tbl[s] = v > 1u ? v : 1u;
+	}
+	return tbl;
+}();
+
+static constexpr std::array<u8, 32> kAdsrLevelShift = []() constexpr {
+	std::array<u8, 32> tbl{};
+	for (int s = 0; s < 32; s++)
+		tbl[s] = static_cast<u8>(s < 11 ? (11 - s) : 0);
+	return tbl;
+}();
+
 bool V_ADSR::Calculate(int voiceidx)
 {
-	pxAssume(Phase != PHASE_STOPPED);
+	pxAssume(Phase != PHASE_STOPPED && Phase < ADSR_PHASES);
 
-	auto& p = CachedPhases.at(Phase);
+	const auto& p = CachedPhases[Phase];
 
 	// maybe not correct for the "infinite" settings
-	u32 counter_inc = 0x8000 >> std::max(0, p.Shift - 11);
-	s32 level_inc = p.Step << std::max(0, 11 - p.Shift);
+	const u32 shift = p.Shift & 31u;
+	u32 counter_inc = kAdsrCounterInc[shift];
+	s32 level_inc = static_cast<s32>(p.Step) << kAdsrLevelShift[shift];
 
 	if (p.Exp)
 	{
 		if (!p.Decr && Value > 0x6000)
 		{
 			counter_inc >>= 2;
+			if (counter_inc == 0)
+				counter_inc = 1;
 		}
 
 		if (p.Decr)
@@ -61,7 +82,6 @@ bool V_ADSR::Calculate(int voiceidx)
 		}
 	}
 
-	counter_inc = std::max<u32>(1, counter_inc);
 	Counter += counter_inc;
 
 	if (Counter >= 0x8000)

@@ -69,6 +69,7 @@ constexpr const char* kRegNames[] = {"rdi", "rsi", "rdx", "rcx", "r8",  "r9",  "
 
 int g_traceFd = -1;
 int g_probePipe[2] = {-1, -1};
+std::atomic_flag g_probePipeLock = ATOMIC_FLAG_INIT;
 std::atomic<bool> g_crash_log_on{true};
 std::atomic<bool> g_boot_trace_on{true};
 std::atomic<bool> g_open_track_on{true};
@@ -138,22 +139,29 @@ __attribute__((format(printf, 2, 3))) void writeFormat(int fd, const char* fmt, 
 }
 
 // Non-faulting readability probe: kernel copies 8 bytes into g_probePipe and returns EFAULT if unmapped.
-bool readable(const void* address) {
+// Non-crash callers serialize on g_probePipeLock; crashHandler bypasses it to avoid deadlocking on a fault.
+bool readable(const void* address, bool inCrash = false) {
     if (g_probePipe[0] < 0 || reinterpret_cast<uintptr_t>(address) < 0x10000)
         return false;
-    if (write(g_probePipe[1], address, 8) != 8)
+    if (!inCrash && g_probePipeLock.test_and_set(std::memory_order_acquire))
         return false;
-    char drain[8];
-    read(g_probePipe[0], drain, sizeof(drain));
-    return true;
+    bool ok = false;
+    if (write(g_probePipe[1], address, 8) == 8) {
+        char drain[8];
+        read(g_probePipe[0], drain, sizeof(drain));
+        ok = true;
+    }
+    if (!inCrash)
+        g_probePipeLock.clear(std::memory_order_release);
+    return ok;
 }
 
 // Reads stack words from `start` while mapped: probes word 0 and every 4 KiB page boundary.
 template <typename Visit>
-void scanStack(const uint64_t* start, int maxWords, Visit visit) {
+void scanStack(const uint64_t* start, int maxWords, Visit visit, bool inCrash = false) {
     for (int i = 0; i < maxWords; i++) {
         const uint64_t* p = start + i;
-        if ((i == 0 || (reinterpret_cast<uintptr_t>(p) & 0xfff) == 0) && !readable(p))
+        if ((i == 0 || (reinterpret_cast<uintptr_t>(p) & 0xfff) == 0) && !readable(p, inCrash))
             return;
         if (!visit(i, *p))
             return;
@@ -233,7 +241,7 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
         // Return addresses only (CALL rel32 / FF /2 / REX+FF /2 before the address) via pipe-probed stack reads.
         writeAll(fd, "\ncode addresses on the stack (elf):\n");
         uintptr_t scanFrom = rsp & ~7ull;
-        if (overflow && !readable(reinterpret_cast<const uint64_t*>(scanFrom)))
+        if (overflow && !readable(reinterpret_cast<const uint64_t*>(scanFrom), true))
             scanFrom = (scanFrom + 0xfff) & ~uintptr_t(0xfff);
         int found = 0;
         scanStack(reinterpret_cast<const uint64_t*>(scanFrom), 2048, [&](int i, uint64_t value) {
@@ -244,7 +252,7 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
                 found++;
             }
             return found < 48;
-        });
+        }, true);
         if (overflow) {
             constexpr int kKeep = 32;
             uint64_t last[kKeep]{};
@@ -257,7 +265,7 @@ void crashHandler(int sig, siginfo_t* info, void* context) {
                     count++;
                 }
                 return true;
-            });
+            }, true);
             writeFormat(fd, "\noutermost code addresses (%d found in all):\n", count);
             for (int k = count > kKeep ? count - kKeep : 0; k < count; k++)
                 writeFormat(fd, "  [rsp+0x%llx] 0x%llx\n", static_cast<unsigned long long>(where[k % kKeep]),

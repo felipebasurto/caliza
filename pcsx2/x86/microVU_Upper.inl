@@ -234,13 +234,15 @@ static void setupFtReg(microVU& mVU, xmm& Ft, xmm& tempFt, int opCase, int clamp
 
 // Adapted from Forja SX2 (GPL-3.0+, app 158, commit a7715d5): use 3-operand AVX VEX FMAC instructions
 // on VU1 so packed ADD/SUB/MUL write their destination directly from cached Fs/ACC without emitting a
-// preparatory vmovaps clone. Only active when AVX is enabled, !_XYZW_SS, !clampE, and neither Fs nor ACC
-// requires in-place operand clamping. Disabled via /data/caliza/flags/novu3op.
+// preparatory vmovaps clone. Under Normal clamping (vuClamp=1: CHECK_VU_OVERFLOW && !CHECK_VU_SIGN_OVERFLOW),
+// cFs clamping uses 3-operand vminps(dst, tri.src, maxvals) + vmaxps(dst, minvals) directly into dst,
+// unlocking 3-operand AVX on MUL/MULAx/MADDx/MADDAx/SUB matrix-vector multiplies as well.
+// Disabled via /data/caliza/flags/novu3op.
 static bool mVUthreeOpWanted(microVU& mVU, int opType, int clampType)
 {
 	return isVU1 && x86Emitter::use_avx && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 &&
 		   !_XYZW_SS && !clampE && (opType == 0 || opType == 1 || opType == 2 || opType == 5) &&
-		   !((clampType & (cFs | cACC)) && (CHECK_VU_OVERFLOW(mVU.index) || CHECK_VU_SIGN_OVERFLOW(mVU.index)));
+		   !((clampType & (cFs | cACC)) && CHECK_VU_SIGN_OVERFLOW(mVU.index));
 }
 
 static void mVUthreeOpEmit(int opType, const xmm& dst, const xmm& a, const xmm& b)
@@ -251,6 +253,21 @@ static void mVUthreeOpEmit(int opType, const xmm& dst, const xmm& a, const xmm& 
 		xMUL.PS(dst, a, b);
 	else
 		xADD.PS(dst, a, b);
+}
+
+static void mVUthreeOpEmitClamped(microVU& mVU, int opType, int clampType, int clampFlag,
+                                  const xmm& dst, const xmm& src, const xmm& other)
+{
+	if ((clampType & clampFlag) && CHECK_VU_OVERFLOW(mVU.index) && mVU.regAlloc->checkVFClamp(src.Id))
+	{
+		xMIN.PS(dst, src, ptr32[mVUglob.maxvals]);
+		xMAX.PS(dst, ptr32[mVUglob.minvals]);
+		mVUthreeOpEmit(opType, dst, dst, other);
+	}
+	else
+	{
+		mVUthreeOpEmit(opType, dst, src, other);
+	}
 }
 
 struct mVUThreeOpSource
@@ -316,7 +333,7 @@ static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool is
 
 		if (tri.on)
 		{
-			mVUthreeOpEmit(opType, Fs.IsEmpty() ? ACC : Fs, tri.src, Ft);
+			mVUthreeOpEmitClamped(mVU, opType, clampType, cFs, Fs.IsEmpty() ? ACC : Fs, tri.src, Ft);
 			tri.release(mVU);
 		}
 		else if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
@@ -374,7 +391,7 @@ static void mVU_FMACb(microVU& mVU, int recPass, int opCase, int opType, microOp
 
 		if (tri.on)
 		{
-			mVUthreeOpEmit(2, Fs, tri.src, Ft);
+			mVUthreeOpEmitClamped(mVU, 2, clampType, cFs, Fs, tri.src, Ft);
 			tri.release(mVU);
 		}
 		else if (_XYZW_SS) SSE_SS[2](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
@@ -393,7 +410,7 @@ static void mVU_FMACb(microVU& mVU, int recPass, int opCase, int opType, microOp
 			const xmm& tempACC = mVU.regAlloc->allocReg();
 			if (mVUthreeOpWanted(mVU, opType, clampType))
 			{
-				mVUthreeOpEmit(opType, tempACC, ACC, Fs);
+				mVUthreeOpEmitClamped(mVU, opType, clampType, cACC, tempACC, ACC, Fs);
 				g_orbis_vu1_three_op_copies.fetch_add(1, std::memory_order_relaxed);
 			}
 			else
@@ -440,7 +457,7 @@ static void mVU_FMACc(microVU& mVU, int recPass, int opCase, microOpcode opEnum,
 
 		if (tri.on)
 		{
-			mVUthreeOpEmit(2, Fs, tri.src, Ft);
+			mVUthreeOpEmitClamped(mVU, 2, clampType, cFs, Fs, tri.src, Ft);
 			tri.release(mVU);
 			SSE_PS[0](mVU, Fs, ACC, tempFt, xEmptyReg);
 		}
@@ -483,10 +500,10 @@ static void mVU_FMACd(microVU& mVU, int recPass, int opCase, microOpcode opEnum,
 		if ((clampType & cFs) && !tri.on)  mVUclamp2(mVU, Fs, xEmptyReg, _X_Y_Z_W);
 		if ((clampType & cACC) && !acc.on) mVUclamp2(mVU, Fd, xEmptyReg, _X_Y_Z_W);
 
-		if (tri.on)        mVUthreeOpEmit(2, Fs, tri.src, Ft);
+		if (tri.on)        mVUthreeOpEmitClamped(mVU, 2, clampType, cFs, Fs, tri.src, Ft);
 		else if (_XYZW_SS) SSE_SS[2](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
 		else               SSE_PS[2](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
-		if (acc.on)        mVUthreeOpEmit(1, Fd, acc.src, Fs);
+		if (acc.on)        mVUthreeOpEmitClamped(mVU, 1, clampType, cACC, Fd, acc.src, Fs);
 		else if (_XYZW_SS) SSE_SS[1](mVU, Fd, Fs, tempFt, xEmptyReg);
 		else               SSE_PS[1](mVU, Fd, Fs, tempFt, xEmptyReg);
 		tri.release(mVU);
@@ -511,8 +528,21 @@ mVUop(mVU_ABS)
 	{
 		if (!_Ft_)
 			return;
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
-		xAND.PS(Fs, ptr128[mVUglob.absclip]);
+		mVUThreeOpSource tri;
+		if (isVU1 && x86Emitter::use_avx && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 &&
+			!_XYZW_SS && _Fs_ != _Ft_)
+			tri.take(mVU, _Fs_);
+		const xmm& Fs = tri.on ? mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W)
+		                       : mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
+		if (tri.on)
+		{
+			xAND.PS(Fs, tri.src, ptr128[mVUglob.absclip]);
+			tri.release(mVU);
+		}
+		else
+		{
+			xAND.PS(Fs, ptr128[mVUglob.absclip]);
+		}
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opABS);
 	}
@@ -529,11 +559,20 @@ mVUop(mVU_OPMULA)
 	pass1 { mVUanalyzeFMAC1(mVU, 0, _Fs_, _Ft_); }
 	pass2
 	{
-		const xmm& Ft = mVU.regAlloc->allocReg(_Ft_, 0, _X_Y_Z_W);
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, 32, _X_Y_Z_W);
+		const bool three_op = isVU1 && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 && !_XYZW_SS;
+		mVUThreeOpSource triFs, triFt;
+		if (three_op)
+		{
+			triFs.take(mVU, _Fs_);
+			triFt.take(mVU, _Ft_);
+		}
+		const xmm& Ft = triFt.on ? mVU.regAlloc->allocReg(-1, 0, _X_Y_Z_W) : mVU.regAlloc->allocReg(_Ft_, 0, _X_Y_Z_W);
+		const xmm& Fs = triFs.on ? mVU.regAlloc->allocReg(-1, 32, _X_Y_Z_W) : mVU.regAlloc->allocReg(_Fs_, 32, _X_Y_Z_W);
 
-		xPSHUF.D(Fs, Fs, 0xC9); // WXZY
-		xPSHUF.D(Ft, Ft, 0xD2); // WYXZ
+		xPSHUF.D(Fs, triFs.on ? triFs.src : Fs, 0xC9); // WXZY
+		xPSHUF.D(Ft, triFt.on ? triFt.src : Ft, 0xD2); // WYXZ
+		triFt.release(mVU);
+		triFs.release(mVU);
 		SSE_MULPS(mVU, Fs, Ft);
 		mVU.regAlloc->clearNeeded(Ft);
 		mVUupdateFlags(mVU, Fs);
@@ -555,14 +594,35 @@ mVUop(mVU_OPMSUB)
 	pass1 { mVUanalyzeFMAC1(mVU, _Fd_, _Fs_, _Ft_); }
 	pass2
 	{
-		const xmm& Ft = mVU.regAlloc->allocReg(_Ft_, 0, 0xf);
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
-		const xmm& ACC = mVU.regAlloc->allocReg(32, _Fd_, _X_Y_Z_W);
+		const bool three_op = isVU1 && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 && !_XYZW_SS;
+		mVUThreeOpSource triFs, triFt, triAcc;
+		if (three_op)
+		{
+			triFs.take(mVU, _Fs_);
+			triFt.take(mVU, _Ft_);
+		}
+		const xmm& Ft = triFt.on ? mVU.regAlloc->allocReg(-1, 0, 0xf) : mVU.regAlloc->allocReg(_Ft_, 0, 0xf);
+		const xmm& Fs = triFs.on ? mVU.regAlloc->allocReg(-1, 0, 0xf) : mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
 
-		xPSHUF.D(Fs, Fs, 0xC9); // WXZY
-		xPSHUF.D(Ft, Ft, 0xD2); // WYXZ
-		SSE_MULPS(mVU, Fs,  Ft);
-		SSE_SUBPS(mVU, ACC, Fs);
+		xPSHUF.D(Fs, triFs.on ? triFs.src : Fs, 0xC9); // WXZY
+		xPSHUF.D(Ft, triFt.on ? triFt.src : Ft, 0xD2); // WYXZ
+		triFt.release(mVU);
+		triFs.release(mVU);
+		SSE_MULPS(mVU, Fs, Ft);
+
+		if (three_op && x86Emitter::use_avx && !clampE)
+			triAcc.take(mVU, 32);
+		const xmm& ACC = triAcc.on ? mVU.regAlloc->allocReg(-1, _Fd_, _X_Y_Z_W)
+		                           : mVU.regAlloc->allocReg(32, _Fd_, _X_Y_Z_W);
+		if (triAcc.on)
+		{
+			xSUB.PS(ACC, triAcc.src, Fs);
+			triAcc.release(mVU);
+		}
+		else
+		{
+			SSE_SUBPS(mVU, ACC, Fs);
+		}
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.regAlloc->clearNeeded(Ft);
 		mVUupdateFlags(mVU, ACC);
@@ -586,16 +646,40 @@ static void mVU_FTOIx(mP, const float* addr, microOpcode opEnum)
 	{
 		if (!_Ft_)
 			return;
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
+		mVUThreeOpSource tri;
+		if (isVU1 && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 &&
+			!_XYZW_SS && _Fs_ != _Ft_ && (!addr || x86Emitter::use_avx))
+			tri.take(mVU, _Fs_);
+		const xmm& Fs = tri.on ? mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W)
+		                       : mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
 		const xmm& t1 = mVU.regAlloc->allocReg();
 
 		// cvttps2dq returns 0x8000000 for any unrepresentable values.
 		// We want it to return 0x8000000 for negative and 0x7fffffff for positive.
 		// So for unrepresentable positive values, xor with 0xffffffff to turn 0x80000000 into 0x7fffffff.
-		if (addr)
-			xMUL.PS(Fs, ptr128[addr]);
-		xPCMP.GTD(t1, Fs, ptr128[mVUglob.I32MAXF]);
-		xCVTTPS2DQ(Fs, Fs);
+		if (tri.on)
+		{
+			if (addr)
+			{
+				xMUL.PS(Fs, tri.src, ptr128[addr]);
+				tri.release(mVU);
+				xPCMP.GTD(t1, Fs, ptr128[mVUglob.I32MAXF]);
+				xCVTTPS2DQ(Fs, Fs);
+			}
+			else
+			{
+				xPCMP.GTD(t1, tri.src, ptr128[mVUglob.I32MAXF]);
+				xCVTTPS2DQ(Fs, tri.src);
+				tri.release(mVU);
+			}
+		}
+		else
+		{
+			if (addr)
+				xMUL.PS(Fs, ptr128[addr]);
+			xPCMP.GTD(t1, Fs, ptr128[mVUglob.I32MAXF]);
+			xCVTTPS2DQ(Fs, Fs);
+		}
 		xPXOR(Fs, t1);
 
 		mVU.regAlloc->clearNeeded(Fs);
@@ -617,9 +701,22 @@ static void mVU_ITOFx(mP, const float* addr, microOpcode opEnum)
 	{
 		if (!_Ft_)
 			return;
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
+		mVUThreeOpSource tri;
+		if (isVU1 && g_orbis_vu1_three_op.load(std::memory_order_relaxed) != 0 &&
+			!_XYZW_SS && _Fs_ != _Ft_)
+			tri.take(mVU, _Fs_);
+		const xmm& Fs = tri.on ? mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W)
+		                       : mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
 
-		xCVTDQ2PS(Fs, Fs);
+		if (tri.on)
+		{
+			xCVTDQ2PS(Fs, tri.src);
+			tri.release(mVU);
+		}
+		else
+		{
+			xCVTDQ2PS(Fs, Fs);
+		}
 		if (addr)
 			xMUL.PS(Fs, ptr128[addr]);
 		//mVUclamp2(Fs, xmmT1, 15); // Clamp (not sure if this is needed)
@@ -640,7 +737,7 @@ mVUop(mVU_CLIP)
 	pass1 { mVUanalyzeFMAC4(mVU, _Fs_, _Ft_); }
 	pass2
 	{
-		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
+		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_);
 		const xmm& Ft = mVU.regAlloc->allocReg(_Ft_, 0, 0x1);
 		const xmm& t1 = mVU.regAlloc->allocReg();
 		const xmm& t2 = mVU.regAlloc->allocReg();
@@ -655,13 +752,13 @@ mVUop(mVU_CLIP)
 		xPANDN   (t1, Fs); // If denormal, set to zero, which can't be greater than any nonnegative denormal in Ft
 		xPAND    (Ft, ptr128[mVUglob.absclip]);
 
-		xPXOR    (Fs, t1, ptr128[mVUglob.signbit]); // Negate
+		xPXOR    (t2, t1, ptr128[mVUglob.signbit]); // Negate (reuses dead t2; avoids cloning Fs)
 		xPCMP.GTD(t1, Ft); // +w, +z, +y, +x
-		xPCMP.GTD(Fs, Ft); // -w, -z, -y, -x
+		xPCMP.GTD(t2, Ft); // -w, -z, -y, -x
 
-		xPBLEND.W (Fs, t1, 0x55); // Squish together
-		xPACK.SSWB(Fs, Fs);       // Convert u16 to u8
-		xPMOVMSKB (gprT2, Fs);    // Get bitmask
+		xPBLEND.W (t2, t1, 0x55); // Squish together
+		xPACK.SSWB(t2, t2);       // Convert u16 to u8
+		xPMOVMSKB (gprT2, t2);    // Get bitmask
 		xAND      (gprT2, 0x3f);  // Mask unused stuff
 		xAND      (gprT1, 0xffffff);
 		xOR       (gprT1, gprT2);

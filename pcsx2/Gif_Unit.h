@@ -476,12 +476,21 @@ struct Gif_Path
 	}
 
 	// MTVU: Gets called on VU XGkicks on MTVU thread
-	void ExecuteGSPacketMTVU()
+	void ExecuteGSPacketMTVU(bool may_have_ad = true)
 	{
 		// Move packet to start of buffer
 		if (curOffset > buffLimit)
 		{
 			RealignPacket();
+		}
+		if (!may_have_ad)
+		{
+			// Fast path: GetGSPacketSize already parsed every GIFTag in this packet and proved
+			// none contain GIF_REG_A_D, so Gif_HandlerAD_MTVU cannot trigger.
+			gsPack.size += curSize - curOffset;
+			curOffset = curSize;
+			gifTag.isValid = false;
+			return;
 		}
 		for (;;)
 		{ // needed to be processed by pcsx2...
@@ -623,27 +632,40 @@ struct Gif_Unit
 	}
 
 	// Returns GS Packet Size in bytes
-	u32 GetGSPacketSize(GIF_PATH pathIdx, u8* pMem, u32 offset = 0, u32 size = ~0u, bool flush = false)
+	u32 GetGSPacketSize(GIF_PATH pathIdx, u8* pMem, u32 offset = 0, u32 size = ~0u, bool flush = false, bool* out_has_ad = nullptr)
 	{
 		u32 memMask = pathIdx ? ~0u : 0x3fffu;
 		u32 curSize = 0;
+		bool any_ad = false;
 		for (;;)
 		{
-			Gif_Tag gifTag(&pMem[offset & memMask]);
+			Gif_Tag gifTag(&pMem[offset & memMask], out_has_ad != nullptr);
+			if (out_has_ad)
+				any_ad |= gifTag.hasAD;
 			incTag(offset, curSize, 16 + gifTag.len); // Tag + Data length
 			if (pathIdx == GIF_PATH_1 && curSize >= 0x4000)
 			{
 				DevCon.Warning("Gif Unit - GS packet size exceeded VU memory size!");
+				if (out_has_ad)
+					*out_has_ad = true;
 				return 0; // Bios does this... (Fixed if you delay vu1's xgkick by 103 vu cycles)
 			}
 			if (curSize >= size)
+			{
+				if (out_has_ad)
+					*out_has_ad = any_ad;
 				return size;
+			}
 			if(((flush && gifTag.tag.EOP) || !flush) && (CHECK_XGKICKHACK || !REC_VU1))
 			{
+				if (out_has_ad)
+					*out_has_ad = any_ad;
 				return curSize | ((u32)gifTag.tag.EOP << 31);
 			}
 			if (gifTag.tag.EOP )
 			{
+				if (out_has_ad)
+					*out_has_ad = any_ad;
 				return curSize;
 			}
 		}
@@ -689,7 +711,7 @@ struct Gif_Unit
 	// Specify the transfer type you are initiating
 	// The return value is the amount of data (in bytes) that was processed
 	// If transfer cannot take place at this moment the return value is 0
-	u32 TransferGSPacketData(GIF_TRANSFER_TYPE tranType, u8* pMem, u32 size, bool aligned = false)
+	u32 TransferGSPacketData(GIF_TRANSFER_TYPE tranType, u8* pMem, u32 size, bool aligned = false, bool may_have_ad = true)
 	{
 		if (THREAD_VU1)
 		{
@@ -697,7 +719,7 @@ struct Gif_Unit
 			if (tranType == GIF_TRANS_XGKICK)
 			{ // This is on the MTVU thread
 				path1.CopyGSPacketData(pMem, size, aligned);
-				path1.ExecuteGSPacketMTVU();
+				path1.ExecuteGSPacketMTVU(may_have_ad);
 				return size;
 			}
 			if (tranType == GIF_TRANS_MTVU)

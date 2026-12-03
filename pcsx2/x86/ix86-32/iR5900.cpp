@@ -3116,6 +3116,7 @@ StartRecomp:
 #endif
 	Perf::ee.RegisterPC((void*)s_pCurBlockEx->fnptr, s_pCurBlockEx->x86size, s_pCurBlockEx->startpc);
 #ifdef ORBIS_PS4
+	if (OrbisJitProfIsEnabled())
 	{
 		const uint32_t guest_bytes = s_pCurBlockEx->size * 4;
 		const void* guest_src = (HWADDR(startpc) + guest_bytes <= Ps2MemSize::ExposedRam)

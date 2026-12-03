@@ -52,6 +52,19 @@ int main()
 	const uint64_t vu1_lo = reinterpret_cast<uint64_t>(vu1_code.data());
 	const uint64_t vu1_hi = vu1_lo + vu1_code.size();
 
+	// Default state must stay disabled so normal runs avoid table allocation and per-block copies.
+	assert(!OrbisJitProfIsEnabled());
+	OrbisJitProfInit(OrbisJitKind::EE, ee_lo, ee_hi);
+	OrbisJitProfInit(OrbisJitKind::VU1, vu1_lo, vu1_hi);
+	OrbisJitProfAddBlock(OrbisJitKind::EE, ee_lo + 64, 48, 0x00101000u, nullptr, 0);
+	{
+		uint32_t g0 = 0;
+		uint64_t h0 = 0;
+		assert(ps4_jit_owner(ee_lo + 64, &g0, &h0) == 0);
+	}
+
+	OrbisJitProfSetEnabled(true);
+	assert(OrbisJitProfIsEnabled());
 	OrbisJitProfInit(OrbisJitKind::EE, ee_lo, ee_hi);
 	OrbisJitProfInit(OrbisJitKind::VU1, vu1_lo, vu1_hi);
 

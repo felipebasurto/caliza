@@ -111,6 +111,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 		mVU.prog.quick[i].block = NULL;
 		mVU.prog.quick[i].prog = NULL;
 	}
+	mVU.prog.quickUsedCount = 0;
 }
 
 // Free Allocated Resources
@@ -130,22 +131,80 @@ void mVUclose(microVU& mVU)
 		}
 		safe_delete(mVU.prog.prog[i]);
 	}
+	mVU.prog.quickUsedCount = 0;
 }
 
 // Clears Block Data in specified range
 __fi void mVUclear(mV, u32 addr, u32 size)
 {
-#ifdef ORBIS_VULKAN
-	mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
-#endif
-	if (!mVU.prog.cleared)
+	mVU.prog.isSame = -1;
+	const bool full_clear = doWholeProgCompare || size == 0 || size >= mVU.microMemSize;
+	if (full_clear)
 	{
-		mVU.prog.cleared = 1; // Next execution searches/creates a new microprogram
-		std::memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState)); // Clear pipeline state
-		for (u32 i = 0; i < (mVU.progSize / 2); i++)
+#ifdef ORBIS_VULKAN
+		mVU.entryCacheGeneration++; // PS5 port (vk-285-11): mVUexecute's lookup cache
+#endif
+		if (!mVU.prog.cleared || mVU.prog.quickUsedCount > 0)
 		{
-			mVU.prog.quick[i].block = NULL; // Clear current quick-reference block
-			mVU.prog.quick[i].prog = NULL; // Clear current quick-reference prog
+			mVU.prog.cleared = 1; // Next execution searches/creates a new microprogram
+			std::memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState)); // Clear pipeline state
+			for (u32 i = 0; i < mVU.prog.quickUsedCount; i++)
+			{
+				const u16 idx = mVU.prog.quickUsed[i];
+				mVU.prog.quick[idx].block = NULL;
+				mVU.prog.quick[idx].prog = NULL;
+			}
+			mVU.prog.quickUsedCount = 0;
+		}
+		return;
+	}
+
+	// Range-aware invalidation: only inspect populated quick[] slots (typically 5-30 instead of
+	// wiping all 32 KiB of quick[2048] on every MPG upload) and keep untouched microprograms hot.
+	const s32 clear_start = static_cast<s32>(addr);
+	const s32 clear_end = static_cast<s32>(addr + size);
+	bool any_cleared = false;
+	bool cur_cleared = false;
+	for (u32 i = 0; i < mVU.prog.quickUsedCount;)
+	{
+		const u16 idx = mVU.prog.quickUsed[i];
+		microProgram* prog = mVU.prog.quick[idx].prog;
+		bool overlaps = (prog == nullptr || prog->ranges == nullptr || prog->ranges->empty());
+		if (!overlaps)
+		{
+			for (const auto& range : *prog->ranges)
+			{
+				if (range.start < clear_end && range.end > clear_start)
+				{
+					overlaps = true;
+					break;
+				}
+			}
+		}
+		if (overlaps)
+		{
+			if (prog == mVU.prog.cur)
+				cur_cleared = true;
+			mVU.prog.quick[idx].block = NULL;
+			mVU.prog.quick[idx].prog = NULL;
+			mVU.prog.quickUsed[i] = mVU.prog.quickUsed[--mVU.prog.quickUsedCount];
+			any_cleared = true;
+		}
+		else
+		{
+			i++;
+		}
+	}
+
+	if (any_cleared)
+	{
+#ifdef ORBIS_VULKAN
+		mVU.entryCacheGeneration++;
+#endif
+		if (cur_cleared || mVU.prog.cur == nullptr)
+		{
+			mVU.prog.cleared = 1;
+			std::memset(&mVU.prog.lpState, 0, sizeof(mVU.prog.lpState));
 		}
 	}
 }
@@ -294,6 +353,7 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 			{
 				quick.block = it[0]->block[startPC / 8];
 				quick.prog  = it[0];
+				mVU.prog.quickUsed[mVU.prog.quickUsedCount++] = static_cast<u16>(mVU.regs().start_pc / 8);
 				list->erase(it);
 				list->push_front(quick.prog);
 
@@ -314,6 +374,7 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 		void* entryPoint = mVUblockFetch(mVU,  startPC, pState);
 		quick.block      = mVU.prog.cur->block[startPC/8];
 		quick.prog       = mVU.prog.cur;
+		mVU.prog.quickUsed[mVU.prog.quickUsedCount++] = static_cast<u16>(mVU.regs().start_pc / 8);
 		list->push_front(mVU.prog.cur);
 		//mVUprintUniqueRatio(mVU);
 		return entryPoint;

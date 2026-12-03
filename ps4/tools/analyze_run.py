@@ -775,7 +775,19 @@ def main():
     else:
         black_status = "sin alertas"
     print(f"8. black guard: {black_status}{black_diag_summary(diags)}")
-    if gs_saturated or vsyncq_hi:
+    vuring_med = st.median([t[4] for t in pool]) if th else 0.0
+    vsyncq_med = st.median(vsyncq_vals) if vsyncq_vals else 0.0
+    vu_saturated = bool(vu_vals) and st.median(vu_vals) >= 900.0
+    gpu_unloaded = bool(gpu_vals) and st.median(gpu_vals) < 750.0
+    gs_backpressure = (wgs is not None and wgs >= 5.0) or vsyncq_med >= 5.0 or (vsyncq_hi and not vu_saturated)
+    if vu_saturated and not gs_backpressure and (vuring_med >= 30.0 or gpu_unloaded):
+        if gs_saturated:
+            print("9. cuello probable: VU1/MTVU (+ EE), GS sin backpressure pero cerca del limite")
+            print("10. accion: perfilar VU1/EE (ps4sampler) y probar mtvu4m/EECycleRate; GPU no saturada")
+        else:
+            print("9. cuello probable: VU1/MTVU (+ EE)")
+            print("10. accion: perfilar VU1/EE (ps4sampler) antes de tocar GPU/resolucion")
+    elif gs_saturated or vsyncq_hi:
         print("9. cuello probable: GS/GPU, no EE")
         print("10. accion: bajar resolucion/SSAA o revisar pcause + pgsts; no subir clocks EE a ciegas")
     elif wgs is not None and wgs < 5:
@@ -790,6 +802,11 @@ def main():
         exig = [s[1] for s in speeds if 1.0 <= s[1] < 97]
         if not exig:
             print("velocidad completa en toda la sesion. Margen para subir calidad (Resolucion en el menu de pausa).")
+        elif vu_saturated and not gs_backpressure and (vuring_med >= 30.0 or gpu_unloaded):
+            note = " (hilo GS tambien cerca del limite sin bloquear a EE)" if gs_saturated else ""
+            print(f"combate bajo de velocidad con VU1 saturado (mediana {st.median(vu_vals):.0f} ms/s, "
+                  f"ee_vuring mediana {vuring_med:.0f} ms/s, ee_vsyncq mediana {vsyncq_med:.0f} ms/s){note}. "
+                  "El cuello principal es VU1/MTVU + EE, no GPU.")
         elif wgs < 5 and not gs_saturated and not vsyncq_hi:
             print("combate bajo de velocidad + EE sin esperas = cuello EE. Prueba 'CPU speed mode' fast o Auto-tune.")
         elif gs_saturated or vsyncq_hi:

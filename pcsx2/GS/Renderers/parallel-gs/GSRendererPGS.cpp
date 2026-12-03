@@ -32,8 +32,14 @@ extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(Vk
 VkSurfaceKHR CreateOrbisDisplaySurface(VkInstance instance, VkPhysicalDevice physical_device);
 void OrbisGSSetOsdResolution(int source_w, int source_h, int output_w, int output_h);
 void OrbisHelperThreadAdd(pthread_t thread);
+#include "OrbisDeferredLog.h"
 #include "common/Path.h"
 #include <vector>
+#define PGS_LOG_PRINTF(...) OrbisDeferredPrintf(__VA_ARGS__)
+#define PGS_LOG_FLUSH() OrbisDeferredFlush(stdout)
+#else
+#define PGS_LOG_PRINTF(...) std::printf(__VA_ARGS__)
+#define PGS_LOG_FLUSH() std::fflush(stdout)
 #endif
 
 using namespace Vulkan;
@@ -366,10 +372,10 @@ struct PGSPipelineCacheWriter
 				done_cv.notify_all();
 			}
 			if (ok)
-				std::printf("[pgs] pipeline cache: saved %zu bytes (%s)\n", data.size(), reason.c_str());
+				PGS_LOG_PRINTF("[pgs] pipeline cache: saved %zu bytes (%s)\n", data.size(), reason.c_str());
 			else
-				std::printf("[pgs] pipeline cache: write or rename failed (%s, errno %d)\n", reason.c_str(), errno);
-			std::fflush(stdout);
+				PGS_LOG_PRINTF("[pgs] pipeline cache: write or rename failed (%s, errno %d)\n", reason.c_str(), errno);
+			PGS_LOG_FLUSH();
 		}
 	}
 
@@ -852,9 +858,9 @@ void pgs_black_note_frame(bool begin_failed, bool present_failed, bool no_image,
 	{
 		if (s_pgs_black.alerted)
 		{
-			std::printf("[pgs-black] recovered after %u bad vsyncs internal=%ux%u render_passes=%u\n",
+			PGS_LOG_PRINTF("[pgs-black] recovered after %u bad vsyncs internal=%ux%u render_passes=%u\n",
 				s_pgs_black.consecutive, internal_width, internal_height, render_passes);
-			std::fflush(stdout);
+			PGS_LOG_FLUSH();
 		}
 		s_pgs_black.consecutive = 0;
 		s_pgs_black.alerted = false;
@@ -895,12 +901,12 @@ void pgs_black_note_frame(bool begin_failed, bool present_failed, bool no_image,
 	if (s_pgs_black.consecutive == 150 ||
 	    (s_pgs_black.consecutive > 150 && (s_pgs_black.consecutive - 150) % 250 == 0))
 	{
-		std::printf("[pgs-black] ALERT%s consecutive_bad_vsyncs=%u shown0=%u noimg=%u int0=%u begin=%u present=%u compile_fail_win50=%llu submit_fail_win50=%llu render_passes=%u\n",
+		PGS_LOG_PRINTF("[pgs-black] ALERT%s consecutive_bad_vsyncs=%u shown0=%u noimg=%u int0=%u begin=%u present=%u compile_fail_win50=%llu submit_fail_win50=%llu render_passes=%u\n",
 			s_pgs_black.alerted ? " still_black" : "", s_pgs_black.consecutive,
 			s_pgs_black.shown0, s_pgs_black.noimg, s_pgs_black.int0, s_pgs_black.begin, s_pgs_black.present,
 			static_cast<unsigned long long>(s_pgs_black.compile_fail_win50),
 			static_cast<unsigned long long>(s_pgs_black.submit_fail_win50), render_passes);
-		std::fflush(stdout);
+		PGS_LOG_FLUSH();
 		s_pgs_black.alerted = true;
 	}
 }
@@ -1007,7 +1013,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	}
 	if (s_pgs_vs >= 50)
 	{
-		std::printf("[pgs] last %u vsyncs: shown=%u (with game image %u) skipped_dup=%u begin_frame_failed=%u render_passes=%u | total shown %llu\n",
+		PGS_LOG_PRINTF("[pgs] last %u vsyncs: shown=%u (with game image %u) skipped_dup=%u begin_frame_failed=%u render_passes=%u | total shown %llu\n",
 			s_pgs_vs, s_pgs_shown, s_pgs_shown - s_pgs_noimg, s_pgs_skip, s_pgs_nobegin, s_pgs_rp, (unsigned long long)s_pgs_total_shown);
 		if (pgs_gpu_timestamps_enabled())
 		{
@@ -1017,7 +1023,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			double cur[int(TimestampType::Count)];
 			for (int i = 0; i < int(TimestampType::Count); i++)
 				cur[i] = iface.get_accumulated_timestamps(TimestampType(i));
-			std::printf("[pgs-ts] gpu ms: shading=%.1f binning=%.1f tri=%.1f upload=%.1f copy=%.1f sync=%.1f palette=%.1f readback=%.1f vsync=%.1f heur=%.1f clear=%.1f\n",
+			PGS_LOG_PRINTF("[pgs-ts] gpu ms: shading=%.1f binning=%.1f tri=%.1f upload=%.1f copy=%.1f sync=%.1f palette=%.1f readback=%.1f vsync=%.1f heur=%.1f clear=%.1f\n",
 				(cur[int(TimestampType::Shading)] - s_prev[int(TimestampType::Shading)]) * 1000.0,
 				(cur[int(TimestampType::Binning)] - s_prev[int(TimestampType::Binning)]) * 1000.0,
 				(cur[int(TimestampType::TriangleSetup)] - s_prev[int(TimestampType::TriangleSetup)]) * 1000.0,
@@ -1053,7 +1059,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			const int i = int(why);
 			return (i >= 0 && i < 8) ? s_diag_reasons[i] : 0u;
 		};
-		std::printf("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u simplefam_disp=%u fastmsaa_disp=%u qclear_disp=%u compile_fail=%llu submit_fail=%llu spec_simple=%u spec_notex=%u spec_nomip=%u spec_nofdd=%u specp_simple=%u specp_notex=%u specp_nomip=%u specp_nofdd=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u pcause=prims:%u,rp:%u,img:%u,scratch:%u,copies:%u,pal:%u black=shown0:%u,noimg:%u,int0:%u,begin:%u,present:%u,consec:%u\n", 
+		PGS_LOG_PRINTF("[pgs-diag] submits=%llu fence_wait_ms=%.1f ss_disp=%u 1x_disp=%u simplefam_disp=%u fastmsaa_disp=%u qclear_disp=%u compile_fail=%llu submit_fail=%llu spec_simple=%u spec_notex=%u spec_nomip=%u spec_nofdd=%u specp_simple=%u specp_notex=%u specp_nomip=%u specp_nofdd=%u alias=%u step=%u reasons=sub:%u,tex:%u,copy:%u,ovf:%u,fbp:%u,host:%u,pres:%u pcause=prims:%u,rp:%u,img:%u,scratch:%u,copies:%u,pal:%u black=shown0:%u,noimg:%u,int0:%u,begin:%u,present:%u,consec:%u\n", 
 			static_cast<unsigned long long>(submits_delta), static_cast<double>(fence_delta) / 1e6,
 			s_diag_ss, s_diag_1x, s_diag_simple, s_diag_fastmsaa, s_diag_qclear,
 			static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta),
@@ -1068,7 +1074,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			s_pgs_black.win_begin, s_pgs_black.win_present, s_pgs_black.consecutive);
 		if (compile_delta || submit_delta)
 		{
-			std::printf("[pgs-black] ALERT pipeline/submit failure compile_fail_win50=%llu submit_fail_win50=%llu consecutive_bad_vsyncs=%u\n",
+			PGS_LOG_PRINTF("[pgs-black] ALERT pipeline/submit failure compile_fail_win50=%llu submit_fail_win50=%llu consecutive_bad_vsyncs=%u\n",
 				static_cast<unsigned long long>(compile_delta), static_cast<unsigned long long>(submit_delta), s_pgs_black.consecutive);
 		}
 		s_diag_ss = s_diag_1x = s_diag_alias = s_diag_step = 0;
@@ -1081,7 +1087,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 			s_diag_reasons[i] = 0;
 		for (int i = 0; i < 6; i++)
 			s_diag_pressure[i] = 0;
-		std::fflush(stdout);
+		PGS_LOG_FLUSH();
 		s_pgs_vs = s_pgs_rp = s_pgs_noimg = s_pgs_nobegin = s_pgs_shown = s_pgs_skip = 0;
 	}
 #endif

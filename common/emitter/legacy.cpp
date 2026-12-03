@@ -17,6 +17,7 @@
 #include "common/emitter/legacy_internal.h"
 #include "common/Console.h"
 #include <cassert>
+#include <cstdlib>
 
 emitterT void ModRM(uint mod, uint reg, uint rm)
 {
@@ -90,7 +91,7 @@ void x86SetJ8(u8* j8)
 	if (jump > 0x7f)
 	{
 		Console.Error("j8 greater than 0x7f!!");
-		assert(0);
+		std::abort();
 	}
 	*j8 = (u8)jump;
 }
@@ -102,7 +103,7 @@ void x86SetJ8A(u8* j8)
 	if (jump > 0x7f)
 	{
 		Console.Error("j8 greater than 0x7f!!");
-		assert(0);
+		std::abort();
 	}
 
 	if (((uptr)x86Ptr & 0xf) > 4)

@@ -707,7 +707,8 @@ static void* mVUcompileBlock(microVU& mVU, u32 startPC, uptr pState)
 	u8* thisPtr = x86Ptr;
 	const u32 endCount = (((microRegInfo*)pState)->blockType) ? 1 : (mVU.microMemSize / 8);
 #ifdef ORBIS_PS4
-	const u32 pendingIdx = (mVU.index == 1 && mVU.pendingJitCount < microVU::MaxPendingJitBlocks)
+	const u32 pendingIdx = (mVU.index == 1 && OrbisJitProfIsEnabled() &&
+	                        mVU.pendingJitCount < microVU::MaxPendingJitBlocks)
 		? mVU.pendingJitCount++
 		: microVU::MaxPendingJitBlocks;
 	if (pendingIdx < microVU::MaxPendingJitBlocks)

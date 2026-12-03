@@ -98,7 +98,9 @@ namespace ps4diag {
 constexpr int kMcontextOffset = 0x40;
 constexpr int kRdiIndex = 1, kRsiIndex = 2, kRdxIndex = 3, kR10Index = 10, kRbpIndex = 9;
 constexpr int kRipIndex = 20, kRspIndex = 23;
-constexpr uint64_t kSystemLibs = 0x800000000ULL, kSystemEnd = 0x1000000000ULL;
+// On PS4, system SPRXs live at 0x800000000..0x880000000; PCSX2's 106 MiB JIT arena is mapped at 0xff0000000.
+// Capping kSystemEnd at 0x900000000 prevents JIT RIPs from being misclassified as system library calls.
+constexpr uint64_t kSystemLibs = 0x800000000ULL, kSystemEnd = 0x900000000ULL;
 
 inline const uint64_t* regsOf(void* context) {
     return reinterpret_cast<const uint64_t*>(static_cast<char*>(context) + kMcontextOffset);

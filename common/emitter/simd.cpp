@@ -143,7 +143,7 @@ namespace x86Emitter
 		if (x86Emitter::use_avx)
 		{
 			EmitSimdOp(info, dst, src1, src2, 1);
-			xWrite8(src3.GetId());
+			xWrite8(src3.GetId() << 4);
 		}
 		else
 		{
@@ -161,7 +161,7 @@ namespace x86Emitter
 		if (x86Emitter::use_avx)
 		{
 			EmitSimdOp(info, dst, src1, src2, 1);
-			xWrite8(src3.GetId());
+			xWrite8(src3.GetId() << 4);
 		}
 		else
 		{

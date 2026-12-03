@@ -289,7 +289,6 @@ void normJumpCompile(mV, microFlagCycles& mFC, bool isEvilJump)
 {
 	memcpy(&mVUpBlock->pStateEnd, &mVUregs, sizeof(microRegInfo));
 	mVUsetupBranch(mVU, mFC);
-	mVUbackupRegs(mVU);
 
 	if (!mVUpBlock->jumpCache) // Create the jump cache for this block
 	{
@@ -304,10 +303,6 @@ void normJumpCompile(mV, microFlagCycles& mFC, bool isEvilJump)
 	}
 	else
 		xMOV(arg1regd, ptr32[&mVU.branch]);
-	if (doJumpCaching)
-		xLoadFarAddr(arg2reg, mVUpBlock);
-	else
-		xLoadFarAddr(arg2reg, &mVUpBlock->pStateEnd);
 
 	if (mVUup.eBit && isEvilJump) // E-bit EvilJump
 	{
@@ -319,6 +314,41 @@ void normJumpCompile(mV, microFlagCycles& mFC, bool isEvilJump)
 			xFastCall((void*)mVUEBit);
 		xJMP(mVU.exitFunct);
 	}
+
+	// Inline jumpCache fast path: avoids xmmPQ save/restore and C++ mVUcompileJIT call on cached JR/JALR hits.
+	// Note: mVUsetupBranch already flushed all VF/VI regs, so eax(gprT1), ecx(gprT2), edi(arg1reg),
+	// esi(arg2reg), and rdx are scratch while gprF0..F3 (r12d..r15d) and xmmPQ (xmm15) remain live.
+	if (doJumpCaching && !doJumpAsSameProgram)
+	{
+		static_assert(sizeof(microJumpCache) == 16, "microJumpCache must be 16 bytes");
+		static_assert(offsetof(microJumpCache, prog) == 0, "microJumpCache::prog offset");
+		static_assert(offsetof(microJumpCache, x86ptrStart) == 8, "microJumpCache::x86ptrStart offset");
+		static_assert(sizeof(microProgramQuick) == 16, "microProgramQuick must be 16 bytes");
+		static_assert(offsetof(microProgramQuick, prog) == 8, "microProgramQuick::prog offset");
+
+		xMOV(gprT2, arg1regd);
+		xAND(gprT2, mVU.microMemSize - 8);
+		xADD(gprT2, gprT2);                                  // gprT2q = (startPC / 8) * 16 (zero-extended)
+		xLoadFarAddr(gprT1q, mVUpBlock->jumpCache);          // rax = &jumpCache[0]
+		xMOV(arg2reg, ptr64[gprT1q + gprT2q]);               // rsi = jumpCache[idx].prog
+		xTEST(arg2reg, arg2reg);
+		xForwardJZ8 miss1;
+		xLoadFarAddr(rdx, mVU.prog.quick);                   // rdx = &mVU.prog.quick[0]
+		xCMP(arg2reg, ptr64[rdx + gprT2q + offsetof(microProgramQuick, prog)]);
+		xForwardJNE8 miss2;
+		xMOV(ptr32[&mVU.regs().start_pc], arg1regd);
+		xMOV(gprT1q, ptr64[gprT1q + gprT2q + offsetof(microJumpCache, x86ptrStart)]);
+		xJMP(gprT1q);
+		miss1.SetTarget();
+		miss2.SetTarget();
+	}
+
+	mVUbackupRegs(mVU);
+
+	if (doJumpCaching)
+		xLoadFarAddr(arg2reg, mVUpBlock);
+	else
+		xLoadFarAddr(arg2reg, &mVUpBlock->pStateEnd);
 
 	if (!mVU.index)
 		xFastCall((void*)(void (*)())mVUcompileJIT<0>, arg1reg, arg2reg); //(u32 startPC, uptr pState)

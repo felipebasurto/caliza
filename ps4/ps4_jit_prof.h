@@ -11,6 +11,8 @@ enum class OrbisJitKind : uint8_t
 	VU1 = 1,
 };
 
+void OrbisJitProfSetEnabled(bool on);
+bool OrbisJitProfIsEnabled();
 void OrbisJitProfInit(OrbisJitKind kind, uint64_t code_lo, uint64_t code_hi);
 void OrbisJitProfReset(OrbisJitKind kind);
 void OrbisJitProfAddBlock(OrbisJitKind kind, uint64_t host_start, uint32_t host_size,

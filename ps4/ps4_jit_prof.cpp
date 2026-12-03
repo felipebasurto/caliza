@@ -51,10 +51,34 @@ struct alignas(64) JitTable
 };
 
 JitTable g_tables[2];
+std::atomic<bool> g_jit_prof_enabled{false};
 
 JitTable& tableFor(OrbisJitKind kind)
 {
 	return g_tables[kind == OrbisJitKind::VU1 ? 1 : 0];
+}
+
+void ensureAllocated(JitTable& t, OrbisJitKind kind)
+{
+	if (t.ready.load(std::memory_order_acquire) || t.code_lo >= t.code_hi)
+		return;
+	const uint32_t cap = (kind == OrbisJitKind::VU1) ? kVU1Capacity : kEECapacity;
+	const uint32_t arena_cap = (kind == OrbisJitKind::VU1) ? kVU1ArenaBytes : kEEArenaBytes;
+	auto* entries = static_cast<JitBlockEntry*>(std::calloc(cap, sizeof(JitBlockEntry)));
+	auto* arena = static_cast<uint8_t*>(std::calloc(1, arena_cap));
+	if (!entries || !arena)
+	{
+		std::free(entries);
+		std::free(arena);
+		return;
+	}
+	t.entries = entries;
+	t.guest_arena = arena;
+	t.capacity = cap;
+	t.arena_cap = arena_cap;
+	t.arena_used = 0;
+	t.count.store(0, std::memory_order_relaxed);
+	t.ready.store(true, std::memory_order_release);
 }
 
 const JitTable* tableForAddress(uint64_t addr)
@@ -123,6 +147,21 @@ void publishEntry(JitTable& t, uint64_t host_start, uint32_t host_size, uint32_t
 
 } // namespace
 
+void OrbisJitProfSetEnabled(bool on)
+{
+	g_jit_prof_enabled.store(on, std::memory_order_release);
+	if (on)
+	{
+		ensureAllocated(g_tables[0], OrbisJitKind::EE);
+		ensureAllocated(g_tables[1], OrbisJitKind::VU1);
+	}
+}
+
+bool OrbisJitProfIsEnabled()
+{
+	return g_jit_prof_enabled.load(std::memory_order_acquire);
+}
+
 void OrbisJitProfInit(OrbisJitKind kind, uint64_t code_lo, uint64_t code_hi)
 {
 	JitTable& t = tableFor(kind);
@@ -137,26 +176,12 @@ void OrbisJitProfInit(OrbisJitKind kind, uint64_t code_lo, uint64_t code_hi)
 		return;
 	}
 
-	const uint32_t cap = (kind == OrbisJitKind::VU1) ? kVU1Capacity : kEECapacity;
-	const uint32_t arena_cap = (kind == OrbisJitKind::VU1) ? kVU1ArenaBytes : kEEArenaBytes;
-	auto* entries = static_cast<JitBlockEntry*>(std::calloc(cap, sizeof(JitBlockEntry)));
-	auto* arena = static_cast<uint8_t*>(std::calloc(1, arena_cap));
-	if (!entries || !arena)
-	{
-		std::free(entries);
-		std::free(arena);
-		return;
-	}
-
-	t.entries = entries;
-	t.guest_arena = arena;
-	t.capacity = cap;
-	t.arena_cap = arena_cap;
-	t.arena_used = 0;
 	t.code_lo = code_lo;
 	t.code_hi = code_hi;
-	t.count.store(0, std::memory_order_relaxed);
-	t.ready.store(true, std::memory_order_release);
+	if (!g_jit_prof_enabled.load(std::memory_order_acquire))
+		return;
+
+	ensureAllocated(t, kind);
 }
 
 void OrbisJitProfReset(OrbisJitKind kind)

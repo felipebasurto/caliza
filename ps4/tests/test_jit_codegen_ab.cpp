@@ -9,12 +9,14 @@
 #include <cassert>
 #include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -252,7 +254,8 @@ static size_t emit_negative_long_branch(uint8_t* buf)
 int main()
 {
 	CodeRegion region;
-	assert(region.init(64 * 1024));
+	if (!region.init(64 * 1024))
+		std::abort();
 
 	uint8_t* ee_a_buf = region.ptr;
 	uint8_t* ee_b_buf = region.ptr + 4096;
@@ -411,6 +414,189 @@ int main()
 #else
 	std::printf("arm64 host: emitter encoding & byte-delta checks passed (x86_64 execution checked under -arch x86_64)\n");
 #endif
+
+	// Negative control: out-of-range (>127 B) short jumps must abort even under -DNDEBUG, never truncate.
+	{
+		auto expect_abort = [](auto fn) {
+			std::fflush(stdout);
+			std::fflush(stderr);
+			const pid_t pid = fork();
+			if (pid < 0)
+				std::abort();
+			if (pid == 0)
+			{
+				fn();
+				_exit(0);
+			}
+			int status = 0;
+			if (waitpid(pid, &status, 0) != pid)
+				std::abort();
+			if (!(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT))
+				std::abort();
+		};
+		expect_abort([&]() {
+			xSetPtr(region.ptr + 24576);
+			u8* j8 = JZ8(0);
+			for (int i = 0; i < 140; i++)
+				xNOP();
+			x86SetJ8(j8);
+		});
+		expect_abort([&]() {
+			xSetPtr(region.ptr + 28672);
+			xForwardJump8 jmp(Jcc_Zero);
+			for (int i = 0; i < 140; i++)
+				xNOP();
+			jmp.SetTarget();
+		});
+	}
+
+	// Verify 3-operand AVX clamped vminps + vmaxps + vmulps encoding (and x86_64 execution equivalence).
+	{
+		alignas(16) static const uint32_t kMaxVals[4] = {0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff};
+		alignas(16) static const uint32_t kMinVals[4] = {0xff7fffff, 0xff7fffff, 0xff7fffff, 0xff7fffff};
+		uint8_t* avx_buf = region.ptr + 32768;
+		uint8_t* sse_buf = region.ptr + 36864;
+
+		x86Emitter::use_avx = true;
+		xSetPtr(avx_buf);
+		xMOVUPS(xmm1, ptr128[rdi]);
+		xMOVUPS(xmm2, ptr128[rsi]);
+		xMIN.PS(xmm0, xmm1, ptr128[kMaxVals]);
+		xMAX.PS(xmm0, ptr128[kMinVals]);
+		xMUL.PS(xmm0, xmm0, xmm2);
+		xMOVUPS(ptr128[rdx], xmm0);
+		xMOVUPS(ptr128[rcx], xmm1);
+		xRET();
+		const size_t avx_len = static_cast<size_t>(xGetPtr() - avx_buf);
+
+		x86Emitter::use_avx = false;
+		xSetPtr(sse_buf);
+		xMOVUPS(xmm1, ptr128[rdi]);
+		xMOVUPS(xmm2, ptr128[rsi]);
+		xMOVAPS(xmm0, xmm1);
+		xMIN.PS(xmm0, ptr128[kMaxVals]);
+		xMAX.PS(xmm0, ptr128[kMinVals]);
+		xMUL.PS(xmm0, xmm2);
+		xMOVUPS(ptr128[rdx], xmm0);
+		xMOVUPS(ptr128[rcx], xmm1);
+		xRET();
+		const size_t sse_len = static_cast<size_t>(xGetPtr() - sse_buf);
+		if (avx_len == 0 || sse_len == 0)
+			std::abort();
+#if defined(__x86_64__)
+		using VecFn = void (*)(const float*, const float*, float*, float*);
+		auto f_avx = reinterpret_cast<VecFn>(avx_buf);
+		auto f_sse = reinterpret_cast<VecFn>(sse_buf);
+		const float test_vecs[][4] = {
+			{INFINITY, -INFINITY, NAN, -0.0f},
+			{3.4e38f, -3.4e38f, 1.5f, -2.25f},
+			{0.0f, 1e-38f, -1e-38f, 42.0f},
+		};
+		for (const auto& a : test_vecs)
+		{
+			for (const auto& b : test_vecs)
+			{
+				float oa[4], sa[4], os[4], ss[4];
+				f_avx(a, b, oa, sa);
+				f_sse(a, b, os, ss);
+				if (std::memcmp(oa, os, 16) != 0 || std::memcmp(sa, a, 16) != 0)
+					std::abort();
+			}
+		}
+#endif
+	}
+
+	// Verify [r13] and [r13 + rsi] encode disp8=0 (mod=01), not RIP-relative (mod=00 rm=5).
+	{
+		uint8_t* r13_buf = region.ptr + 40960;
+		x86Emitter::use_avx = false;
+		xSetPtr(r13_buf);
+		xPUSH(r13);
+		xMOV(r13, rdi);
+		xMOV(eax, ptr32[r13]);
+		xADD(eax, ptr32[r13 + rsi]);
+		xPOP(r13);
+		xRET();
+		const size_t r13_len = static_cast<size_t>(xGetPtr() - r13_buf);
+		if (r13_len < 12)
+			std::abort();
+#if defined(__x86_64__)
+		using R13Fn = uint32_t (*)(const uint32_t*, int64_t);
+		const uint32_t vals[4] = {0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u};
+		auto f_r13 = reinterpret_cast<R13Fn>(r13_buf);
+		if (f_r13(vals, 8) != (vals[0] + vals[2]))
+			std::abort();
+#endif
+	}
+
+	// Verify AVX MIN_MAX_PS (3-op vpsrad + 4-op vblendvps) matches SSE2 bit-for-bit and emits fewer bytes.
+	for (int is_min = 0; is_min < 2; is_min++)
+	{
+		uint8_t* avx_mm = region.ptr + (is_min ? 45056 : 49152);
+		uint8_t* sse_mm = region.ptr + (is_min ? 53248 : 57344);
+		const xRegisterSSE& c1 = is_min ? xmm3 : xmm2;
+		const xRegisterSSE& c2 = is_min ? xmm2 : xmm3;
+
+		x86Emitter::use_avx = true;
+		xSetPtr(avx_mm);
+		xMOVUPS(xmm0, ptr128[rdi]);
+		xMOVUPS(xmm1, ptr128[rsi]);
+		xPSRA.D(xmm2, xmm0, 31);
+		xPSRL.D(xmm2, 1);
+		xPXOR(xmm2, xmm0);
+		xPSRA.D(xmm3, xmm1, 31);
+		xPSRL.D(xmm3, 1);
+		xPXOR(xmm3, xmm1);
+		xPCMP.GTD(c1, c2);
+		xBLEND.VPS(xmm0, xmm1, xmm0, c1);
+		xMOVUPS(ptr128[rdx], xmm0);
+		xRET();
+		const size_t avx_len = static_cast<size_t>(xGetPtr() - avx_mm);
+
+		x86Emitter::use_avx = false;
+		xSetPtr(sse_mm);
+		xMOVUPS(xmm0, ptr128[rdi]);
+		xMOVUPS(xmm1, ptr128[rsi]);
+		xMOVAPS(xmm2, xmm0);
+		xPSRA.D(xmm2, 31);
+		xPSRL.D(xmm2, 1);
+		xPXOR(xmm2, xmm0);
+		xMOVAPS(xmm3, xmm1);
+		xPSRA.D(xmm3, 31);
+		xPSRL.D(xmm3, 1);
+		xPXOR(xmm3, xmm1);
+		xPCMP.GTD(c1, c2);
+		xPAND(xmm0, c1);
+		xPANDN(c1, xmm1);
+		xPOR(xmm0, c1);
+		xMOVUPS(ptr128[rdx], xmm0);
+		xRET();
+		const size_t sse_len = static_cast<size_t>(xGetPtr() - sse_mm);
+		if (!(avx_len < sse_len))
+			std::abort();
+#if defined(__x86_64__)
+		using MMFn = void (*)(const uint32_t*, const uint32_t*, uint32_t*);
+		auto f_avx = reinterpret_cast<MMFn>(avx_mm);
+		auto f_sse = reinterpret_cast<MMFn>(sse_mm);
+		const uint32_t patterns[][4] = {
+			{0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u},
+			{0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u},
+			{0x7fc00001u, 0xffc00001u, 0x00000001u, 0x80000001u},
+		};
+		for (const auto& a : patterns)
+		{
+			for (const auto& b : patterns)
+			{
+				uint32_t oa[4], os[4];
+				f_avx(a, b, oa);
+				f_sse(a, b, os);
+				if (std::memcmp(oa, os, 16) != 0)
+					std::abort();
+			}
+		}
+#endif
+	}
+
 	std::printf("test_jit_codegen_ab: PASS\n");
 	return 0;
 }
