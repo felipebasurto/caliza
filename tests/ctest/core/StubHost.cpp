@@ -170,9 +170,15 @@ void Host::OnVMResumed()
 {
 }
 
+#ifdef ORBIS_PS4
+void OrbisReadbackCheckDiscCpu(const std::string& serial);
+#endif
 void Host::OnGameChanged(const std::string& title, const std::string& elf_override, const std::string& disc_path,
 		const std::string& disc_serial, u32 disc_crc, u32 current_crc)
 {
+#ifdef ORBIS_PS4
+	OrbisReadbackCheckDiscCpu(disc_serial);
+#endif
 }
 
 void Host::OnPerformanceMetricsUpdated()
@@ -254,6 +260,7 @@ extern std::atomic<int> g_orbis_rb_auto_request; // vk-285-118 (GSRenderer.cpp O
 void OrbisReadbackAutoCpu(); // vk-285-118 (main-boot.cpp)
 extern std::atomic<int> g_orbis_auto_boost_req;
 void OrbisAutoBoostApplyCpu(int step);
+void OrbisPumpSmartTuneCpu();
 void OrbisOSDLabel(const char* text);
 void OrbisBackToMenuCpu();
 void OrbisChangeDiscCpu(int req); // vk-285-139 (main-boot.cpp): 5 the settings page's disc, 6 the change disc combo
@@ -287,6 +294,7 @@ void Host::PumpMessagesOnCPUThread()
 	OrbisEEProfStart();
 	OrbisWidescreenTick();
 #endif
+	OrbisPumpSmartTuneCpu();
 	if (g_orbis_gsini_reload.exchange(0, std::memory_order_acq_rel))
 		orbis_reload_gs_ini_cpu();
 	if (const int pin = g_orbis_pin_request.exchange(-1, std::memory_order_acq_rel); pin >= 0)

@@ -68,7 +68,7 @@ namespace SysMemory
 	static unsigned long long s_orbis_code_map_size = 0;
 	static unsigned long long s_orbis_code_alloc_size = 0;
 	static bool s_orbis_code_direct = false;
-	static bool s_code_memory_executable = true;
+	bool s_code_memory_executable = true;
 	static std::unique_ptr<SharedMemoryMappingArea> s_memory_mapping_area;
 } // namespace SysMemory
 
@@ -617,11 +617,6 @@ u8* SysMemory::GetCodePtr(size_t offset)
 {
 	pxAssert(offset <= HostMemoryMap::CodeSize);
 	return s_code_memory + offset;
-}
-
-bool SysMemory::IsCodeMemoryExecutable()
-{
-	return s_code_memory_executable;
 }
 
 void* SysMemory::GetDataFileHandle()

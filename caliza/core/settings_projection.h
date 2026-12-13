@@ -21,6 +21,8 @@ struct ProjectionOptions
 	// inherited global layer for a game projection; missing values use base values and then schema defaults.
 	std::map<std::string, std::string> values;
 	std::map<std::string, std::string> base_values;
+	// Automatic game fixes are not player modifications.
+	std::map<std::string, std::string> game_fixes;
 };
 
 // Projects every visible schema row applicable to the selected renderer into immutable contract categories.

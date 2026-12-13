@@ -162,7 +162,8 @@ inline size_t WriteIsoDirRecord(std::vector<char>& image, size_t offset, uint32_
 
 // Creates the smallest ISO9660-like image needed by the portable scanner tests: a primary volume descriptor,
 // a root directory, and SYSTEM.CNF naming SLUS_200.10. It is test data only, not a bootable/proprietary game image.
-inline void MakeMinimalIso(const std::string& path, size_t sectors = 20)
+inline void MakeMinimalIso(const std::string& path, size_t sectors = 20,
+	const std::string& cnf = "BOOT2 = cdrom0:\\SLUS_200.10;1\r\n")
 {
 	std::vector<char> image(std::max<size_t>(sectors, 20) * 2048, 0);
 	const size_t pvd = 16 * 2048;
@@ -174,7 +175,6 @@ inline void MakeMinimalIso(const std::string& path, size_t sectors = 20)
 	size_t at = 17 * 2048;
 	at = WriteIsoDirRecord(image, at, 17, 2048, 2, std::string(1, '\0'));
 	at = WriteIsoDirRecord(image, at, 17, 2048, 2, std::string(1, '\1'));
-	const std::string cnf = "BOOT2 = cdrom0:\\SLUS_200.10;1\r\n";
 	at = WriteIsoDirRecord(image, at, 18, static_cast<uint32_t>(cnf.size()), 0, "SYSTEM.CNF;1");
 	std::memcpy(image.data() + 18 * 2048, cnf.data(), cnf.size());
 

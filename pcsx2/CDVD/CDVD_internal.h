@@ -145,11 +145,8 @@ static constexpr uint PSX_DVD_READSPEED = 1382400; // Bytes per second, rough va
 static constexpr uint CD_SECTORS_PERSECOND = 75;
 static constexpr uint DVD_SECTORS_PERSECOND = 675;
 
-// Rotations per minute.
-static constexpr uint CD_MIN_ROTATION_X1 = 214;
+// Inner-track CLV rotations per minute.
 static constexpr uint CD_MAX_ROTATION_X1 = 497;
-
-static constexpr uint DVD_MIN_ROTATION_X1 = 570;
 static constexpr uint DVD_MAX_ROTATION_X1 = 1515;
 
 // Legacy Note: FullSeek timing causes many games to load very slow, but it likely not the real problem.

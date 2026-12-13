@@ -153,11 +153,19 @@ public:
 	// Waits till MTVU is done processing
 	void WaitVU();
 
-	void Get_MTVUChanges();
+	// EE event tests and VIF commands poll much more often than interrupts
+	// arrive. A sticky E-bit alone has nothing to clear while VU1 is idle.
+	void Get_MTVUChanges()
+	{
+		const u32 pending = mtvuInterrupts.load(std::memory_order_relaxed);
+		if (pending && (pending != InterruptFlagVUEBit || (VU0.VI[REG_VPU_STAT].UL & 0xFF00)))
+			ProcessMTVUChanges(pending);
+	}
 
 	void ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst);
 
 	void VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* data, u32 size);
+	void VifUnpackWhole(vifStruct& source, VIFregisters& regs, const u8* data);
 
 	// Writes to VU's Micro Memory (size in bytes)
 	void WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size);
@@ -174,6 +182,7 @@ public:
 	void WriteRow(vifStruct& _vif);
 
 private:
+	void ProcessMTVUChanges(u32 interrupts);
 	void ExecuteRingBuffer();
 
 	void WaitOnSize(s32 size);

@@ -4,6 +4,8 @@
 #include "CDVD/CDVD.h"
 #include "CDVD/Ps1CD.h"
 #include "CDVD/CDVD_internal.h"
+#include "CDVD/DriveTiming.h"
+#include "CDVD/DiscIdentity.h"
 #include "CDVD/IsoReader.h"
 #include "CDVD/IsoFileFormats.h"
 #include "GS.h"
@@ -572,109 +574,25 @@ u32 cdvdGetElfCRC(const std::string& path)
 
 static CDVDDiscType GetPS2ElfName(IsoReader& isor, std::string* name, std::string* version, std::string* vmode, Error* error)
 {
-	CDVDDiscType retype = CDVDDiscType::Other;
 	name->clear();
 	version->clear();
+	vmode->clear();
 
 	std::vector<u8> data;
-	if (!isor.ReadFile("SYSTEM.CNF", &data, error))
+	if (!isor.ReadFile("SYSTEM.CNF", &data, error) || data.empty())
 		return CDVDDiscType::Other;
 
-	const std::vector<std::string_view> lines =
-		StringUtil::SplitString(std::string_view(reinterpret_cast<const char*>(data.data()), data.size()), '\n');
-	for (size_t lineno = 0; lineno < lines.size(); lineno++)
+	auto info = DiscIdentity::Parse({reinterpret_cast<const char*>(data.data()), data.size()});
+	if (info.executable.empty())
 	{
-		const std::string_view line = StringUtil::StripWhitespace(lines[lineno]);
-		std::string_view key, value;
-		if (!StringUtil::ParseAssignmentString(line, &key, &value))
-			continue;
-
-		// Some games have a character on the last line of the file, don't print the error in those cases.
-		if (value.empty() && (lineno == (lines.size() - 1)))
-		{
-			Console.Warning("(SYSTEM.CNF) Unusual or malformed entry in SYSTEM.CNF ignored:");
-			Console.WarningFmt("  {}", line);
-			continue;
-		}
-
-		if (key == "BOOT2")
-		{
-			DevCon.WriteLn(Color_StrongBlue, fmt::format("(SYSTEM.CNF) Detected PS2 Disc = {}", value));
-			*name = value;
-			retype = CDVDDiscType::PS2Disc;
-		}
-		else if (key == "BOOT")
-		{
-			DevCon.WriteLn(Color_StrongBlue, fmt::format("(SYSTEM.CNF) Detected PSX/PSone Disc = {}", value));
-			*name = value;
-			retype = CDVDDiscType::PS1Disc;
-		}
-		else if (key == "VMODE")
-		{
-			DevCon.WriteLn(Color_Blue, fmt::format("(SYSTEM.CNF) Disc region type = {}", value));
-			*vmode = value;
-		}
-		else if (key == "VER")
-		{
-			DevCon.WriteLn(Color_Blue, fmt::format("(SYSTEM.CNF) Software version = {}", value));
-			*version = value;
-		}
+		Error::SetString(error, "Disc image is *not* a PlayStation or PS2 game");
+		return CDVDDiscType::Other;
 	}
-
-	Error::SetString(error, "Disc image is *not* a PlayStation or PS2 game");
-	return retype;
-}
-
-static std::string ExecutablePathToSerial(const std::string& path)
-{
-	// cdrom:\SCES_123.45;1
-	std::string::size_type pos = path.rfind('\\');
-	std::string serial;
-	if (pos != std::string::npos)
-	{
-		serial = path.substr(pos + 1);
-	}
-	else
-	{
-		// cdrom:SCES_123.45;1
-		pos = path.rfind(':');
-		if (pos != std::string::npos)
-			serial = path.substr(pos + 1);
-		else
-			serial = path;
-	}
-
-	// strip off ; or version number
-	pos = serial.rfind(';');
-	if (pos != std::string::npos)
-		serial.erase(pos);
-
-	// check that it matches our expected format.
-	// this maintains the old behavior of PCSX2.
-	if (!StringUtil::WildcardMatch(serial.c_str(), "????_???.??*") &&
-		!StringUtil::WildcardMatch(serial.c_str(), "????""-???.??*")) // double quote because trigraphs
-	{
-		serial.clear();
-	}
-
-	// SCES_123.45 -> SCES-12345
-	for (std::string::size_type pos = 0; pos < serial.size();)
-	{
-		if (serial[pos] == '.')
-		{
-			serial.erase(pos, 1);
-			continue;
-		}
-
-		if (serial[pos] == '_')
-			serial[pos] = '-';
-		else
-			serial[pos] = static_cast<char>(std::toupper(serial[pos]));
-
-		pos++;
-	}
-
-	return serial;
+	*name = std::move(info.executable);
+	*version = std::move(info.version);
+	*vmode = std::move(info.video_mode);
+	DevCon.WriteLn(Color_StrongBlue, fmt::format("(SYSTEM.CNF) Detected {} Disc = {}", info.ps2 ? "PS2" : "PSX", *name));
+	return info.ps2 ? CDVDDiscType::PS2Disc : CDVDDiscType::PS1Disc;
 }
 
 void cdvdGetDiscInfo(std::string* out_serial, std::string* out_elf_path, std::string* out_version, std::string* out_region, u32* out_crc,
@@ -709,7 +627,7 @@ void cdvdGetDiscInfo(std::string* out_serial, std::string* out_elf_path, std::st
 	if (out_serial)
 	{
 		if (disc_type != CDVDDiscType::Other)
-			*out_serial = ExecutablePathToSerial(elfpath);
+			*out_serial = DiscIdentity::Serial(elfpath);
 		else
 			out_serial->clear();
 	}
@@ -931,15 +849,9 @@ static int cdvdTrayStateDetecting()
 }
 static u32 cdvdRotationTime(CDVD_MODE_TYPE mode)
 {
-	// CAV rotation is constant (minimum speed to maintain exact speed on outer dge
 	if (cdvd.SpindlCtrl & CDVD_SPINDLE_CAV)
 	{
-		// Calculate rotations per second from RPM
-		const float rotationPerSecond = static_cast<float>(((mode == MODE_CDROM) ? CD_MAX_ROTATION_X1 : DVD_MAX_ROTATION_X1) * cdvd.Speed) / 60.0f;
-		// Calculate MS per rotation by dividing 1 second of milliseconds by the number of rotations.
-		const float msPerRotation = 1000.0f / rotationPerSecond;
-		// Calculate how many cycles 1 millisecond takes in IOP clocks, multiply by the time for 1 rotation.
-		return static_cast<u32>((static_cast<float>(PSXCLK) / 1000.0f) * msPerRotation);
+		return CDVDTiming::RotationCycles(mode == MODE_CDROM, cdvd.Speed, PSXCLK);
 	}
 	else
 	{
@@ -1593,7 +1505,7 @@ static uint cdvdStartSeek(uint newsector, CDVD_MODE_TYPE mode, bool transition_t
 {
 	cdvd.SeekToSector = newsector;
 
-	uint delta = abs(static_cast<s32>(cdvd.SeekToSector - cdvd.CurrentSector));
+	uint delta = newsector >= cdvd.CurrentSector ? newsector - cdvd.CurrentSector : cdvd.CurrentSector - newsector;
 	uint seektime = 0;
 	bool isSeeking = false;
 
@@ -1606,18 +1518,14 @@ static uint cdvdStartSeek(uint newsector, CDVD_MODE_TYPE mode, bool transition_t
 	// Update - Apparently all that was rubbish and some games don't like it. WRC was the one in this scenario which hated SEEK |ZPAUSE, so just putting it back to pause for now.
 	// We should really run some tests for this behaviour.
 	int drive_speed_change_cycles = 0;
-	const int old_rotspeed = cdvd.RotSpeed;
+	const u32 old_rotspeed = cdvd.RotSpeed;
 	cdvd.RotSpeed = cdvdRotationTime(mode);
 
 	cdvd.ReadTime = cdvdBlockReadTime(mode);
 
 	if (cdvd.Spinning && transition_to_CLV)
 	{
-		const float psx_clk_cycles = static_cast<float>(PSXCLK);
-		const float old_rpm = (psx_clk_cycles / static_cast<float>(old_rotspeed)) * 60.0f;
-		const float new_rpm = (psx_clk_cycles / static_cast<float>(cdvd.RotSpeed)) * 60.0f;
-		// A rough cycles per RPM change based on 333ms for a full spin up.
-		drive_speed_change_cycles = (psx_clk_cycles / 1000.0f) * (0.054950495049505f * std::abs(new_rpm - old_rpm));
+		drive_speed_change_cycles = CDVDTiming::TransitionCycles(mode == MODE_CDROM, old_rotspeed, cdvd.RotSpeed, PSXCLK);
 		CDVDCancelReadAhead();
 	}
 	cdvdUpdateStatus(CDVD_STATUS_SEEK);
@@ -1688,10 +1596,8 @@ static uint cdvdStartSeek(uint newsector, CDVD_MODE_TYPE mode, bool transition_t
 			}
 			else
 			{
-				if (delta >= cdvd.nextSectorsBuffered)
-				{
+				if (!CDVDTiming::InReadAhead(cdvd.CurrentSector, cdvd.SeekToSector, cdvd.nextSectorsBuffered))
 					CDVDCancelReadAhead();
-				}
 				else
 					cdvd.nextSectorsBuffered -= delta;
 			}
@@ -2861,20 +2767,11 @@ static void cdvdWrite16(u8 rt) // SCOMMAND
 					// Return Disc Serial which is passed to PS1DRV and later used to find matching config.
 					SetSCMDResultSize(13);
 
-					const std::string DiscSerial = VMManager::GetDiscSerial();
-					cdvd.SCMDResultBuff[0] = 0;
-					cdvd.SCMDResultBuff[1] = DiscSerial[0];
-					cdvd.SCMDResultBuff[2] = DiscSerial[1];
-					cdvd.SCMDResultBuff[3] = DiscSerial[2];
-					cdvd.SCMDResultBuff[4] = DiscSerial[3];
-					cdvd.SCMDResultBuff[5] = DiscSerial[4];
-					cdvd.SCMDResultBuff[6] = DiscSerial[5];
-					cdvd.SCMDResultBuff[7] = DiscSerial[6];
-					cdvd.SCMDResultBuff[8] = DiscSerial[7];
-					cdvd.SCMDResultBuff[9] = DiscSerial[9]; // Skipping dot here is required.
-					cdvd.SCMDResultBuff[10] = DiscSerial[10];
-					cdvd.SCMDResultBuff[11] = DiscSerial[11];
-					cdvd.SCMDResultBuff[12] = DiscSerial[12];
+					// The VM serial is already dot-free. Pad short or unknown IDs
+					// instead of skipping a digit and reading beyond the string.
+					const std::string serial = VMManager::GetDiscSerial();
+					std::memset(cdvd.SCMDResultBuff, 0, 13);
+					std::memcpy(cdvd.SCMDResultBuff + 1, serial.data(), std::min<size_t>(serial.size(), 12));
 				}
 				break;
 

@@ -232,7 +232,8 @@ void V_Core::Init(int index)
 	AttrBit0 = 0;
 	DmaMode = 0;
 	DMAPtr = nullptr;
-	KeyOn = 0;
+	PendingKeyOn = 0;
+	PendingKeyOff = 0;
 	OutPos = 0;
 
 	psxSoundDataTransferControl = 0;

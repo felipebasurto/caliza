@@ -294,9 +294,16 @@ struct ValidationResult
 ValidationResult ValidateValue(const SettingDef& def, const std::string& value);
 bool SameSettingValue(const SettingDef& def, const std::string& a, const std::string& b);
 
+using SettingValues = std::vector<std::pair<std::string, std::string>>;
+
+// Enabling manual fixes stops PCSX2 applying the automatic set. Only the
+// backend's mapped database values may supply non-editable fixes here.
+SettingValues ManualFixWrites(const SettingDef& def, const std::string& normalized,
+	const SettingValues& own, const SettingValues& global, const SettingValues& database);
+
 struct DocumentState
 {
-	std::vector<std::pair<std::string, std::string>> values; // last occurrence of a scalar key wins
+	SettingValues values;                                    // last occurrence of a scalar key wins
 	std::vector<std::string> patches;                        // unique Patches/Enable values, first-seen order
 	std::vector<std::string> cheats;                         // unique Cheats/Enable values, first-seen order
 };

@@ -417,14 +417,20 @@ bool ChdFileReader::Open2(std::string filename, Error* error)
 
 	const chd_header* chd_header = chd_get_header(ChdFile);
 	hunk_size = chd_header->hunkbytes;
-	// CHD likes to use full 2448 byte blocks, but keeps the +24 offset of source ISOs
-	// The rest of PCSX2 likes to use 2448 byte buffers, which can't fit that so trim blocks instead
+	// Only complete units can be cropped into external sectors by CopyBlocks.
+	if (chd_header->unitbytes < 2048 || chd_header->unitbytes > 2448 || !hunk_size ||
+		hunk_size % chd_header->unitbytes != 0)
+	{
+		Error::SetString(error, "Unsupported CHD sector or hunk size.");
+		Close2();
+		return false;
+	}
 	m_internalBlockSize = chd_header->unitbytes;
 
 	// The file size in the header is incorrect, each track gets padded to a multiple of 4 frames.
 	// (see chdman.cpp from MAME). Instead, we pull the real frame count from the TOC.
 	u64 total_frames;
-	if (ParseTOC(&total_frames))
+	if (ParseTOC(&total_frames) && total_frames > 0 && total_frames <= chd_header->unitcount)
 	{
 		file_size = total_frames * static_cast<u64>(chd_header->unitbytes);
 	}
@@ -450,13 +456,9 @@ bool ChdFileReader::Open2(std::string filename, Error* error)
 			else
 				std::snprintf(codecs + n, sizeof(codecs) - n, "%s#%u", n ? "," : "", c);
 		}
-		char track[256] = {};
-		u32 track_len = 0;
-		if (chd_get_metadata(ChdFile, CDROM_TRACK_METADATA2_TAG, 0, track, sizeof(track) - 1, &track_len, nullptr, nullptr) != CHDERR_NONE)
-			chd_get_metadata(ChdFile, CDROM_TRACK_METADATA_TAG, 0, track, sizeof(track) - 1, &track_len, nullptr, nullptr);
 		Console.WriteLn("CHD: v%u, %u-byte units, %u-byte hunks, %llu bytes of data, codecs %s%s%s", chd_header->version,
 			chd_header->unitbytes, chd_header->hunkbytes, static_cast<unsigned long long>(file_size), codecs[0] ? codecs : "none",
-			track[0] ? ", first track " : "", track);
+			m_first_track.empty() ? "" : ", first track ", m_first_track.c_str());
 	}
 
 	return true;
@@ -524,6 +526,7 @@ std::string ChdFileReader::GetLastReadError() const
 
 void ChdFileReader::Close2()
 {
+	m_first_track.clear();
 	{
 		std::lock_guard<std::mutex> lock(m_lastReadErrorMutex);
 		m_lastReadError.clear();
@@ -538,7 +541,7 @@ void ChdFileReader::Close2()
 
 u32 ChdFileReader::GetBlockCount() const
 {
-	return (file_size - m_dataoffset) / m_internalBlockSize;
+	return file_size > m_dataoffset ? (file_size - m_dataoffset) / m_internalBlockSize : 0;
 }
 
 bool ChdFileReader::ParseTOC(u64* out_frame_count)
@@ -548,15 +551,15 @@ bool ChdFileReader::ParseTOC(u64* out_frame_count)
 
 	for (int search_index = 0;; search_index++)
 	{
-		char metadata_str[256];
+		char metadata_str[256] = {};
 		char type_str[256];
 		char subtype_str[256];
-		char pgtype_str[256];
-		char pgsub_str[256];
+		char pgtype_str[256] = {};
+		char pgsub_str[256] = {};
 		u32 metadata_length;
 
 		int track_num = 0, frames = 0, pregap_frames = 0, postgap_frames = 0;
-		chd_error err = chd_get_metadata(ChdFile, CDROM_TRACK_METADATA2_TAG, search_index, metadata_str, sizeof(metadata_str),
+		chd_error err = chd_get_metadata(ChdFile, CDROM_TRACK_METADATA2_TAG, search_index, metadata_str, sizeof(metadata_str) - 1,
 			&metadata_length, nullptr, nullptr);
 		if (err == CHDERR_NONE)
 		{
@@ -570,7 +573,7 @@ bool ChdFileReader::ParseTOC(u64* out_frame_count)
 		else
 		{
 			// try old version
-			err = chd_get_metadata(ChdFile, CDROM_TRACK_METADATA_TAG, search_index, metadata_str, sizeof(metadata_str),
+			err = chd_get_metadata(ChdFile, CDROM_TRACK_METADATA_TAG, search_index, metadata_str, sizeof(metadata_str) - 1,
 				&metadata_length, nullptr, nullptr);
 			if (err != CHDERR_NONE)
 			{
@@ -595,7 +598,12 @@ bool ChdFileReader::ParseTOC(u64* out_frame_count)
 			continue;
 		}
 
-		total_frames += static_cast<u64>(pregap_frames) + static_cast<u64>(frames) + static_cast<u64>(postgap_frames);
+		// CHD FRAMES already counts a stored INDEX 00. Virtual gaps are
+		// not addressable hunks. The layout probe skips the stored prefix once.
+		if (frames <= 0)
+			return false;
+		m_first_track = metadata_str;
+		total_frames += static_cast<u64>(frames);
 		max_found_track = std::max(max_found_track, track_num);
 	}
 

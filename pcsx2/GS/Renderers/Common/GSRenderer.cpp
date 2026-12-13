@@ -13,6 +13,7 @@ extern "C" int sceKernelAvailableFlexibleMemorySize(unsigned long long* size); /
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
 #include "GS/Renderers/Vulkan/VKOrbisTiming.h" // vk-285-113: the readback counters (OrbisPerfMinute)
+#include "ps4/include/CalizaTune.h"
 #ifdef ORBIS_VULKAN
 #include "OrbisGSShaders.h" // vk-285-115: shadeboost.glsl from the folder or the eboot
 #endif
@@ -100,8 +101,7 @@ extern bool orbis_web_qr(std::vector<unsigned char>& modules, int& size, std::st
 // Smart tune (AI-assisted, ProsperoSmartTune.cpp): while the tuner measures, its two status
 // lines take over the overlay box so the user always knows a test is in progress and why.
 extern std::atomic<int> g_orbis_tune_active;
-extern char g_orbis_tune_line1[64];
-extern char g_orbis_tune_line2[64];
+void OrbisSmartTuneStatus(char* first, char* second, size_t size);
 // ---- eerec-285: live gs.ini reload flags; CPU placement sampling and pinning ----
 #include <pthread.h>
 #include <sys/param.h> // vk-285-87: cpuset_setaffinity (pin_all)
@@ -665,82 +665,47 @@ std::atomic<int> g_orbis_rb_auto_kind{0}; // 1: each wait 10 ms or more (old fir
 // TimeSplitters: Future Perfect's textures didn't load and its input lagged (swordpdf's Pro, 2026-10-04, set by hand): it
 // reads back once a frame, 5-14 ms each at 6x on the Pro, so a slower console or a heavier scene could trip the rule
 // below and switch it. These games keep Accurate unless their own file or gs.ini says otherwise.
-static bool OrbisReadbackMustWait(std::string* name)
-{
-	struct Game
-	{
-		const char* serial;
-		const char* name;
-	};
-	static constexpr Game kGames[] = {
-		{"SLUS-21148", "TimeSplitters: Future Perfect"},
-		{"SLES-52993", "TimeSplitters: Future Perfect"},
-		{"SLED-53066", "TimeSplitters: Future Perfect (demo)"},
-	};
-	const std::string serial = VMManager::GetDiscSerial();
-	for (const Game& game : kGames)
-	{
-		if (serial == game.serial)
-		{
-			*name = game.name;
-			return true;
-		}
-	}
-	return false;
-}
-
 static void OrbisReadbackAutoSecond(float speed, unsigned fps)
 {
 	static int s_checked = -1;
 	static bool s_done = false;
-	static int s_streak = 0, s_streak_many = 0;
+	static CalizaTune::ReadbackStreak streak;
+	static std::string previous_serial;
 	static unsigned long long s_n0 = 0, s_ns0 = 0;
 	const unsigned long long n = g_orbis_readback_wait_n - s_n0, ns = g_orbis_readback_wait_ns - s_ns0;
 	s_n0 = g_orbis_readback_wait_n;
 	s_ns0 = g_orbis_readback_wait_ns;
-	if (s_done)
+	if (!g_orbis_auto_boost.load(std::memory_order_relaxed) ||
+		g_orbis_tune_active.load(std::memory_order_acquire) || GSConfig.Renderer != GSRendererType::VK)
+	{
+		streak = {};
+		s_done = false;
 		return;
+	}
 	if (s_checked < 0)
 		s_checked = OrbisFlag("noautoreadback") ? 1 : 0;
 	if (s_checked == 1 || GSConfig.HWDownloadMode > GSHardwareDownloadMode::EnabledForceFull)
-		return;
-	std::string must_wait;
-	if (OrbisReadbackMustWait(&must_wait)) // vk-285-128
 	{
-		static std::string s_said;
-		if (s_said != must_wait)
-		{
-			printf("[readbacks] no automatic Don't wait for %s: it builds textures from its readbacks\n", must_wait.c_str());
-			fflush(stdout);
-			s_said = must_wait;
-		}
-		s_streak = s_streak_many = 0;
+		streak = {};
 		return;
 	}
+	const std::string serial = VMManager::GetDiscSerial();
+	if (serial != previous_serial)
+	{
+		previous_serial = serial;
+		streak = {};
+		s_done = false;
+	}
+	if (s_done)
+		return;
 	const double ms = static_cast<double>(ns) / 1e6;
-	if (n >= 3 && ms >= 150.0 && ms / static_cast<double>(n) >= 10.0 && speed < 92.0f)
-		s_streak++;
-	else
-		s_streak = 0;
-#ifdef ORBIS_PS4
-	if (n >= 15 && ms >= 12.0 && speed < 92.0f)
-		s_streak_many++;
-	else
-		s_streak_many = 0;
-	const int kind = (s_streak >= 3) ? 1 : (s_streak_many >= 4) ? 2 : 0;
-#else
-	if (n >= 20 && ms >= 300.0 && speed < 92.0f && 2ull * n >= 3ull * fps)
-		s_streak_many++;
-	else
-		s_streak_many = 0;
-	const int kind = (s_streak >= 3) ? 1 : (s_streak_many >= 5) ? 2 : 0;
-#endif
+	const int kind = streak.Sample(!serial.empty() && !CalizaTune::NeedsAccurateReadbacks(serial), speed, fps, n, ms);
 	if (kind == 0)
 		return;
 	s_done = true;
 	printf("[readbacks] the GS thread waited %.0f ms in the last second for %llu readbacks (%.1f ms each) at %.0f%% speed, "
-		   "%d s in a row: asking for GPU readbacks Don't wait (%s, %u fps)\n", ms, n, ms / static_cast<double>(n), speed,
-		kind == 1 ? s_streak : s_streak_many, kind == 1 ? "each wait 10 ms or more" : "many waits, 300 ms a second or more", fps);
+		   "%u s in a row: asking for GPU readbacks Don't wait (%s, %u fps)\n", ms, n, ms / static_cast<double>(n), speed,
+		kind == 1 ? streak.slow : streak.many, kind == 1 ? "each wait 10 ms or more" : "many waits, 300 ms a second or more", fps);
 	fflush(stdout);
 	g_orbis_rb_auto_kind.store(kind, std::memory_order_relaxed);
 	g_orbis_rb_auto_request.store(1, std::memory_order_release);
@@ -923,11 +888,13 @@ static void OrbisPrintMtvuAndFastmem(double window_sec, bool include_cpu_and_rec
 		const auto mpg_rate = [&](u64 delta) -> unsigned long long {
 			return static_cast<unsigned long long>(static_cast<double>(delta) * inv_s + 0.5);
 		};
-		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu mpg_rate=%llu/%llu mpg_total=%llu/%llu\n",
+		const unsigned long long packed_hits = g_orbis_dvif_stats[1].packed_hits.load(std::memory_order_relaxed);
+		const unsigned long long packed_total = packed_hits + g_orbis_dvif_stats[1].packed_misses.load(std::memory_order_relaxed);
+		printf("[mtvu] per s: kicks=%llu coalesced=%llu ringstalls=%llu laps ee/vu=%llu/%llu wakeups=%llu spin/sleep=%llu/%llu | backlog hwm %u KB (cap %u KB) vuring=%.0fms waitvu=%.0fms vu_busy=%.0fms vu_exec_credit=%.0fms vu_wait_spin/sleep=%.0f/%.0fms ee_spin/yield=%llu/%llu mpg_rate=%llu/%llu mpg_total=%llu/%llu packed_upk=%llu/%llu\n",
 			rate(0), rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7),
 			hwm_kb, cap_kb, lm.v[4], lm.v[3], vu_busy_ms, lm.vu_exec_ms, lm.vu_spin_ms, lm.vu_sleep_ms, rate(8), rate(9),
 			mpg_rate(mpg_same_delta), mpg_rate(mpg_total_delta),
-			static_cast<unsigned long long>(mpg_same), static_cast<unsigned long long>(mpg_total));
+			static_cast<unsigned long long>(mpg_same), static_cast<unsigned long long>(mpg_total), packed_hits, packed_total);
 		s_mpg_same_prev = mpg_same;
 		s_mpg_total_prev = mpg_total;
 		std::memcpy(s_mtvu_prev, cur, sizeof(cur));
@@ -2344,6 +2311,7 @@ static void OrbisPrepareOsdPills(bool tick)
 	const bool graph = g_orbis_fps_graph.load(std::memory_order_relaxed) != 0;
 
 	char text[48] = {};
+	char text2[48] = {};
 	bool have_text = true;
 	bool plain_number = false; // Caliza/Overlay 1: the figure alone, with an outline and no box
 #ifdef ORBIS_VULKAN
@@ -2352,7 +2320,7 @@ static void OrbisPrepareOsdPills(bool tick)
 	const char* const fg_mark = "";
 #endif
 	if (tune_active)
-		snprintf(text, sizeof(text), "%.47s", g_orbis_tune_line1);
+		OrbisSmartTuneStatus(text, text2, sizeof(text));
 	else if (s_orbis_label_frames > 0)
 	{
 		s_orbis_label_frames--;
@@ -2381,10 +2349,7 @@ static void OrbisPrepareOsdPills(bool tick)
 	if (!have_text && !graph)
 		return;
 
-	char text2[48] = {};
-	if (tune_active)
-		snprintf(text2, sizeof(text2), "%.47s", g_orbis_tune_line2);
-	else if (have_text && show_fps && show_loads && s_orbis_res[0] > 0)
+	if (!tune_active && have_text && show_fps && show_loads && s_orbis_res[0] > 0)
 		snprintf(text2, sizeof(text2), "%dx%d > %dx%d", s_orbis_res[0], s_orbis_res[1], s_orbis_res[2], s_orbis_res[3]);
 
 	// vk-285-113: the box is the text and, when the graph is on, the graph under it.

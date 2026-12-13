@@ -103,6 +103,9 @@ std::string UsbDriveRoot(const std::string& path);
 // another shape.
 std::string OplGameId(const std::string& serial);
 
+// Automatic fetches respect a recent 404. A user-initiated retry can bypass it.
+bool RecentlyMissing(const std::string& cache_dir, const std::string& serial);
+
 class CoverService
 {
 public:

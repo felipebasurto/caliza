@@ -124,7 +124,8 @@ void V_Core::Init(int index)
 	AttrBit0 = 0;
 	DmaMode = 0;
 	DMAPtr = nullptr;
-	KeyOn = 0;
+	PendingKeyOn = 0;
+	PendingKeyOff = 0;
 	OutPos = 0;
 
 	psxmode = false;
@@ -346,16 +347,16 @@ __forceinline void TimeUpdate(u64 cClocks)
 
 		for(int c = 0; c < 2; c++)
 		{
-			if (Cores[c].KeyOff)
+			if (Cores[c].PendingKeyOff)
 			{
-				StopVoices(c, Cores[c].KeyOff);
-				Cores[c].KeyOff = 0;
+				StopVoices(c, Cores[c].PendingKeyOff);
+				Cores[c].PendingKeyOff = 0;
 			}
 
-			if (Cores[c].KeyOn)
+			if (Cores[c].PendingKeyOn)
 			{
-				StartVoices(c, Cores[c].KeyOn);
-				Cores[c].KeyOn = 0;
+				StartVoices(c, Cores[c].PendingKeyOn);
+				Cores[c].PendingKeyOn = 0;
 			}
 		}
 
@@ -1163,6 +1164,13 @@ static void RegWrite_Core(u16 value)
 			thiscore.Regs.MMIX = value;
 		}
 		break;
+
+		case REG_S_KON:
+		case REG_S_KON + 2:
+		case REG_S_KOFF:
+		case REG_S_KOFF + 2:
+			SPU2::LatchVoiceKey(core, omem, value);
+			break;
 
 		case REG_S_ENDX:
 			thiscore.Regs.ENDX &= 0xff0000;

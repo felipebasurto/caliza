@@ -73,10 +73,10 @@ private:
 	float axisScale = 1.0f;
 	float axisDeadzone = 0.0f;
 	std::array<float, 2> vibrationScale = {1.0f, 1.0f};
-	// When the pressure modifier binding is activated, this is multiplied against
-	// all values in pressures, to artificially reduce pressures and give players
-	// a way to simulate pressure sensitive controls.
-	float pressureModifier = 0.5f;
+	// Keep the original byte for each live button. Input recordings already
+	// contain effective wire values, so they bypass the host modifier.
+	float pressureModifier = Pad::DEFAULT_PRESSURE_MODIFIER;
+	u32 recordedInputs = 0;
 	float buttonDeadzone = 0.0f;
 	// Used to store the last vibration mapping request the PS2 made for the small motor.
 	u8 smallMotorLastConfig = 0xff;

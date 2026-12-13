@@ -23,6 +23,8 @@ public:
 	// false means the file should not be catalogued; unreadable or damaged images should normally return true
 	// with damaged/can_launch/problem set so the interface can explain them.
 	virtual bool Inspect(GameEntry& entry) = 0;
+	// Same worker as Inspect, also called on failure and cancellation. Drop pass-local caches here.
+	virtual void EndScan() {}
 };
 
 class PosixImageInspector final : public ImageInspector
@@ -62,6 +64,7 @@ public:
 	StorageBackend& operator=(const StorageBackend&) = delete;
 
 	Snapshot GetSnapshot() override;
+	bool RefreshSnapshot(Snapshot& current) override;
 	CommandId Post(const Command& command) override;
 	std::vector<CommandEvent> PollEvents() override;
 	FolderListing BrowseFolder(const std::string& path, const std::string& filter, uint32_t offset, uint32_t limit) override;

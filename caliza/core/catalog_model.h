@@ -85,11 +85,11 @@ struct ScanRootState
 };
 
 // Legacy-compatible file-name classification. Content checks (ELF magic, ISO9660 shape and the 16 MiB
-// .bin/.img floor) deliberately stay with the platform scanner and are represented in ScanRootState/GameEntry.
+// raw-image floor) deliberately stay with the platform scanner and are represented in ScanRootState/GameEntry.
 bool IsDiscImageName(const std::string& name);
 bool IsElfName(const std::string& name);
 bool IsCatalogMediaName(const std::string& name);
-bool IsRawImageCandidateName(const std::string& name); // .bin/.img, subject to size+ISO validation
+bool IsRawImageCandidateName(const std::string& name); // .bin/.img/.mdf, subject to size+ISO validation
 bool ShouldSkipScanSubfolder(const std::string& name);
 constexpr uint32_t kMaxScanSubfoldersPerRoot = 64;
 constexpr uint64_t kRawImageMinimumBytes = 16ull * 1024ull * 1024ull;

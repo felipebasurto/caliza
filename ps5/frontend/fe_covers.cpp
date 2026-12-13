@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unordered_set>
 #include <unistd.h>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -100,14 +101,6 @@ bool IsCoverFile(const std::string& path)
 {
 	struct stat st = {};
 	return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
-}
-
-// A 404 from the cover server in the last two weeks (<serial>.missing in the cache).
-bool RecentlyMissing(const std::string& cache_dir, const std::string& serial)
-{
-	struct stat st = {};
-	return stat((cache_dir + "/" + serial + ".missing").c_str(), &st) == 0 &&
-		   std::time(nullptr) - st.st_mtime < 14 * 24 * 3600;
 }
 
 // The host part of a URL ("raw.githubusercontent.com" from the production kCoverUrl), for the boot.log
@@ -280,6 +273,15 @@ std::vector<std::string> Wrap(const Fonts& fonts, const std::string& text, float
 
 // ---- vk-285-110: covers on USB drives ----
 
+bool RecentlyMissing(const std::string& cache_dir, const std::string& serial)
+{
+	struct stat st = {};
+	if (cache_dir.empty() || serial.empty() || stat((cache_dir + "/" + serial + ".missing").c_str(), &st) != 0)
+		return false;
+	const auto now = std::time(nullptr);
+	return now >= st.st_mtime && now - st.st_mtime < 14 * 24 * 3600;
+}
+
 std::string UsbDriveRoot(const std::string& path)
 {
 	// "/mnt/usb<n>/..." (fe_ps5.cpp lists /mnt/usb0 to /mnt/usb7), 2026-10-08: and "/mnt/ext<n>/..." (extended storage, M.2)
@@ -323,8 +325,18 @@ const CoverFinder::Names& CoverFinder::List(const std::string& dir)
 	if (DIR* d = opendir(dir.c_str()))
 	{
 		while (const dirent* e = readdir(d))
-			if (e->d_name[0] != '.')
-				names.emplace(LowerAscii(e->d_name), e->d_name);
+		{
+			if (e->d_name[0] == '.')
+				continue;
+			// Retain only potential hits, not thousands of disc filenames per drive.
+			std::string key = LowerAscii(e->d_name);
+			const size_t dot = key.rfind('.');
+			const bool image = dot != std::string::npos &&
+				std::any_of(std::begin(kImageExts), std::end(kImageExts),
+					[&](const char* ext) { return key.compare(dot, std::string::npos, ext) == 0; });
+			if (key == "covers" || key == "art" || image)
+				names.emplace(std::move(key), e->d_name);
+		}
 		closedir(d);
 	}
 	return names;
@@ -709,16 +721,18 @@ std::vector<int> CoverService::MissingCovers(const std::vector<GameInfo>& games,
 {
 	std::vector<int> missing;
 	CoverFinder finder(cfg.manual_dir, cfg.cache_dir);
+	std::unordered_set<std::string> queued;
 	for (size_t i = 0; i < games.size(); i++)
 	{
 		const GameInfo& g = games[i];
-		if (g.serial.empty())
+		if (g.serial.empty() || queued.count(g.serial) || RecentlyMissing(cfg.cache_dir, g.serial))
 			continue;
-		bool have = false;
-		for (const CoverFile& f : finder.Find(g))
-			have = have || std::strcmp(f.source, "art") != 0; // an OPL ART cover is worth replacing
-		if (!have && !RecentlyMissing(cfg.cache_dir, g.serial))
+		const CoverFile best = finder.Best(g);
+		if (best.path.empty() || std::strcmp(best.source, "art") == 0)
+		{
+			queued.insert(g.serial);
 			missing.push_back(static_cast<int>(i));
+		}
 	}
 	return missing;
 }

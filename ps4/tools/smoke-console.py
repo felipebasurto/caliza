@@ -43,6 +43,8 @@ def sample(url):
         or not value["session"]
         or value.get("mode") not in ("menu", "game")
         or type(value.get("vm_running")) is not bool
+        or ("elf_crc" in value and (not isinstance(value["elf_crc"], str)
+                                   or not re.fullmatch(r"[0-9A-F]{8}", value["elf_crc"])))
         or any(type(value.get(key)) is not int or value[key] < 0 for key in ("game_sequence", "frames", "shelf_frames"))
     ):
         raise ValueError("invalid Caliza probe response")
@@ -52,6 +54,7 @@ def sample(url):
 def observe(url, args, samples):
     deadline = time.monotonic() + args.wait
     previous = None
+    started = None
     counter = "frames" if args.expect == "game" else "shelf_frames"
     reason = "probe did not respond"
     while True:
@@ -70,14 +73,29 @@ def observe(url, args, samples):
             if current["mode"] != args.expect or current["vm_running"] != (args.expect == "game"):
                 reason = f"waiting for {args.expect}"
                 previous = None
+            elif args.expect == "game" and current.get("elf_crc") == "00000000":
+                reason = "VM is running, waiting for the game executable"
+                previous = None
+            elif args.crc and current.get("elf_crc") != args.crc:
+                reason = f"waiting for ELF CRC {args.crc}, got {current.get('elf_crc', 'unavailable')}"
+                previous = None
             else:
-                if previous and all(current[key] == previous[key] for key in ("session", "game_sequence")):
-                    if current[counter] > previous[counter]:
-                        return "pass", f"{args.expect} frame counter advanced in the same session"
+                now = time.monotonic()
+                if previous and all(current.get(key) == previous.get(key) for key in ("session", "game_sequence", "elf_crc")):
                     if current[counter] < previous[counter]:
                         return "invalid_probe", "frame counter regressed within the same session"
+                    if current[counter] > previous[counter]:
+                        elapsed = now - started
+                        if elapsed >= args.duration:
+                            return "pass", f"{args.expect} frame counter advanced for {elapsed:.1f}s in the same session"
+                        reason = f"observed {elapsed:.1f}s of {args.duration}s requested"
+                    else:
+                        started = now
+                        reason = f"{args.expect} reported but no frame progress observed"
+                else:
+                    started = now
+                    reason = f"waiting for {args.expect} frame progress"
                 previous = current
-                reason = f"{args.expect} reported but no frame progress observed"
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return "inconclusive", reason
@@ -112,13 +130,19 @@ def main():
     parser.add_argument("host", type=ipaddress.IPv4Address, help="console's IPv4 address")
     parser.add_argument("--port", type=int, choices=range(8844, 8852), default=8844)
     parser.add_argument("--expect", choices=("menu", "game"), required=True)
-    parser.add_argument("--build", required=True, help="caliza- followed by the 12-character build commit")
+    parser.add_argument("--build", required=True, help="exact clean caliza-<commit> build tag")
+    parser.add_argument("--crc", type=str.upper, help="require this 8-digit hexadecimal game ELF CRC")
+    parser.add_argument("--duration", type=int, default=0, help="seconds of uninterrupted frame progress required")
     parser.add_argument("--wait", type=int, default=20, metavar="SECONDS")
     parser.add_argument("--out", type=Path, required=True, help="parent directory for a new run folder")
     parser.add_argument("--ftp", action="store_true", help="also collect raw files when the HTTP report succeeds")
     args = parser.parse_args()
-    if not re.fullmatch(r"caliza-[0-9a-f]{12}", args.build) or not 0 <= args.wait <= 300:
+    if not re.fullmatch(r"caliza-[0-9a-f]{12,40}", args.build) or not 0 <= args.wait <= 300:
         parser.error("use a clean Caliza build tag and a wait between 0 and 300 seconds")
+    if args.duration < 0 or (args.duration and args.duration >= args.wait):
+        parser.error("duration must be nonnegative and leave time inside --wait for the first sample")
+    if args.crc is not None and (args.expect != "game" or not re.fullmatch(r"[0-9A-F]{8}", args.crc) or args.crc == "00000000"):
+        parser.error("--crc requires --expect game and a nonzero 8-digit hexadecimal CRC")
 
     args.out.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="caliza-", dir=args.out))

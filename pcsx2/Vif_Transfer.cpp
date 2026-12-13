@@ -161,7 +161,7 @@ _vifT void vifTransferLoop(u32* &data) {
 						}
 						if (words <= left && !vifX.vifstalled.enabled)
 						{
-							vu1Thread.VifUnpack(vifX, vifXRegs, reinterpret_cast<const u8*>(d), (words << 2) + 4);
+							vu1Thread.VifUnpackWhole(vifX, vifXRegs, reinterpret_cast<const u8*>(d));
 							vifX.pass = 0;
 							vifX.tag.size = 0;
 							vifX.cmd = 0;
@@ -291,7 +291,7 @@ _vifT void vifTransferLoop(u32* &data) {
 			}
 			if (words <= pSize && !vifX.vifstalled.enabled)
 			{
-				vu1Thread.VifUnpack(vifX, vifXRegs, reinterpret_cast<const u8*>(data), (words << 2) + 4);
+				vu1Thread.VifUnpackWhole(vifX, vifXRegs, reinterpret_cast<const u8*>(data));
 				vifX.pass = 0;
 				vifX.tag.size = 0;
 				vifX.cmd = 0;

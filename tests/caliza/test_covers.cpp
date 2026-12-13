@@ -12,6 +12,7 @@
 
 #include "fe_covers.h"
 #include "fe_games.h"
+#include "../../caliza/native/cover_batch.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -227,6 +228,11 @@ void TestFourOhFourMarkerSuppressesRetryForTwoWeeks()
 
 	const std::vector<int> missing_now = fe::CoverService::MissingCovers({g}, cc);
 	Check(missing_now.empty(), "the same game is not asked for again right after a fresh 404");
+	using Request = caliza::CoverBatch::Request;
+	caliza::CoverBatch batch("", "", cache_dir);
+	Check(!batch.Queue(g, Request::Automatic), "the native automatic worker also skips a recent 404");
+	Check(batch.Queue(g, Request::RetryMissing), "an explicit retry bypasses the negative cache");
+	Check(!batch.Queue(g, Request::RetryMissing), "one request per serial even with duplicate dumps");
 
 	// Back-date the marker past the 14-day window (fe_covers.cpp's RecentlyMissing) and confirm it is
 	// retried once that window has passed.
@@ -234,8 +240,30 @@ void TestFourOhFourMarkerSuppressesRetryForTwoWeeks()
 	struct utimbuf old_time;
 	old_time.actime = old_time.modtime = std::time(nullptr) - 15 * 24 * 3600;
 	Check(utime(marker.c_str(), &old_time) == 0, "back-dated the .missing marker to 15 days ago");
-	const std::vector<int> missing_later = fe::CoverService::MissingCovers({g}, cc);
-	Check(missing_later.size() == 1, "a stale (15-day-old) .missing marker no longer suppresses the retry");
+	const std::vector<int> missing_later = fe::CoverService::MissingCovers({g, g}, cc);
+	Check(missing_later.size() == 1, "a stale marker allows exactly one prefetch per serial");
+	caliza::CoverBatch later("", "", cache_dir);
+	Check(later.Queue(g, Request::Automatic), "the native worker retries an expired 404");
+}
+
+void TestScanScopedCoverLookup()
+{
+	using Request = caliza::CoverBatch::Request;
+	const auto root = TempDir("batch");
+	const auto g = MakeGame("SLUS-20025", root + "/Game.chd");
+	const auto other = MakeGame(g.serial, root + "/Other.chd");
+	caliza::CoverBatch first(root + "/custom", root + "/default", "");
+	Check(first.Resolve(g).empty(), "first scan has no cover");
+	Check(WriteWhole(root + "/Game.JpEg", "art"), "added mixed case cover beside disc");
+	caliza::CoverBatch next(root + "/custom", root + "/default", "");
+	Check(next.Resolve(g) == root + "/Game.JpEg", "a new scan sees new art");
+	Check(!next.Queue(g, Request::Automatic) && next.Queue(other, Request::Automatic),
+		"a local cover does not hide a missing cover for another copy");
+	Check(WriteWhole(root + "/default/SLUS-20025.png", "fallback"), "wrote fallback art");
+	caliza::CoverBatch fallback(root + "/custom", root + "/default", "");
+	Check(fallback.Resolve(other) == root + "/default/SLUS-20025.png", "configured folder can fall back to default");
+	Check(!fallback.Queue(other, Request::RetryMissing) && fallback.Queue(other, Request::ReplaceOne),
+		"only an explicit single-cover refresh replaces existing art");
 }
 
 // An HTTP 200 whose body is not a decodable image (a redirect page, an error HTML body, truncated bytes)
@@ -358,6 +386,7 @@ int main()
 	TestCacheHitSatisfiesLookupAndMissingCovers();
 	TestManualCoverBeatsCache();
 	TestFourOhFourMarkerSuppressesRetryForTwoWeeks();
+	TestScanScopedCoverLookup();
 	TestUndecodableBodyIsNotSaved();
 	TestNetworkDownStopsFurtherAttempts();
 	TestBudgetExhaustedMakesNoRequests();

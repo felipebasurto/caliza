@@ -83,6 +83,7 @@ bool ResolutionModified(const ProjectionOptions& options)
 std::vector<SettingCategory> ProjectSettings(const ProjectionOptions& options)
 {
 	std::vector<SettingCategory> out;
+	const bool automatic_fixes = !options.game_fixes.empty() && !Truthy(ValueFor(options, "UserHacks", "false"));
 	for (const GroupDef& group : Groups())
 	{
 		if (!HasScope(group.scopes, options.scope))
@@ -104,6 +105,15 @@ std::vector<SettingCategory> ProjectSettings(const ProjectionOptions& options)
 			item.value = ValueFor(options, def.compatibility_key, def.default_value);
 			item.modified = (options.values.count(def.compatibility_key) || options.base_values.count(def.compatibility_key)) &&
 				!SameSettingValue(def, item.value, def.default_value);
+			if (automatic_fixes && def.manual_hardware_fix && !options.values.count(def.compatibility_key))
+			{
+				const auto fix = options.game_fixes.find(def.compatibility_key);
+				if (fix != options.game_fixes.end())
+				{
+					item.value = fix->second;
+					item.modified = false;
+				}
+			}
 			item.game_scoped = HasScope(def.scopes, ScopeMask::Game);
 			for (const Choice& choice : def.choices)
 				item.choices.push_back({choice.value, choice.label});

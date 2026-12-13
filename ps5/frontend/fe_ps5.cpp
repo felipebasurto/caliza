@@ -48,6 +48,7 @@
 #include <sys/statfs.h> // PS4 port (AI-assisted): OpenOrbis' struct statfs (unused there, see below)
 #include "pcsx2/VMManager.h"
 extern "C" uint64_t ps4_probe_frames();
+extern "C" uint32_t ps4_probe_elf_crc();
 #endif
 #include <sys/time.h>
 #include <thread>
@@ -1110,6 +1111,11 @@ bool orbis_frontend_watermark(const char* line1, const char* line2, const char* 
 static fe::WebServer* g_web = nullptr;
 #ifdef ORBIS_PS4
 static std::atomic<uint64_t> g_probe_shelf_frames{0};
+
+void orbis_web_menu_presented()
+{
+	g_probe_shelf_frames.fetch_add(1, std::memory_order_relaxed);
+}
 #endif
 
 // vk-285-51: the settings log's clock, in the console's time zone (as Clock() above).
@@ -1320,6 +1326,7 @@ bool orbis_web_start(const OrbisFrontendPaths& paths, const char* build_tag)
 	cfg.build_tag = build_tag ? build_tag : "";
 #ifdef ORBIS_PS4
 	cfg.probe_frames = ps4_probe_frames;
+	cfg.probe_elf_crc = ps4_probe_elf_crc;
 	cfg.probe_shelf_frames = [] { return g_probe_shelf_frames.load(std::memory_order_relaxed); };
 	cfg.probe_running = [] { return VMManager::GetState() == VMState::Running; };
 #endif
@@ -1614,24 +1621,25 @@ int orbis_frontend_prefetch_covers(const OrbisFrontendPaths& paths, double budge
 	return saved;
 }
 
-std::string orbis_frontend_run(const OrbisFrontendPaths& paths, const char* build_tag, bool* ran)
+caliza::ConsoleLaunchRequest orbis_frontend_run(const OrbisFrontendPaths& paths, const char* build_tag, bool* ran)
 {
 	// Caliza's menu is a validated boot-selection shell. main-boot remains the owner of PCSX2 creation,
 	// BIOS execution, save-state policy, disc transport and the re-exec return path.
-	const caliza::ps4shell::ShellResult shell = caliza::ps4shell::RunEstratos(paths, build_tag);
+	auto shell = caliza::ps4shell::RunEstratos(paths, build_tag);
 	if (ran)
-		*ran = shell.ui_ran && shell.kind != caliza::ps4shell::ShellResult::Kind::Failed;
-	if (shell.kind == caliza::ps4shell::ShellResult::Kind::Game)
+		*ran = shell.ui_ran && shell.launch.kind != caliza::ConsoleLaunchRequest::Kind::None;
+	if (shell.launch.kind == caliza::ConsoleLaunchRequest::Kind::Game)
 	{
-		std::printf("[estratos] boot selection: %s\n", shell.path.c_str());
+		std::printf("[estratos] boot selection: %s\n", shell.launch.path.c_str());
 		std::fflush(stdout);
-		return shell.path;
+		return std::move(shell.launch);
 	}
-	if (shell.kind == caliza::ps4shell::ShellResult::Kind::SystemMenu)
+	if (shell.launch.kind == caliza::ConsoleLaunchRequest::Kind::SystemMenu)
 	{
 		std::printf("[estratos] boot selection: PS2 system menu\n");
 		std::fflush(stdout);
-		return kOrbisSystemMenuPath;
+		shell.launch.path = kOrbisSystemMenuPath;
+		return std::move(shell.launch);
 	}
 	if (!shell.error.empty())
 		std::printf("[estratos] shell ended without a boot selection: %s\n", shell.error.c_str());

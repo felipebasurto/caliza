@@ -567,6 +567,18 @@ inline bool ComboActive(const ComboButton (&b)[2], const ComboState& s)
 	return n > 0 && all;
 }
 
+// Extra players do not operate the pause menu, but their presses must not leak into the game while it is open.
+// Latch capture while the menu neutralises input, then keep that port neutral after closing until every button and
+// trigger is released. Sticks are continuous input and, as in the player-one close capture, do not hold the latch open.
+inline bool UpdateExtraPauseCapture(bool captured, bool menu_captured, uint32_t buttons, uint8_t l2, uint8_t r2)
+{
+	if (menu_captured)
+		return true;
+	if (captured && buttons == 0 && l2 == 0 && r2 == 0)
+		return false;
+	return captured;
+}
+
 // One combo (save, or load): it fires once its buttons have been held together for hold_ms, and again only after one of
 // them was let go. Nothing, or the same button twice, makes it a one-button combo; nothing twice turns it off. When it
 // fires at once (hold 0), the press that completed it is kept from the game until that button is let go (as L3+R3 +

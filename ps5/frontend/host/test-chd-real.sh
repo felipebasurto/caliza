@@ -11,43 +11,8 @@ fi
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/../../.." && pwd)
 out=${CALIZA_TEST_OUT:-/tmp/caliza-tests}
-mkdir -p "$out/libchdr-real"
-
-CC=${CC:-clang}
 CXX=${CXX:-clang++}
-
-chd_inc=(
-  -I"$root/3rdparty/libchdr/include"
-  -I"$root/3rdparty/lzma/include"
-  -I"$root/ps5/third_party/zlib"
-  -I"$root/ps5/third_party/zstd/lib"
-)
-chd_cflags=(-O2 -DZ7_ST -DZSTD_DISABLE_ASM=1 -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE=1 -w)
-
-objs=()
-compile_c() {
-  local src=$1
-  local base
-  base=$(echo "${src#$root/}" | tr '/' '_')
-  local obj="$out/libchdr-real/${base%.c}.o"
-  if [[ ! -f "$obj" || "$src" -nt "$obj" ]]; then
-    "$CC" "${chd_cflags[@]}" "${chd_inc[@]}" -c "$src" -o "$obj"
-  fi
-  objs+=("$obj")
-}
-
-for f in "$root"/3rdparty/libchdr/src/*.c; do
-  compile_c "$f"
-done
-compile_c "$root/3rdparty/lzma/src/LzmaDec.c"
-for f in adler32.c crc32.c inffast.c inflate.c inftrees.c zutil.c; do
-  compile_c "$root/ps5/third_party/zlib/$f"
-done
-for f in "$root"/ps5/third_party/zstd/lib/common/*.c "$root"/ps5/third_party/zstd/lib/decompress/*.c; do
-  compile_c "$f"
-done
-
-compile_c "$root/ps5/third_party/lz4/lz4.c"
+source "$root/tests/caliza/build-disc-codecs.sh"
 
 "$CXX" -std=c++17 -O2 -Wall -Wextra -Wno-unused-function \
   -I"$root" -I"$root/ps5/frontend" -I"$root/3rdparty/libchdr/include" -I"$root/ps5/third_party/lz4" -I"$root/ps5/third_party/zlib" \
@@ -94,7 +59,9 @@ def make_minimal_iso(extra_byte):
     struct.pack_into("<I", buf, pvd + 158, 18)
     struct.pack_into("<I", buf, pvd + 166, 2048)
     # Sector 18: root directory entry for SYSTEM.CNF;1 at LBA 19
-    cnf = b"BOOT2 = cdrom0:\\SLUS_200.10;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n"
+    cnf = (b"BOOT2 = cdrom0:\\SLUS_200.10;1\r\n" if extra_byte == 0x11 else
+           b"# BOOT2=cdrom0:\\SLUS_999.99;1\r\nboot2 = CDROM0:/DATA/slus_200.10;2\r\n")
+    cnf += b"VER = 1.00\r\nVMODE = NTSC\r\n"
     root = 18 * 2048
     name = b"SYSTEM.CNF;1"
     rec_len = 33 + len(name)

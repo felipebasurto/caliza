@@ -4,6 +4,7 @@
 #pragma once
 
 #include "GS/MultiISA.h"
+#include "SPU2/regs.h"
 
 #include <algorithm>
 #include <array>
@@ -479,8 +480,8 @@ struct V_Core
 	u32 ReadSize;
 	bool IsDMARead;
 
-	u32 KeyOn;
-	u32 KeyOff;
+	u32 PendingKeyOn;
+	u32 PendingKeyOff;
 
 	// psxmode caches
 	u16 psxSoundDataTransferControl;
@@ -581,8 +582,34 @@ extern u32 Cycles;
 extern s16 spu2regs[0x010000 / sizeof(s16)];
 extern s16 _spu2mem[0x200000 / sizeof(s16)];
 extern int PlayMode;
-
 extern void SetIrqCall(int core);
+
+namespace SPU2
+{
+	// PCSX2 cf68d51936: writes accumulate until the next mixer tick, while
+	// the two readable halves always reflect the last write to each half.
+	inline void LatchVoiceKey(unsigned core, unsigned address, u16 value)
+	{
+		u32& pending = address < REG_S_KOFF ? Cores[core].PendingKeyOn : Cores[core].PendingKeyOff;
+		pending |= (address & 2) ? (static_cast<u32>(value & 0xff) << 16) : value;
+		spu2Ru16(address + core * SPU2_CORE1) = value;
+	}
+
+	inline bool ReadTransferPort(u32 address, u16& value)
+	{
+		// Decode both PS2 transfer ports before truncating the bus address.
+		if ((address & ~SPU2_CORE1) != (0x1f900000 | REG__1AC))
+			return false;
+		V_Core& core = Cores[(address & SPU2_CORE1) != 0];
+		core.ActiveTSA = core.TSA & 0xfffff;
+		for (int i = 0; i < 2; ++i)
+			if (Cores[i].IRQEnable && Cores[i].IRQA == core.ActiveTSA)
+				SetIrqCall(i);
+		value = core.DmaRead();
+		return true;
+	}
+}
+
 extern void SetIrqCallDMA(int core);
 extern void StartVoices(int core, u32 value);
 extern void StopVoices(int core, u32 value);

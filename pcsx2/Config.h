@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "CodeMemoryStatus.h"
 #include "Host/AudioStreamTypes.h"
 
 #include "common/Pcsx2Defs.h"
@@ -840,7 +841,8 @@ struct Pcsx2Config
 					EnableAudioCapture : 1,
 					EnableAudioCaptureParameters : 1,
 					OrganizeSnapshotsByGame : 1,
-					OrganizeVideoCaptureByGame : 1;
+					OrganizeVideoCaptureByGame : 1,
+					UserHacks_TargetPageRearranging : 1;
 			};
 		};
 
@@ -1499,10 +1501,6 @@ namespace EmuFolders
 // ------------ CPU / Recompiler Options ---------------
 
 #ifdef ORBIS_VULKAN
-namespace SysMemory
-{
-	bool IsCodeMemoryExecutable();
-}
 #define CHECK_JITMEM (SysMemory::IsCodeMemoryExecutable())
 #else
 #define CHECK_JITMEM true

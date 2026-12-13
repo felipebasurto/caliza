@@ -137,6 +137,7 @@ const char* const kCompatibilityKeys[] = {
 	"Caliza/Rumble",
 	"Caliza/RumbleStrength",
 	"Caliza/Multitap",
+	"Pad1/Type",
 	"Caliza/KeyboardMouse",
 	"Caliza/MouseAim",
 	"Caliza/MouseSpeed",
@@ -274,9 +275,9 @@ void TestInventory()
 	using namespace caliza::settings;
 	CHECK(kSchemaVersion == 2);
 	CHECK(Groups().size() == 21);
-	CHECK(Settings().size() == 126);
+	CHECK(Settings().size() == 127);
 	CHECK(Actions().size() == 50);
-	CheckHash(SettingsInventoryHash(), 0xfe6857a73b2cfa9full, "settings");
+	CheckHash(SettingsInventoryHash(), 0x029577e57d08a915ull, "settings");
 	CheckHash(ActionsInventoryHash(), 0x742bd98d37c133dcull, "actions");
 	CHECK(sizeof(kCompatibilityKeys) / sizeof(kCompatibilityKeys[0]) == Settings().size());
 
@@ -348,6 +349,21 @@ void TestInventory()
 	const SettingDef* filtering = FindSettingByKey("filter");
 	CHECK(filtering != nullptr && filtering->renderer_mask == RendererMaskBits(RendererMask::VulkanHW) && filtering->ui_tier == UiTier::Advanced);
 	CHECK(resolution != nullptr && resolution->ui_tier == UiTier::Simple && resolution->renderer_mask == RendererMaskBits(RendererMask::All));
+
+	const SettingDef* player_type = FindSettingByKey("Pad1/Type");
+	CHECK(player_type != nullptr);
+	if (player_type)
+	{
+		CHECK(player_type->id == "controller.player1-type");
+		CHECK(player_type->default_value == "DualShock2");
+		CHECK(player_type->choices.size() == 5);
+		CHECK(player_type->apply_timing == ApplyTiming::Live);
+		CHECK(player_type->player_owned);
+		CHECK(HasScope(player_type->scopes, ScopeMask::Global) && HasScope(player_type->scopes, ScopeMask::Game));
+		CHECK(ValidateValue(*player_type, "negcon").ok && ValidateValue(*player_type, "negcon").normalized == "NeGcon");
+		CHECK(ValidateValue(*player_type, "Popn").ok);
+		CHECK(!ValidateValue(*player_type, "namco").ok);
+	}
 
 	const SettingDef* mtvu = FindSettingByKey("EmuCore/Speedhacks/vuThread");
 	CHECK(mtvu != nullptr);
@@ -683,6 +699,8 @@ void TestSerialization()
 	CHECK(json.find("\"schema_version\":2") != std::string::npos);
 	CHECK(json.find("\"key\":\"upscale_multiplier\"") != std::string::npos);
 	CHECK(json.find("\"key\":\"Caliza/ButtonCross\"") != std::string::npos);
+	CHECK(json.find("\"key\":\"Pad1/Type\"") != std::string::npos);
+	CHECK(json.find("neGcon") != std::string::npos);
 	CHECK(json.find(caliza::legacy::RetiredIniNamespace()) == std::string::npos);
 	CHECK(ActionsToJson(false).find("\"id\":\"runtime.load-state\"") != std::string::npos);
 }
@@ -696,6 +714,8 @@ void TestCatalog()
 	CHECK(IsDiscImageName("Game.zso"));
 	CHECK(IsDiscImageName("Game.bin"));
 	CHECK(IsDiscImageName("Game.img"));
+	CHECK(IsDiscImageName("Game.MDF") && IsRawImageCandidateName("Game.mdf"));
+	CHECK(!IsDiscImageName("Game.mds"));
 	CHECK(IsElfName("Homebrew.ELF"));
 	CHECK(IsCatalogMediaName("Game.iso"));
 	CHECK(!IsCatalogMediaName(".hidden.iso"));

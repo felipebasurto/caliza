@@ -12,6 +12,9 @@
 
 #include "IconsPromptFont.h"
 
+#include <algorithm>
+#include <cmath>
+
 static const InputBindingInfo s_bindings[] = {
 	// clang-format off
 	{"Up", TRANSLATE_NOOP("Pad", "D-Pad Up"), ICON_PF_DPAD_UP, InputBindingInfo::Type::Button, PadDualshock2::Inputs::PAD_UP, GenericInputBinding::DPadUp},
@@ -244,10 +247,10 @@ u8 PadDualshock2::Poll(u8 commandByte)
 
 			// Order is reversed here - SetPadVibrationIntensity takes large motor first, then small. PS2 orders small motor first, large motor second.
 			InputManager::SetPadVibrationIntensity(this->unifiedSlot,
-				std::min(static_cast<float>(largeMotor) * GetVibrationScale(1) * (1.0f / 255.0f), 1.0f),
+				std::min(static_cast<float>(largeMotor) * GetVibrationScale(0) * (1.0f / 255.0f), 1.0f),
 				// Small motor on the PS2 is either on full power or zero power, it has no variable speed. If the game supplies any value here at all,
 				// the pad in turn supplies full power to the motor, or no power at all if zero.
-				std::min(static_cast<float>((smallMotor ? 0xff : 0)) * GetVibrationScale(0) * (1.0f / 255.0f), 1.0f)
+				smallMotor ? std::min(GetVibrationScale(1), 1.0f) : 0.0f
 			);
 
 			// PS1 mode: If the controller is still in digital mode, it is time to stop acknowledging.
@@ -564,93 +567,29 @@ void PadDualshock2::Set(u32 index, float value)
 	{
 		this->rawInputs[index] = static_cast<u8>(std::clamp(value * this->axisScale * 255.0f, 0.0f, 255.0f));
 
-		//                          Left -> -- -> Right
-		// Value range :        FFFF8002 -> 0  -> 7FFE
-		// Force range :			  80 -> 0  -> 7F
-		// Normal mode : expect value 0  -> 80 -> FF
-		// Reverse mode: expect value FF -> 7F -> 0
-
-		// merge left/right or up/down into rx or ry
-
-#define MERGE(pos, neg) ((this->rawInputs[pos] != 0) ? (127u + ((this->rawInputs[pos] + 1u) / 2u)) : (127u - (this->rawInputs[neg] / 2u)))
-		if (index <= Inputs::PAD_L_LEFT)
-		{
-			// Left Stick
-			this->analogs.lx = this->analogs.lxInvert ? MERGE(Inputs::PAD_L_LEFT, Inputs::PAD_L_RIGHT) : MERGE(Inputs::PAD_L_RIGHT, Inputs::PAD_L_LEFT);
-			this->analogs.ly = this->analogs.lyInvert ? MERGE(Inputs::PAD_L_UP, Inputs::PAD_L_DOWN) : MERGE(Inputs::PAD_L_DOWN, Inputs::PAD_L_UP);
-		}
-		else
-		{
-			// Right Stick
-			this->analogs.rx = this->analogs.rxInvert ? MERGE(Inputs::PAD_R_LEFT, Inputs::PAD_R_RIGHT) : MERGE(Inputs::PAD_R_RIGHT, Inputs::PAD_R_LEFT);
-			this->analogs.ry = this->analogs.ryInvert ? MERGE(Inputs::PAD_R_UP, Inputs::PAD_R_DOWN) : MERGE(Inputs::PAD_R_DOWN, Inputs::PAD_R_UP);
-		}
-#undef MERGE
-
-		// Deadzone computation.
-		const float dz = this->axisDeadzone;
-
-		if (dz > 0.0f)
-		{
-#define MERGE_F(pos, neg) ((this->rawInputs[pos] != 0) ? (static_cast<float>(this->rawInputs[pos]) / 255.0f) : (static_cast<float>(this->rawInputs[neg]) / -255.0f))
-			float posX, posY;
-			if (index <= Inputs::PAD_L_LEFT)
-			{
-				posX = this->analogs.lxInvert ? MERGE_F(Inputs::PAD_L_LEFT, Inputs::PAD_L_RIGHT) : MERGE_F(Inputs::PAD_L_RIGHT, Inputs::PAD_L_LEFT);
-				posY = this->analogs.lyInvert ? MERGE_F(Inputs::PAD_L_UP, Inputs::PAD_L_DOWN) : MERGE_F(Inputs::PAD_L_DOWN, Inputs::PAD_L_UP);
-			}
-			else
-			{
-				posX = this->analogs.rxInvert ? MERGE_F(Inputs::PAD_R_LEFT, Inputs::PAD_R_RIGHT) : MERGE_F(Inputs::PAD_R_RIGHT, Inputs::PAD_R_LEFT);
-				posY = this->analogs.ryInvert ? MERGE_F(Inputs::PAD_R_UP, Inputs::PAD_R_DOWN) : MERGE_F(Inputs::PAD_R_DOWN, Inputs::PAD_R_UP);
-			}
-
-			// No point checking if we're at dead center (usually keyboard with no buttons pressed).
-			if (posX != 0.0f || posY != 0.0f)
-			{
-				// Compute the angle at the given position in the stick's square bounding box.
-				const float theta = std::atan2(posY, posX);
-
-				// Compute the position that the edge of the circle would be at, given the angle.
-				const float dzX = std::cos(theta) * dz;
-				const float dzY = std::sin(theta) * dz;
-
-				// We're in the deadzone if our position is less than the circle edge.
-				const bool inX = (posX < 0.0f) ? (posX > dzX) : (posX <= dzX);
-				const bool inY = (posY < 0.0f) ? (posY > dzY) : (posY <= dzY);
-				
-				if (inX && inY)
-				{
-					// In deadzone. Set to 127 (center).
-					if (index <= Inputs::PAD_L_LEFT)
-					{
-						this->analogs.lx = this->analogs.ly = 127;
-					}
-					else
-					{
-						this->analogs.rx = this->analogs.ry = 127;
-					}	
-				}
-			}
-#undef MERGE_F
-		}
-	}
-	else if (IsTriggerKey(index))
-	{
-		const float s_value = std::clamp(value, 0.0f, 1.0f);
-		const float dz_value = (this->buttonDeadzone > 0.0f && s_value < this->buttonDeadzone) ? 0.0f : s_value;
-		this->rawInputs[index] = static_cast<u8>(dz_value * 255.0f);
-		if (dz_value > 0.0f)
-			this->buttons &= ~(1u << bitmaskMapping[index]);
-		else
-			this->buttons |= (1u << bitmaskMapping[index]);
+		const bool left = index <= PAD_L_LEFT;
+		const auto axis = [this](u32 positive, u32 negative, bool invert) {
+			if (invert)
+				std::swap(positive, negative);
+			return rawInputs[positive] ? static_cast<int>(rawInputs[positive]) : -static_cast<int>(rawInputs[negative]);
+		};
+		const int x = left ? axis(PAD_L_RIGHT, PAD_L_LEFT, analogs.lxInvert) : axis(PAD_R_RIGHT, PAD_R_LEFT, analogs.rxInvert);
+		const int y = left ? axis(PAD_L_DOWN, PAD_L_UP, analogs.lyInvert) : axis(PAD_R_DOWN, PAD_R_UP, analogs.ryInvert);
+		// A radius test also works on the axes, where sin/cos rounding used
+		// to leave small vertical and leftward movements outside the deadzone.
+		const float radius = axisDeadzone * 255.0f;
+		const bool centered = radius > 0.0f && x * x + y * y <= radius * radius;
+		const auto encode = [centered](int value) -> u8 {
+			return centered ? Pad::ANALOG_NEUTRAL_POSITION : Pad::ANALOG_NEUTRAL_POSITION + (value + (value > 0)) / 2;
+		};
+		(left ? analogs.lx : analogs.rx) = encode(x);
+		(left ? analogs.ly : analogs.ry) = encode(y);
 	}
 	else
 	{
-		// Don't affect L2/R2, since they are analog on most pads.
-		const float pMod = ((this->buttons & (1u << Inputs::PAD_PRESSURE)) == 0 && !IsTriggerKey(index)) ? this->pressureModifier : 1.0f;
-		const float dzValue = (value < this->buttonDeadzone) ? 0.0f : value;
-		this->rawInputs[index] = static_cast<u8>(std::clamp(dzValue * pMod * 255.0f, 0.0f, 255.0f));
+		recordedInputs &= ~(1u << index);
+		const float dzValue = value >= buttonDeadzone ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+		rawInputs[index] = static_cast<u8>(dzValue * 255.0f);
 
 		if (dzValue > 0.0f)
 		{
@@ -661,25 +600,11 @@ void PadDualshock2::Set(u32 index, float value)
 			this->buttons |= (1u << bitmaskMapping[index]);
 		}
 
-		// Adjust pressure of all other face buttons which are active when pressure modifier is pressed..
-		if (index == Inputs::PAD_PRESSURE)
-		{
-			const float adjustPMod = ((this->buttons & (1u << Inputs::PAD_PRESSURE)) == 0) ? this->pressureModifier : (1.0f / this->pressureModifier);
-
-			for (u32 i = 0; i < Inputs::LENGTH; i++)
-			{
-				if (i == index || IsAnalogKey(i) || IsTriggerKey(i))
-				{
-					continue;
-				}
-
-				// We add 0.5 here so that the round trip between 255->127->255 when applying works as expected.
-				const float add = (this->rawInputs[i] != 0) ? 0.5f : 0.0f;
-				this->rawInputs[i] = static_cast<u8>(std::clamp((static_cast<float>(this->rawInputs[i]) + add) * adjustPMod, 0.0f, 255.0f));
-			}
-		}
-
-		if (index == Inputs::PAD_ANALOG && !this->analogPressed && value > 0)
+		if (index != Inputs::PAD_ANALOG)
+			return;
+		if (dzValue <= 0)
+			analogPressed = false;
+		else if (!analogPressed)
 		{
 			this->analogPressed = true;
 
@@ -704,10 +629,6 @@ void PadDualshock2::Set(u32 index, float value)
 					Host::OSD_INFO_DURATION);
 			}
 		}
-		else
-		{
-			this->analogPressed = false;
-		}
 	}
 }
 
@@ -721,6 +642,9 @@ void PadDualshock2::SetRawAnalogs(const std::tuple<u8, u8> left, const std::tupl
 
 void PadDualshock2::SetRawPressureButton(u32 index, const std::tuple<bool, u8> value)
 {
+	if (index >= Inputs::PAD_ANALOG)
+		return;
+	recordedInputs |= 1u << index;
 	this->rawInputs[index] = std::get<1>(value);
 
 	if (std::get<0>(value))
@@ -756,7 +680,7 @@ float PadDualshock2::GetPressureModifier() const
 
 void PadDualshock2::SetPressureModifier(float mod)
 {
-	this->pressureModifier = mod;
+	pressureModifier = std::isfinite(mod) ? std::clamp(mod, 0.01f, 1.0f) : Pad::DEFAULT_PRESSURE_MODIFIER;
 }
 
 void PadDualshock2::SetButtonDeadzone(float deadzone)
@@ -814,6 +738,11 @@ float PadDualshock2::GetEffectiveInput(u32 index) const
 
 u8 PadDualshock2::GetRawInput(u32 index) const
 {
+	// Apply the modifier once, at readout. Scaling an already rounded byte and
+	// then dividing loses pressure levels, even with perfectly paired events.
+	if ((index <= PAD_SQUARE || index == PAD_L1 || index == PAD_R1) &&
+		IsButtonBitSet(buttons, bitmaskMapping[PAD_PRESSURE]) && !(recordedInputs & (1u << index)))
+		return static_cast<u8>(rawInputs[index] * pressureModifier);
 	return rawInputs[index];
 }
 
@@ -849,7 +778,7 @@ u8 PadDualshock2::GetPressure(u32 index) const
 		case Inputs::PAD_L_UP:
 			return this->analogs.ly;
 		default:
-			return this->rawInputs[index];
+			return GetRawInput(index);
 	}
 }
 

@@ -23,6 +23,8 @@
 #include <arpa/inet.h>
 
 #include "Config.h"
+#include "caliza/core/disc_set.h"
+#include "ps4/include/CalizaTune.h"
 #include "GameDatabase.h" // vk-285-115: the GameDB's MTVU for the live apply
 #include "VMManager.h"
 #include "R5900.h"
@@ -56,7 +58,7 @@ extern volatile unsigned long long g_orbis_map_addr;
 #include "OrbisPaths.h" // vk-285-33: the /data/caliza folder layout
 #include "OrbisDriver.h" // vk-285-115: ps5vk or RADV
 #include "SIO/Pad/Pad.h"
-#include "SIO/Pad/PadDualshock2.h"
+#include "ps4/include/CalizaPadInput.h"
 #include "SIO/Memcard/MemoryCardFile.h" // vk-285-48: FileMcd_EmuClose/Open
 #include "CDVD/CDVD.h"                  // vk-285-48: cdvdSaveNVRAM
 #include "SPU2/spu2.h"                  // vk-285-48: SPU2::SetOutputPaused
@@ -634,18 +636,6 @@ static void orbis_open_settings_browser()
 namespace {
 struct OrbisPadData { uint32_t buttons; uint8_t lx, ly, rx, ry, l2, r2, pad0, pad1; uint8_t rest[256]; };
 
-static void orbis_pad_axis(u32 port, u32 pos, u32 neg, int v, int center)
-{
-  // v: 0..255, center ~128. Small deadzone; PCSX2 applies its own on top.
-  const int d = v - center;
-  const float dz = 10.0f;
-  float fp = 0.0f, fn = 0.0f;
-  if (d > dz) fp = std::min(1.0f, (d - dz) / (127.0f - dz));
-  if (d < -dz) fn = std::min(1.0f, (-d - dz) / (128.0f - dz));
-  Pad::SetControllerState(port, pos, fp);
-  Pad::SetControllerState(port, neg, fn);
-}
-
 extern "C" {
 int scePadInit(void);
 int scePadOpen(int32_t userId, int32_t type, int32_t index, const void *param);
@@ -810,20 +800,7 @@ struct OrbisPadPort
 {
   u32 port = 0;
   int32_t handle = -1;
-  // vk-285-116: what each PS2 input was last set to (released at the start) and the sticks; only changes are sent.
-  float last_value[orbis_padmap::T_COUNT] = {};
-  uint8_t last_stick[4] = {128, 128, 128, 128};
-  bool force_full_update = true;
 };
-
-static void orbis_pad_reset_cache(OrbisPadPort &p)
-{
-  std::fill(std::begin(p.last_value), std::end(p.last_value), 0.0f);
-  p.last_stick[0] = p.last_stick[1] = p.last_stick[2] = p.last_stick[3] = 128;
-  // Recreated PCSX2 pad objects start neutral. Neutrality must be republished too;
-  // merely matching the host cache would leave a physically held input invisible.
-  p.force_full_update = true;
-}
 
 // vk-285-109: whether the controller behind a handle is connected: the byte 76 bytes into the pad data (after
 // the buttons, sticks, triggers, padding, quaternion, velocity, acceleration and touch data; ScePadData's
@@ -873,14 +850,6 @@ static const orbis_padmap::Config &orbis_padmap_current()
 static void orbis_pad_apply(OrbisPadPort &p, const OrbisPadData &d)
 {
   using namespace orbis_padmap;
-  static const u32 bind[T_COUNT] = {
-    PadDualshock2::Inputs::PAD_CROSS, PadDualshock2::Inputs::PAD_CIRCLE, PadDualshock2::Inputs::PAD_SQUARE,
-    PadDualshock2::Inputs::PAD_TRIANGLE, PadDualshock2::Inputs::PAD_L1, PadDualshock2::Inputs::PAD_R1,
-    PadDualshock2::Inputs::PAD_L2, PadDualshock2::Inputs::PAD_R2, PadDualshock2::Inputs::PAD_L3,
-    PadDualshock2::Inputs::PAD_R3, PadDualshock2::Inputs::PAD_START, PadDualshock2::Inputs::PAD_SELECT,
-    PadDualshock2::Inputs::PAD_UP, PadDualshock2::Inputs::PAD_DOWN, PadDualshock2::Inputs::PAD_LEFT,
-    PadDualshock2::Inputs::PAD_RIGHT, PadDualshock2::Inputs::PAD_ANALOG, PadDualshock2::Inputs::PAD_PRESSURE,
-  };
   const Config &cfg = orbis_padmap_current();
   State st;
   st.buttons = d.buttons;
@@ -890,22 +859,8 @@ static void orbis_pad_apply(OrbisPadPort &p, const OrbisPadData &d)
   st.ly = d.ly;
   st.rx = d.rx;
   st.ry = d.ry;
-  const Out o = Apply(cfg, st);
-  for (int t = 0; t < T_COUNT; t++)
-  {
-    if (p.force_full_update || o.value[t] != p.last_value[t])
-    {
-      Pad::SetControllerState(p.port, bind[t], o.value[t]);
-      p.last_value[t] = o.value[t];
-    }
-  }
-  uint8_t *const last = p.last_stick;
-  if (p.force_full_update || o.lx != last[0]) orbis_pad_axis(p.port, PadDualshock2::Inputs::PAD_L_RIGHT, PadDualshock2::Inputs::PAD_L_LEFT, o.lx, 128);
-  if (p.force_full_update || o.ly != last[1]) orbis_pad_axis(p.port, PadDualshock2::Inputs::PAD_L_DOWN, PadDualshock2::Inputs::PAD_L_UP, o.ly, 128);
-  if (p.force_full_update || o.rx != last[2]) orbis_pad_axis(p.port, PadDualshock2::Inputs::PAD_R_RIGHT, PadDualshock2::Inputs::PAD_R_LEFT, o.rx, 128);
-  if (p.force_full_update || o.ry != last[3]) orbis_pad_axis(p.port, PadDualshock2::Inputs::PAD_R_DOWN, PadDualshock2::Inputs::PAD_R_UP, o.ry, 128);
-  last[0] = o.lx; last[1] = o.ly; last[2] = o.rx; last[3] = o.ry;
-  p.force_full_update = false;
+  if (p.port < CalizaPad::ports.size())
+    CalizaPad::ports[p.port].Publish(Apply(cfg, st));
 }
 
 // vk-285-113: one controller's rumble: what the game last asked for (or nothing: Rumble off, or leaving for the menu),
@@ -1032,20 +987,13 @@ static void *orbis_pad_thread(void *)
     orbis_pad_rumble_mode(extra[i].handle, who); // vk-285-117
   }
   unsigned reads = 0;
-  unsigned pad_generation = ~0u;
   bool port1_connected_seen = false;
   bool extra_connected_seen[3] = {};
   bool port1_layout_logged = false;
+  bool pause_captured = false;
+  bool extra_pause_capture[3] = {};
   for (;;)
   {
-    const unsigned new_pad_generation = Pad::GetControllerGeneration();
-    if (new_pad_generation != pad_generation)
-    {
-      pad_generation = new_pad_generation;
-      orbis_pad_reset_cache(port1);
-      for (OrbisPadPort &px : extra)
-        orbis_pad_reset_cache(px);
-    }
     if (handle < 0 && user >= 0 && rc_pi == 0 && (reads % 250u) == 0u)
     {
       int retry = scePadOpen(user, 0, 0, nullptr);
@@ -1139,7 +1087,6 @@ static void *orbis_pad_thread(void *)
       uint16_t raw_tx = 0xffffu;
       memcpy(&raw_tx, &d.rest[48], sizeof(raw_tx));
       const int raw_touch_zone = (raw_touches == 0 || raw_tx >= 4096u) ? 0 : (raw_tx < 640u) ? 1 : (raw_tx >= 1280u) ? 2 : 0;
-      bool pause_captured = false;
       {
         static auto s_prev_pad_tick = now_tick;
         const double pad_dt = std::min(0.05, std::chrono::duration<double>(now_tick - s_prev_pad_tick).count());
@@ -1353,11 +1300,14 @@ static void *orbis_pad_thread(void *)
       memset(&d2, 0, sizeof(d2));
       const int rc2 = p_read(px.handle, &d2);
       const bool on = rc2 == 0 && orbis_pad_connected_safe(d2, extra_connected_seen[i]);
-      if (on)
+      extra_pause_capture[i] = orbis_padmap::UpdateExtraPauseCapture(
+        extra_pause_capture[i], pause_captured, d2.buttons, d2.l2, d2.r2);
+      if (on && !pause_captured && !extra_pause_capture[i])
         orbis_pad_apply(px, d2);
       else
       {
-        // Released buttons, centred sticks: nothing held on this port while its controller is off.
+        // Released buttons, centred sticks: nothing held on this port while its controller is off,
+        // and nothing leaks into the resumed game from a press made inside the pause menu.
         OrbisPadData idle;
         memset(&idle, 0, sizeof(idle));
         idle.lx = idle.ly = idle.rx = idle.ry = 128;
@@ -1616,6 +1566,8 @@ static void orbis_clamp_and_protect_video_si(MemorySettingsInterface& si, bool f
 
   if (force_safe)
   {
+    si.SetIntValue("EmuCore/GS", "HWDownloadMode", 0);
+    si.SetBoolValue("Caliza", "AutoPerfAssist", false);
     si.SetFloatValue("EmuCore/GS", "upscale_multiplier", 1.0f);
     si.SetIntValue("EmuCore/GS", "pgsSuperSampling", 0);
     si.SetBoolValue("EmuCore/GS", "fxaa", false);
@@ -2051,6 +2003,7 @@ static MemorySettingsInterface s_base_pre_gsini; // the base layer as it was bef
 // Auto-Boost is a session layer over gs.ini and the game's file, not part of the base layer: those files
 // are merged again on every live reload, and a base-layer override would be overwritten by them.
 static MemorySettingsInterface s_auto_post_gsini;
+static std::string s_auto_readback_serial;
 struct OrbisAutoOverrideBase
 {
   bool overridden = false;
@@ -2081,6 +2034,7 @@ static void orbis_auto_override_set(size_t index, const char* value)
 
 static void orbis_auto_overrides_clear()
 {
+  s_auto_readback_serial.clear();
   s_auto_post_gsini.Clear();
   for (OrbisAutoOverrideBase& base : s_auto_override_base)
     base = OrbisAutoOverrideBase();
@@ -2097,6 +2051,14 @@ static void orbis_apply_auto_overrides(MemorySettingsInterface& trial)
   {
     orbis_auto_overrides_clear();
     return;
+  }
+  if (!s_auto_readback_serial.empty())
+  {
+    if (trial.ContainsValue("EmuCore/GS", "HWDownloadMode") ||
+        s_auto_readback_serial != VMManager::GetDiscSerial())
+      s_auto_readback_serial.clear();
+    else
+      trial.SetIntValue("EmuCore/GS", "HWDownloadMode", static_cast<int>(GSHardwareDownloadMode::Unsynchronized));
   }
   for (size_t i = 0; i < std::size(kOrbisAutoOverrideKeys); i++)
   {
@@ -2160,16 +2122,49 @@ static void orbis_fg_hold(MemorySettingsInterface& si)
 #endif
 
 void orbis_reload_gs_ini_cpu();
-// vk-285-118 (AI-assisted): GPU readbacks to Don't wait for the rest of the game, asked for by GSRenderer.cpp's
-// OrbisReadbackAutoSecond (older firmware's readback stall). Not when gs.ini or the game's file sets HWDownloadMode: that
-// choice stays. Put under gs.ini in the base layer, so a live reload keeps it and a later HWDownloadMode in those files
-// still wins.
+void OrbisSmartTuneTickCpu(bool safe_video, bool allow_fast_readbacks);
+bool OrbisSmartTuneIsRunning();
+unsigned OrbisSmartTuneOverlayCpu(SettingsInterface& si);
+void OrbisSmartTuneAppliedCpu(unsigned generation);
+
+void OrbisPumpSmartTuneCpu()
+{
+  if (!OrbisSmartTuneIsRunning())
+    return;
+  extern std::atomic<bool> g_orbis_auto_boost;
+  static const bool allow_readback_trial = !OrbisFlag("noautoreadback");
+  OrbisSmartTuneTickCpu(s_safe_video_active, g_orbis_auto_boost.load(std::memory_order_relaxed) &&
+    allow_readback_trial && !s_base_si.ContainsValue("EmuCore/GS", "HWDownloadMode"));
+}
+
+// A queued request can outlive its game, an Auto-boost toggle or a manual change.
+// Keep it out of the boot defaults and discard it on a disc change.
+void OrbisReadbackCheckDiscCpu(const std::string& serial)
+{
+  if (!s_auto_readback_serial.empty() && s_auto_readback_serial != serial)
+  {
+    s_auto_readback_serial.clear();
+    extern std::atomic<int> g_orbis_gsini_reload;
+    g_orbis_gsini_reload.store(1, std::memory_order_release);
+  }
+}
+
 extern std::atomic<int> g_orbis_rb_auto_kind; // vk-285-119 (GSRenderer.cpp): 1 each wait 10 ms+, 2 many short waits
 void OrbisReadbackAutoCpu()
 {
+  extern std::atomic<bool> g_orbis_auto_boost;
+  extern std::atomic<int> g_orbis_tune_active;
+  if (!g_orbis_auto_boost.load(std::memory_order_relaxed) || g_orbis_tune_active.load(std::memory_order_acquire) ||
+      !VMManager::Internal::HasBootedELF() || EmuConfig.GS.Renderer != GSRendererType::VK || s_safe_video_active)
+    return;
+  const std::string serial = VMManager::GetDiscSerial();
+  if (serial.empty() || CalizaTune::NeedsAccurateReadbacks(serial))
+    return;
   const bool many = g_orbis_rb_auto_kind.load(std::memory_order_relaxed) == 2;
   MemorySettingsInterface peek;
   orbis_apply_gs_ini(peek, true);
+  if (!peek.GetBoolValue("Caliza", "AutoPerfAssist", false))
+    return;
   if (peek.ContainsValue("EmuCore/GS", "HWDownloadMode"))
   {
     printf("[readbacks] not switched: HWDownloadMode=%d is set in gs.ini or the game's file\n",
@@ -2181,8 +2176,13 @@ void OrbisReadbackAutoCpu()
     fflush(stdout);
     return;
   }
-  s_base_pre_gsini.SetIntValue("EmuCore/GS", "HWDownloadMode", static_cast<int>(GSHardwareDownloadMode::Unsynchronized));
+  s_auto_readback_serial = serial;
   orbis_reload_gs_ini_cpu();
+  if (EmuConfig.GS.HWDownloadMode != GSHardwareDownloadMode::Unsynchronized)
+  {
+    s_auto_readback_serial.clear();
+    return;
+  }
   OrbisOSDLabel("READBACKS: DON'T WAIT (AUTO)");
   orbis_eventf(many ? "readbacks: waiting for them took 300 ms a second or more and slowed the game, so GPU readbacks are on "
                       "Don't wait (auto) for this game; set GPU readbacks to Accurate to keep them, or add the flag noautoreadback" :
@@ -2197,7 +2197,8 @@ void OrbisOSDLabelDuration(const char* text, int frames);
 void OrbisAutoBoostApplyCpu(int step)
 {
   extern std::atomic<bool> g_orbis_auto_boost;
-  if (!g_orbis_auto_boost.load(std::memory_order_relaxed))
+  if (!g_orbis_auto_boost.load(std::memory_order_relaxed) || OrbisSmartTuneIsRunning() ||
+      !VMManager::Internal::HasBootedELF())
     return; // a request queued before AutoPerfAssist was switched off is stale
   const char* label = nullptr;
   if (step == 1)
@@ -2236,6 +2237,7 @@ void orbis_reload_gs_ini_cpu()
 {
   MemorySettingsInterface trial = s_base_pre_gsini;
   orbis_apply_gs_ini(trial);
+  const unsigned tune_generation = OrbisSmartTuneOverlayCpu(trial);
   orbis_apply_auto_overrides(trial);
   orbis_clamp_and_protect_video_si(trial, s_safe_video_active, s_safe_video_attempts);
 #ifdef ORBIS_VULKAN
@@ -2293,6 +2295,7 @@ void orbis_reload_gs_ini_cpu()
   const bool vu_codegen_changed = orbis_vu1_speed_from(trial); // vk-285-75, vk-285-76
   orbis_ps5opts_from(trial); // vk-285-113
   VMManager::ApplySettings();
+  OrbisSmartTuneAppliedCpu(tune_generation);
   if (vu_codegen_changed)
   {
     // vk-285-76: recompile the VU programs with the new MAX/MINI code (we are on the CPU thread at vsync;
@@ -3124,41 +3127,44 @@ static std::string orbis_find_image(const std::string& want, const char* what)
 // beside it, or an .m3u). The change disc combo (request 6) puts the next one in, the settings page any image (request 5).
 // Needs proper testing on the console (a GameShark's disc swap, a two-disc game).
 static std::mutex s_disc_mutex;
-static std::vector<std::string> s_disc_set;
-static std::string s_disc_current, s_disc_request;
+static caliza::DiscSet s_discs;
+static std::string s_disc_request;
 
 std::string orbis_current_disc()
 {
   std::lock_guard<std::mutex> lock(s_disc_mutex);
-  return s_disc_current;
+  return s_discs.current;
 }
 
 std::vector<std::string> orbis_disc_set()
 {
   std::lock_guard<std::mutex> lock(s_disc_mutex);
-  return s_disc_set;
+  return s_discs.images;
 }
 
 void OrbisDiscStatus(int* out_index, int* out_count, std::string* out_label)
 {
   std::lock_guard<std::mutex> lock(s_disc_mutex);
-  const int count = static_cast<int>(s_disc_set.size());
-  int index = 0;
-  if (count > 0 && !s_disc_current.empty())
-  {
-    const auto at = std::find(s_disc_set.begin(), s_disc_set.end(), s_disc_current);
-    if (at != s_disc_set.end())
-      index = static_cast<int>(at - s_disc_set.begin()) + 1;
-  }
   if (out_index)
-    *out_index = index;
+    *out_index = s_discs.IndexOf(s_discs.current);
   if (out_count)
-    *out_count = count;
+    *out_count = static_cast<int>(s_discs.images.size());
   if (out_label)
   {
-    const size_t slash = s_disc_current.rfind('/');
-    *out_label = (slash == std::string::npos) ? s_disc_current : s_disc_current.substr(slash + 1);
+    const size_t slash = s_discs.current.rfind('/');
+    *out_label = s_discs.current.substr(slash + 1);
   }
+}
+
+static bool orbis_mount_disc_cpu(const std::string& to)
+{
+  // A disconnected drive can also prevent the previous disc reopening.
+  // Publish what the VM actually mounted, including an empty tray.
+  const bool ok = VMManager::ChangeDisc(CDVD_SourceType::Iso, to);
+  const std::string mounted = VMManager::GetDiscPath();
+  std::lock_guard<std::mutex> lock(s_disc_mutex);
+  s_discs.current = mounted;
+  return ok;
 }
 
 bool OrbisChangeDiscIndexCpu(int target_index_1based, std::string* out_label, std::string* out_error)
@@ -3167,7 +3173,7 @@ bool OrbisChangeDiscIndexCpu(int target_index_1based, std::string* out_label, st
   int number = 0, count = 0;
   {
     std::lock_guard<std::mutex> lock(s_disc_mutex);
-    count = static_cast<int>(s_disc_set.size());
+    count = static_cast<int>(s_discs.images.size());
     if (count < 2)
     {
       if (out_error)
@@ -3175,18 +3181,8 @@ bool OrbisChangeDiscIndexCpu(int target_index_1based, std::string* out_label, st
       return false;
     }
     if (target_index_1based >= 1 && target_index_1based <= count)
-    {
-      to = s_disc_set[static_cast<size_t>(target_index_1based - 1)];
-      number = target_index_1based;
-    }
-    else
-    {
-      const auto at = std::find(s_disc_set.begin(), s_disc_set.end(), s_disc_current);
-      const int i = at == s_disc_set.end() ? -1 : static_cast<int>(at - s_disc_set.begin());
-      const int next = (i + 1) % count;
-      to = s_disc_set[static_cast<size_t>(next)];
-      number = next + 1;
-    }
+      to = s_discs.images[static_cast<size_t>(target_index_1based - 1)];
+    number = target_index_1based;
   }
   if (to.empty())
   {
@@ -3194,12 +3190,7 @@ bool OrbisChangeDiscIndexCpu(int target_index_1based, std::string* out_label, st
       *out_error = "No disc image selected";
     return false;
   }
-  const bool ok = VMManager::ChangeDisc(CDVD_SourceType::Iso, to);
-  if (ok)
-  {
-    std::lock_guard<std::mutex> lock(s_disc_mutex);
-    s_disc_current = to;
-  }
+  const bool ok = orbis_mount_disc_cpu(to);
   char osd_label[48];
   if (!ok)
     std::snprintf(osd_label, sizeof(osd_label), "DISC CHANGE FAILED");
@@ -3226,7 +3217,7 @@ bool orbis_request_disc(const std::string& path)
 {
   {
     std::lock_guard<std::mutex> lock(s_disc_mutex);
-    if (s_disc_current.empty())
+    if (s_discs.images.empty())
       return false; // no game (or the PS2 menu, or an ELF with no disc)
     s_disc_request = path;
   }
@@ -3241,7 +3232,7 @@ void OrbisChangeDiscCpu(int req)
   int number = 0, count = 0;
   {
     std::lock_guard<std::mutex> lock(s_disc_mutex);
-    count = static_cast<int>(s_disc_set.size());
+    count = static_cast<int>(s_discs.images.size());
     if (req == 6)
     {
       if (count < 2)
@@ -3251,25 +3242,17 @@ void OrbisChangeDiscCpu(int req)
         fflush(stdout);
         return;
       }
-      const auto at = std::find(s_disc_set.begin(), s_disc_set.end(), s_disc_current);
-      const int i = at == s_disc_set.end() ? -1 : static_cast<int>(at - s_disc_set.begin());
-      to = s_disc_set[static_cast<size_t>((i + 1) % count)];
+      to = s_discs.Next();
     }
     else
     {
       to.swap(s_disc_request);
     }
-    const auto in = std::find(s_disc_set.begin(), s_disc_set.end(), to);
-    number = in == s_disc_set.end() ? 0 : static_cast<int>(in - s_disc_set.begin()) + 1;
+    number = s_discs.IndexOf(to);
   }
   if (to.empty())
     return;
-  const bool ok = VMManager::ChangeDisc(CDVD_SourceType::Iso, to);
-  if (ok)
-  {
-    std::lock_guard<std::mutex> lock(s_disc_mutex);
-    s_disc_current = to;
-  }
+  const bool ok = orbis_mount_disc_cpu(to);
   char label[48];
   if (!ok)
     std::snprintf(label, sizeof(label), "DISC CHANGE FAILED");
@@ -3284,10 +3267,13 @@ void OrbisChangeDiscCpu(int req)
 }
 
 // At the game's start: the set, and the disc it starts from (the cheat disc, when it's on and found).
-static std::string orbis_disc_boot(const std::string& game)
+static std::string orbis_disc_boot(const std::string& game, const caliza::ConsoleLaunchRequest& launch,
+  bool resuming)
 {
-  std::vector<std::string> set = fe::DiscSet(game);
-  std::string start = game;
+  // The playlist may live above both image folders. Only the legacy plain
+  // selector needs to rediscover siblings; Estratos has the validated order.
+  std::vector<std::string> set = launch.disc_paths.empty() ? fe::DiscSet(game) : launch.disc_paths;
+  std::string startup;
   MemorySettingsInterface peek;
   orbis_apply_ini_file(peek, "/data/caliza/gs.ini", "gs.ini", true);
   if (!s_game_ini_path.empty())
@@ -3301,25 +3287,20 @@ static std::string orbis_disc_boot(const std::string& game)
       printf("[disc] Start from the cheat disc is on, but no cheat disc is set (Cheat disc, the sheet for all games)\n");
     else
     {
-      const std::string cheat = orbis_find_image(want, "the cheat disc");
-      if (!cheat.empty() && cheat != game)
-      {
-        set.erase(std::remove(set.begin(), set.end(), cheat), set.end());
-        set.insert(set.begin(), cheat);
-        start = cheat;
-      }
+      startup = orbis_find_image(launch.bound_disc_path.empty() ? want : launch.bound_disc_path, "the cheat disc");
     }
   }
+  auto selection = caliza::DiscSet::Prepare(std::move(set), game, startup, resuming, launch.resume_disc_path);
+  const std::string start = selection.current;
+  std::string list;
+  for (const auto& image : selection.images)
+    list += (list.empty() ? "" : " | ") + image.substr(image.rfind('/') + 1);
+  printf("[disc] %zu disc(s): %s; starts from %s\n", selection.images.size(), list.c_str(), start.substr(start.rfind('/') + 1).c_str());
+  fflush(stdout);
   {
     std::lock_guard<std::mutex> lock(s_disc_mutex);
-    s_disc_set = set;
-    s_disc_current = start;
+    s_discs = std::move(selection);
   }
-  std::string list;
-  for (size_t i = 0; i < set.size(); i++)
-    list += (i ? " | " : "") + set[i].substr(set[i].rfind('/') + 1);
-  printf("[disc] %zu disc(s): %s; starts from %s\n", set.size(), list.c_str(), start.substr(start.rfind('/') + 1).c_str());
-  fflush(stdout);
   return start;
 }
 
@@ -3891,6 +3872,7 @@ int main()
   // device are back after the jailbreak, where they ran in vk-285-40..42; they read the covers
   // from the cache this fills. At most 30 s, and only when covers are missing.
   static std::string s_game_path;
+  caliza::ConsoleLaunchRequest launch;
   bool frontend_ran = false;
 #ifdef ORBIS_VULKAN
   orbis_log_flag_access("before the jailbreak");
@@ -4149,7 +4131,10 @@ int main()
   // tried, and boot.log's "[frontend] cover ..." lines will show it. When it fails, the next start's
   // prefetch fetches them from cache/usb-games.txt, as before.
   if (!orbis_flag("nofrontend") && !orbis_flag("nomenu"))
-    s_game_path = orbis_frontend_run(orbis_frontend_paths(!orbis_flag("nocoverdl")), ORBIS_BUILD_TAG, &frontend_ran);
+  {
+    launch = orbis_frontend_run(orbis_frontend_paths(!orbis_flag("nocoverdl")), ORBIS_BUILD_TAG, &frontend_ran);
+    s_game_path = launch.path;
+  }
 #endif
 #ifdef ORBIS_VULKAN
   // vk-285-53: the system's launch screen (sce_sys/pic1.dds) covers the app until it is hidden. The
@@ -4212,19 +4197,13 @@ int main()
       s_game_path.substr(s_game_path.rfind('/') + 1).c_str(), from.c_str(), orbis_ini_summary(s_game_ini_path).c_str(),
       orbis_ini_summary("/data/caliza/gs.ini").c_str());
   }
-  // Smart tune (AI-assisted): the shelf's smart-tune row leaves flags/smarttune in place for this
-  // launch; consume it exactly once so a crash or a later normal launch never re-arms the tuner.
-  // The thread counts down its lead-in while the user reaches real gameplay. needs proper testing.
-  if (!system_menu && access("/data/caliza/flags/smarttune", F_OK) == 0)
+  // Native selections stay in process. Only the plain selector consumes legacy
+  // one-shot files; they must not override a normal shelf or BIOS selection.
+  if (!system_menu && (launch.smart_tune || (!frontend_ran && remove("/data/caliza/flags/smarttune") == 0)))
   {
-    if (remove("/data/caliza/flags/smarttune") == 0)
-    {
-      void OrbisSmartTuneStart();
-      OrbisSmartTuneStart();
-      printf("[boot] smart tune armed: measuring while you play; stay in game, not in menus\n");
-    }
-    else
-      printf("[boot] smart tune: can't consume flags/smarttune (errno %d); not armed\n", errno);
+    void OrbisSmartTuneStart();
+    OrbisSmartTuneStart();
+    printf("[boot] smart tune armed: measuring while you play; stay in game, not in menus\n");
     fflush(stdout);
   }
 
@@ -4414,8 +4393,9 @@ int main()
     const int32_t first = orbis_initial_or_foreground_user();
     g_orbis_second_user = orbis_find_second_user(first);
     // vk-285-118 (AI-assisted): Caliza/Multitap from gs.ini and the game's file (a copy: the base keeps them out, as the
-    // live reload expects), or PCSX2's own Pad/MultitapPort1 or MultitapPort2 there. Pad types and the multitap go into
-    // the base, so they stay through live reloads; a change takes a restart of the game.
+    // live reload expects), or PCSX2's own Pad/MultitapPort1 or MultitapPort2 there. Multitap wiring is boot-time
+    // because extra PS4 users are assigned here. Pad types still reload live: ApplySettings recreates a changed
+    // emulated pad with eject ticks so the game runs its controller configuration sequence again.
     {
       MemorySettingsInterface peek = s_base_si;
       orbis_apply_gs_ini(peek, true);
@@ -4519,6 +4499,8 @@ int main()
 
   VMBootParameters params;
   params.filename = s_game_path; // vk-285-30
+  params.save_state = launch.save_state_path;
+  if (!frontend_ran && !system_menu)
   {
     // One-shot direct boot into a saved state (e.g. Resume Auto-save from Game Detail).
     const std::string bs_path = OrbisDir("flags") + "/bootstate";
@@ -4544,7 +4526,7 @@ int main()
   // vk-285-139: a game's discs (and the cheat disc as disc 1 when the game starts from it).
   if (!s_game_path.empty() && !(s_game_path.size() > 4 && strcasecmp(s_game_path.c_str() + s_game_path.size() - 4, ".elf") == 0))
   {
-    params.filename = orbis_disc_boot(s_game_path);
+    params.filename = orbis_disc_boot(s_game_path, launch, !params.save_state.empty());
     if (params.filename != s_game_path)
       params.source_type = CDVD_SourceType::Iso;
   }
@@ -4555,14 +4537,14 @@ int main()
   if (s_game_path.size() > 4 && strcasecmp(s_game_path.c_str() + s_game_path.size() - 4, ".elf") == 0)
   {
     params.elf_override = s_game_path;
-    const std::string disc = orbis_elf_disc();
+    const std::string disc = launch.bound_disc_path.empty() ? orbis_elf_disc() :
+      orbis_find_image(launch.bound_disc_path, "the ELF's disc");
     if (!disc.empty())
     {
       params.filename = disc;
       params.source_type = CDVD_SourceType::Iso;
       std::lock_guard<std::mutex> lock(s_disc_mutex); // vk-285-139: the page can change it
-      s_disc_set = {disc};
-      s_disc_current = disc;
+      s_discs = caliza::DiscSet::Prepare(launch.disc_paths, disc, {}, false, {});
     }
     else
     {

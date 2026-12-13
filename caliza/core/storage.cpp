@@ -866,7 +866,7 @@ bool LooksLikeGameImageName(const std::string& name)
 {
 	if (name.empty() || name[0] == '.')
 		return false;
-	static constexpr const char* kExtensions[] = {".iso", ".chd", ".cso", ".zso", ".bin", ".img", ".elf"};
+	static constexpr const char* kExtensions[] = {".iso", ".chd", ".cso", ".zso", ".bin", ".img", ".mdf", ".elf"};
 	for (const char* extension : kExtensions)
 	{
 		if (EndsWithCaseInsensitive(name, extension))

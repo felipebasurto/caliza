@@ -493,8 +493,15 @@ __fi void _cpuEventTest_Shared()
 	// ---- VU Sync -------------
 	// We're in a EventTest.  All dynarec registers are flushed
 	// so there is no need to freeze registers here.
-	CpuVU0->ExecuteBlock();
-	CpuVU1->ExecuteBlock();
+	// Match BaseVUmicroCPU::ExecuteBlock's idle exits without two out-of-line
+	// dispatches per EE event. VU0 can change VU1 status, so read it again
+	// after VU0 runs. Threaded VU1 must poll even when its busy bit is clear.
+	if (VU0.VI[REG_VPU_STAT].UL & 1)
+		CpuVU0->ExecuteBlock();
+	if (THREAD_VU1)
+		vu1Thread.Get_MTVUChanges();
+	else if (VU0.VI[REG_VPU_STAT].UL & 0x100)
+		CpuVU1->ExecuteBlock();
 
 	// ---- Schedule Next Event Test --------------
 	if (s_orbis_ratio_psxclk != PSXCLK) // vk-285-98

@@ -140,7 +140,8 @@ void Pad::LoadConfig(const SettingsInterface& si)
 		}
 
 		const float axis_deadzone = si.GetFloatValue(section.c_str(), "Deadzone", Pad::DEFAULT_STICK_DEADZONE);
-		const float axis_scale = si.GetFloatValue(section.c_str(), "AxisScale", Pad::DEFAULT_STICK_SCALE);
+		const float axis_scale = si.GetFloatValue(section.c_str(), "AxisScale",
+			ci->type == ControllerType::Guitar ? 1.0f : Pad::DEFAULT_STICK_SCALE);
 		const float button_deadzone = si.GetFloatValue(section.c_str(), "ButtonDeadzone", Pad::DEFAULT_BUTTON_DEADZONE);
 		pad->SetAxisScale(axis_deadzone, axis_scale);
 		pad->SetButtonDeadzone(button_deadzone);
@@ -153,7 +154,7 @@ void Pad::LoadConfig(const SettingsInterface& si)
 			pad->SetVibrationScale(1, small_motor_scale);
 		}
 
-		const float pressure_modifier = si.GetFloatValue(section.c_str(), "PressureModifier", 1.0f);
+		const float pressure_modifier = si.GetFloatValue(section.c_str(), "PressureModifier", Pad::DEFAULT_PRESSURE_MODIFIER);
 		pad->SetPressureModifier(pressure_modifier);
 
 		const int invert_l = si.GetIntValue(section.c_str(), "InvertL", 0);
@@ -165,6 +166,8 @@ void Pad::LoadConfig(const SettingsInterface& si)
 
 	Pad::mtapPort0LastState = EmuConfig.Pad.MultitapPort0_Enabled;
 	Pad::mtapPort1LastState = EmuConfig.Pad.MultitapPort1_Enabled;
+	// Reapply a stationary stick after its scale, inversion or deadzone changes.
+	s_controller_generation.fetch_add(1, std::memory_order_release);
 }
 
 Pad::ControllerType Pad::GetDefaultPadType(u32 pad)
@@ -305,13 +308,8 @@ const Pad::ControllerInfo* Pad::GetControllerInfo(Pad::ControllerType type)
 
 const Pad::ControllerInfo* Pad::GetControllerInfoByName(const std::string_view name)
 {
-	for (const ControllerInfo* info : s_controller_info)
-	{
-		if (name == info->name)
-			return info;
-	}
-
-	return nullptr;
+	const std::optional<ControllerType> type = ControllerTypeFromName(name);
+	return type ? GetControllerInfo(*type) : nullptr;
 }
 
 const char* Pad::GetControllerTypeName(Pad::ControllerType type)
@@ -686,6 +684,7 @@ bool Pad::Freeze(StateWrapper& sw)
 				return false;
 			}
 		}
+		s_controller_generation.fetch_add(1, std::memory_order_release);
 	}
 	else
 	{

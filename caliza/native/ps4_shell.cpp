@@ -10,6 +10,8 @@
 #include <cstdio>
 
 #if defined(ORBIS_PS4)
+#include "cover_batch.h"
+#include "save_state_index.h"
 #include "../../ps5/frontend/fe_bios.h"
 #include "../../ps5/frontend/fe_covers.h"
 #include "../../ps5/frontend/fe_games.h"
@@ -288,19 +290,6 @@ bool CoverDownloadsEnabled(const OrbisFrontendPaths& paths)
 	return value != "false" && value != "0";
 }
 
-std::string ResolveCoverPath(const OrbisFrontendPaths& paths, const fe::GameInfo& info)
-{
-	const std::string primary_dir = ConfiguredCoversDir(paths);
-	fe::CoverFinder finder(primary_dir, paths.cache_dir);
-	fe::CoverFile found = finder.Best(info);
-	if (found.path.empty() && primary_dir != paths.covers_dir && !paths.covers_dir.empty())
-	{
-		fe::CoverFinder fallback(paths.covers_dir, paths.cache_dir);
-		found = fallback.Best(info);
-	}
-	return found.path;
-}
-
 bool DecodeCoverImage(const std::string& path, caliza::Texture2D& out)
 {
 	FILE* file = std::fopen(path.c_str(), "rb");
@@ -410,16 +399,12 @@ bool SameFingerprint(const FileStateFingerprint& a, const FileStateFingerprint& 
 		a.ctime == b.ctime;
 }
 
-struct SaveStateSummary
-{
-	std::string autosave;
-	uint32_t count = 0;
-};
-
 class FrontendImageInspector final : public caliza::ImageInspector
 {
 public:
 	explicit FrontendImageInspector(OrbisFrontendPaths paths) : m_paths(std::move(paths)) {}
+	void EndScan() override { m_covers.reset(); }
+
 	bool Inspect(caliza::GameEntry& entry) override
 	{
 		caliza::PosixImageInspector base;
@@ -450,21 +435,17 @@ public:
 		entry.hidden = info.hidden;
 		// The cover the user supplied, found beside the image or on the drive, or downloaded into the cache
 		// (fe_covers.h's own lookup order); empty when none exists yet. Estratos falls back to a procedural
-		// poster (EstratosScene::CoverFor) until one does. ResolveCoverPath honors the configured
-		// Caliza/CoversDir override before falling back to the default covers dir.
-		entry.cover_path = ResolveCoverPath(m_paths, info);
+		// poster (EstratosScene::CoverFor) until one does.
+		if (!m_covers)
+			m_covers = std::make_unique<caliza::CoverBatch>(ConfiguredCoversDir(m_paths), m_paths.covers_dir, m_paths.cache_dir);
+		entry.cover_path = m_covers->Resolve(info);
 		RefreshMetadataCaches();
 		{
 			std::lock_guard<std::mutex> lock(m_cache_mutex);
 			entry.favorite = m_favorites.count(FavoriteKey(entry)) != 0;
 			const auto pt_it = m_playtimes.find(entry.serial);
 			entry.playtime_minutes = pt_it != m_playtimes.end() ? pt_it->second : 0;
-			const auto ss_it = m_save_states.find(entry.serial);
-			if (ss_it != m_save_states.end())
-			{
-				entry.autosave_path = ss_it->second.autosave;
-				entry.save_state_count = ss_it->second.count;
-			}
+			m_save_states.Project(entry, [](const std::string& path) { return fe::ReadSerial(path); });
 		}
 		if (!info.damaged.empty())
 		{
@@ -502,47 +483,17 @@ private:
 		const double now = NowSeconds();
 		if (SameFingerprint(savestates_now, m_savestates_fingerprint) && now - m_savestates_refreshed_at < 1.0)
 			return;
-		m_save_states.clear();
-		m_savestate_mtimes.clear();
-		if (DIR* dir = opendir(dir_path.c_str()))
-		{
-			while (dirent* dirent = readdir(dir))
-			{
-				const std::string name = dirent->d_name;
-				const size_t serial_end = name.find(" (");
-				if (serial_end == std::string::npos || serial_end == 0)
-					continue;
-				if (name.size() < 4 || name.compare(name.size() - 4, 4, ".p2s") != 0)
-					continue;
-				SaveStateSummary& summary = m_save_states[name.substr(0, serial_end)];
-				summary.count++;
-				if (name.size() >= 11 && name.compare(name.size() - 11, 11, ".resume.p2s") == 0)
-				{
-					const std::string full = dir_path + "/" + name;
-					struct stat st = {};
-					if (stat(full.c_str(), &st) == 0)
-					{
-						const auto existing = m_savestate_mtimes.find(summary.autosave);
-						if (summary.autosave.empty() || existing == m_savestate_mtimes.end() || st.st_mtime >= existing->second)
-						{
-							summary.autosave = full;
-							m_savestate_mtimes[full] = st.st_mtime;
-						}
-					}
-				}
-			}
-			closedir(dir);
-		}
+		m_save_states.Scan(dir_path);
 		m_savestates_fingerprint = FingerprintFile(dir_path);
 		m_savestates_refreshed_at = now;
 	}
 
 	OrbisFrontendPaths m_paths;
+	std::unique_ptr<caliza::CoverBatch> m_covers;
 	std::mutex m_cache_mutex;
 	std::set<std::string> m_favorites;
 	std::map<std::string, uint32_t> m_playtimes;
-	std::map<std::string, SaveStateSummary> m_save_states;
-	std::map<std::string, time_t> m_savestate_mtimes;
+	caliza::SaveStateIndex m_save_states;
 	FileStateFingerprint m_favorites_fingerprint;
 	FileStateFingerprint m_playtime_fingerprint;
 	FileStateFingerprint m_savestates_fingerprint;
@@ -816,7 +767,8 @@ void WriteUsbGameList(const std::string& path, const std::vector<caliza::GameEnt
 			continue;
 		text += game.serial + "\t" + StemOfPath(game.file) + "\t" + game.title + "\n";
 	}
-	if (!text.empty())
+	std::string previous;
+	if (!text.empty() && (!fe::settings::ReadFile(path, previous) || previous != text))
 		fe::settings::WriteFileAtomic(path, text);
 }
 
@@ -877,18 +829,31 @@ public:
 		}
 		if (finished.joinable())
 			finished.join();
+		std::vector<fe::GameInfo> candidates;
+		for (const auto& game : games)
+		{
+			if (game.serial.empty() || (!explicit_request && !game.cover_path.empty()))
+				continue;
+			auto& info = candidates.emplace_back();
+			info.serial = game.serial;
+			info.path = game.path;
+			info.stem = StemOfPath(game.file);
+			info.title = game.title;
+		}
+		if (candidates.empty())
+			return false;
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_stop.store(false, std::memory_order_release);
 		m_running = true;
-		const bool single = explicit_request && games.size() == 1;
+		const bool single = explicit_request && candidates.size() == 1;
 		m_status = {};
-		m_status.id = single ? "covers:" + games.front().serial : "covers:library";
+		m_status.id = single ? "covers:" + candidates.front().serial : "covers:library";
 		m_status.label = "Cover art";
-		m_status.game_id = single ? games.front().serial : "";
+		m_status.game_id = single ? candidates.front().serial : "";
 		m_status.state = caliza::OperationState::Running;
 		m_status.progress = 0.0f;
 		m_status.message = single ? "Checking cover art" : "Checking missing covers";
-		m_thread = std::thread(&CoverDownloadWorker::Run, this, games, explicit_request);
+		m_thread = std::thread(&CoverDownloadWorker::Run, this, std::move(candidates), explicit_request);
 		return true;
 	}
 
@@ -913,32 +878,33 @@ public:
 	}
 
 private:
-	void Run(std::vector<caliza::GameEntry> games, bool explicit_request)
+	void Run(std::vector<fe::GameInfo> games, bool explicit_request)
 	{
 		const std::string cache_dir = m_paths.cache_dir;
 		if (!cache_dir.empty())
 			MakeDirsRecursive(cache_dir);
 		const std::string url_template = orbis_frontend_cover_url_template();
 		const bool single = explicit_request && games.size() == 1;
-		std::vector<caliza::GameEntry> queue;
-		for (const caliza::GameEntry& game : games)
+		std::vector<std::string> queue;
 		{
-			if (game.serial.empty())
-				continue;
-			const fe::GameInfo info = ToFrontendGame(game);
-			const std::string existing = ResolveCoverPath(m_paths, info);
-			if (explicit_request && !cache_dir.empty())
-				unlink((cache_dir + "/" + game.serial + ".missing").c_str());
-			if (!existing.empty() && !single)
-				continue;
-			queue.push_back(game);
+			using Request = caliza::CoverBatch::Request;
+			const auto request = single ? Request::ReplaceOne : explicit_request ? Request::RetryMissing : Request::Automatic;
+			caliza::CoverBatch batch(ConfiguredCoversDir(m_paths), m_paths.covers_dir, cache_dir);
+			for (auto& game : games)
+			{
+				if (m_stop.load(std::memory_order_acquire))
+					break;
+				if (batch.Queue(game, request))
+					queue.push_back(std::move(game.serial));
+			}
 		}
+		std::vector<fe::GameInfo>().swap(games);
 		if (queue.empty())
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			m_status.state = caliza::OperationState::Succeeded;
 			m_status.progress = 1.0f;
-			m_status.message = "All covers are already available";
+			m_status.message = "No covers to download";
 			m_running = false;
 			if (explicit_request)
 				m_rescan_needed.store(true, std::memory_order_release);
@@ -950,7 +916,7 @@ private:
 		const size_t total = queue.size();
 		for (size_t i = 0; i < total && !m_stop.load(std::memory_order_acquire); ++i)
 		{
-			const caliza::GameEntry& game = queue[i];
+			const std::string& serial = queue[i];
 			{
 				std::lock_guard<std::mutex> lock(m_mutex);
 				m_status.progress = static_cast<float>(i) / static_cast<float>(total);
@@ -959,20 +925,23 @@ private:
 			std::string url = url_template;
 			const size_t at = url.find("${serial}");
 			if (at != std::string::npos)
-				url.replace(at, 9, game.serial);
+				url.replace(at, 9, serial);
 			std::vector<uint8_t> bytes;
 			const int http_status = orbis_frontend_download_cover(url, bytes);
 			fe::CoverImage probe;
 			if (http_status == 200 && fe::CoverService::Decode(bytes, 1024, probe) && !cache_dir.empty())
 			{
-				if (WriteBytesAtomic(cache_dir + "/" + game.serial + ".jpg", bytes))
+				if (WriteBytesAtomic(cache_dir + "/" + serial + ".jpg", bytes))
+				{
+					unlink((cache_dir + "/" + serial + ".missing").c_str());
 					saved++;
+				}
 			}
 			else if (http_status == 404)
 			{
 				not_found++;
 				if (!cache_dir.empty())
-					WriteBytesAtomic(cache_dir + "/" + game.serial + ".missing", {'4', '0', '4', '\n'});
+					WriteBytesAtomic(cache_dir + "/" + serial + ".missing", {'4', '0', '4', '\n'});
 			}
 			else if (http_status < 0)
 			{
@@ -1064,6 +1033,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	orbis_frontend_services_start(paths, &texture_service, &patch_service);
 	const std::shared_ptr<ServiceTracking> service_tracking = std::make_shared<ServiceTracking>();
 	const std::shared_ptr<CoverDownloadWorker> cover_worker = std::make_shared<CoverDownloadWorker>(paths);
+	std::atomic<bool> suppress_cover_check_for_rescan{false};
 
 	caliza::ConsoleBackendOptions options;
 	options.storage.data_root = paths.top_dir;
@@ -1092,6 +1062,8 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	options.build_tag = build_tag ? build_tag : "";
 	options.scan_on_create = true;
 	options.hooks.edit_settings_file = EditSettings;
+	options.hooks.settings_mutex = &fe::settings::MutationMutex();
+	options.hooks.manual_fix_settings = fe::settings::ManualFixSettings;
 	options.hooks.apply_recommended = [](const std::string& path, const std::string& preset_id, std::string* summary, std::string* error) {
 		const std::string presets(reinterpret_cast<const char*>(fe_presets), reinterpret_cast<const char*>(fe_presets_end));
 		return fe::settings::ApplyRecommended(path, presets, preset_id, "# Caliza recommended settings", *summary, *error);
@@ -1134,6 +1106,11 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		}
 		TrackSerial(service_tracking, game.serial);
 		return patch_service.begin(ToFrontendGame(game));
+	};
+	options.hooks.scan_completed = [&paths, cover_worker, &suppress_cover_check_for_rescan](const std::vector<caliza::GameEntry>& games) {
+		WriteUsbGameList(paths.usb_list, games);
+		if (!suppress_cover_check_for_rescan.exchange(false))
+			cover_worker->Start(games, false, nullptr);
 	};
 	options.hooks.download_covers = [cover_worker](const std::vector<caliza::GameEntry>& games, std::string* error) {
 		return cover_worker->Start(games, true, error);
@@ -1248,6 +1225,12 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	};
 
 	caliza::ConsoleBackend backend(options);
+	const auto stop_services = [&] {
+		// The scan completion hook can start a cover worker, including during shell initialization.
+		backend.Shutdown();
+		cover_worker->Stop();
+		orbis_frontend_services_stop();
+	};
 	caliza::UiModel model(&backend);
 	caliza::EstratosScene scene;
 	scene.SetCoverLoader(DecodeCoverImage, true);
@@ -1255,7 +1238,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			static_cast<size_t>(fe_font_icons_end - fe_font_icons)))
 	{
 		result.error = "font initialization failed";
-		orbis_frontend_services_stop();
+		stop_services();
 		display.Destroy();
 		scePadClose(pad);
 		return result;
@@ -1265,7 +1248,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			display.extent.height, VK_FORMAT_B8G8R8A8_UNORM, display.images, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR))
 	{
 		result.error = renderer.error();
-		orbis_frontend_services_stop();
+		stop_services();
 		display.Destroy();
 		scePadClose(pad);
 		return result;
@@ -1275,7 +1258,8 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 
 	double last = NowSeconds();
 	double last_snapshot_at = last;
-	caliza::Snapshot snapshot = backend.GetSnapshot();
+	model.RefreshSnapshot();
+	const caliza::Snapshot& snapshot = model.snapshot();
 	caliza::DrawList draw;
 	draw.Reserve(16384);
 	const bool perf_log = EstratosPerfEnabled(paths);
@@ -1291,8 +1275,6 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	unsigned perf_snapshots = 0;
 	unsigned slot = 0;
 	bool first_frame = true;
-	caliza::ScanState previous_scan_state = caliza::ScanState::Idle;
-	bool suppress_cover_check_for_rescan = false;
 	bool pad_connected_byte_seen = false;
 	caliza::ConsoleLaunchRequest launch;
 	while (!backend.ConsumeLaunchRequest(&launch))
@@ -1344,32 +1326,11 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		const double refresh_period = scan_active ? 0.10 : 0.25;
 		if (!events.empty() || (frame_start - last_snapshot_at) >= refresh_period)
 		{
-			snapshot = backend.GetSnapshot();
+			if (model.RefreshSnapshot())
+				perf_snapshots++;
 			last_snapshot_at = frame_start;
-			perf_snapshots++;
 		}
-		const bool scan_just_completed = snapshot.scan.state == caliza::ScanState::Complete &&
-			previous_scan_state != caliza::ScanState::Complete;
-		if (scan_just_completed)
-		{
-			WriteUsbGameList(paths.usb_list, snapshot.games);
-			const bool check_covers = !suppress_cover_check_for_rescan;
-			suppress_cover_check_for_rescan = false;
-			if (check_covers && CoverDownloadsEnabled(paths))
-			{
-				std::vector<caliza::GameEntry> missing;
-				for (const caliza::GameEntry& game : snapshot.games)
-					if (!game.serial.empty() && game.cover_path.empty())
-						missing.push_back(game);
-				if (!missing.empty())
-				{
-					std::string ignored;
-					cover_worker->Start(missing, false, &ignored);
-				}
-			}
-		}
-		previous_scan_state = snapshot.scan.state;
-		model.Tick(snapshot, events, input, dt);
+		model.TickCurrent(events, input, dt);
 		const double t_after_tick = perf_log ? NowSeconds() : 0.0;
 		scene.BuildInto(draw, model.BuildView(), display.extent.width, display.extent.height, frame_start);
 		const double t_after_scene = perf_log ? NowSeconds() : 0.0;
@@ -1401,6 +1362,7 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			result.error = "vkQueuePresentKHR failed";
 			break;
 		}
+		orbis_web_menu_presented();
 		if (perf_log)
 		{
 			const double t_end = NowSeconds();
@@ -1444,34 +1406,16 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		}
 		slot ^= 1;
 	}
-	cover_worker->Stop();
-	backend.Shutdown();
-	orbis_frontend_services_stop();
+	stop_services();
 	renderer.WaitIdle();
 	renderer.Shutdown();
 	display.Destroy();
 	scePadClose(pad);
-	if (launch.kind == caliza::ConsoleLaunchRequest::Kind::Game)
+	if (launch.kind != caliza::ConsoleLaunchRequest::Kind::None)
 	{
-		const std::string flags = paths.top_dir + "/flags";
-		mkdir(flags.c_str(), 0777);
-		if (launch.smart_tune)
-			fe::settings::WriteFileAtomic(flags + "/smarttune", "one-shot\n");
-		else
-			std::remove((flags + "/smarttune").c_str());
-		if (!launch.save_state_path.empty())
-			fe::settings::WriteFileAtomic(flags + "/bootstate", launch.save_state_path + "\n");
-		else
-			std::remove((flags + "/bootstate").c_str());
-		WriteLastGame(paths, launch.path);
-		result.kind = ShellResult::Kind::Game;
-		result.path = launch.path;
-		result.error.clear();
-	}
-	else if (launch.kind == caliza::ConsoleLaunchRequest::Kind::SystemMenu)
-	{
-		result.kind = ShellResult::Kind::SystemMenu;
-		result.path = kOrbisSystemMenuPath;
+		if (launch.kind == caliza::ConsoleLaunchRequest::Kind::Game)
+			WriteLastGame(paths, launch.path);
+		result.launch = std::move(launch);
 		result.error.clear();
 	}
 	else if (result.error.empty())

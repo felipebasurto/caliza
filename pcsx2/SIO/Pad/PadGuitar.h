@@ -43,6 +43,7 @@ private:
 		4, // YELLOW
 		6, // BLUE
 		7, // ORANGE
+		0, // WHAMMY uses its own axis byte
 		0 // TILT
 	}};
 

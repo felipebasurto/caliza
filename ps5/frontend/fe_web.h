@@ -53,6 +53,7 @@ struct WebConfig
 	std::string token_path;             // unused since vk-285-118 (no key); kept for the host harness's build of the 1.50 page
 	std::string build_tag;
 	std::function<uint64_t()> probe_frames;
+	std::function<uint32_t()> probe_elf_crc; // zero until the game's entry point executes
 	std::function<uint64_t()> probe_shelf_frames;
 	std::function<bool()> probe_running;
 	uint16_t port = 8844;               // the first port tried; the next seven if it is taken

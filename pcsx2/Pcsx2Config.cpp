@@ -865,6 +865,7 @@ bool Pcsx2Config::GSOptions::OptionsAreEqual(const GSOptions& right) const
 		OpEqu(UserHacks_TextureInsideRt) &&
 		OpEqu(UserHacks_Limit24BitDepth) &&
 		OpEqu(UserHacks_BilinearHack) &&
+		OpEqu(UserHacks_TargetPageRearranging) &&
 		OpEqu(OverrideTextureBarriers) &&
 		OpEqu(DepthFeedbackMode) &&
 
@@ -1025,6 +1026,7 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapBitBoolEx(UserHacks_EstimateTextureRegion, "UserHacks_EstimateTextureRegion");
 	SettingsWrapBitBoolEx(UserHacks_DrawBuffering, "UserHacks_DrawBuffering");
 	SettingsWrapBitBoolEx(UserHacks_RewriteLargeST, "UserHacks_RewriteLargeST");
+	SettingsWrapBitBoolEx(UserHacks_TargetPageRearranging, "UserHacks_TargetPageRearranging");
 	SettingsWrapBitBoolEx(FXAA, "fxaa");
 	SettingsWrapBitBool(ShadeBoost);
 	SettingsWrapBitBoolEx(DumpGSData, "DumpGSData");
@@ -1166,6 +1168,7 @@ void Pcsx2Config::GSOptions::MaskUserHacks()
 	UserHacks_EstimateTextureRegion = false;
 	UserHacks_DrawBuffering = false;
 	UserHacks_RewriteLargeST = false;
+	UserHacks_TargetPageRearranging = false;
 	UserHacks_TCOffsetX = 0;
 	UserHacks_TCOffsetY = 0;
 	UserHacks_CPUSpriteRenderBW = 0;
@@ -1872,10 +1875,9 @@ void Pcsx2Config::PadOptions::LoadSave(SettingsWrapper& wrap)
 
 		if (wrap.IsLoading())
 		{
-			const Pad::ControllerInfo* cinfo = Pad::GetControllerInfoByName(type_name);
-			if (cinfo)
+			if (const std::optional<Pad::ControllerType> type = Pad::ControllerTypeFromName(type_name))
 			{
-				port.Type = cinfo->type;
+				port.Type = *type;
 			}
 			else
 			{

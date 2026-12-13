@@ -175,6 +175,24 @@ class AnalyzeRunUnitsTest(AnalyzeRunPauseTest):
         self.assertNotIn("media/mediana", text)
         self.assertNotIn("gs_idle media ", text)
 
+    def test_isolated_vsyncq_spikes_do_not_hide_idle_gs(self):
+        boot = boot_line(1, EE_CYCLES) + boot_line(2, EE_CYCLES * 3 // 2)
+        boot += threads_line(920, 0, vsyncq=0) * 20 + threads_line(100, 0, vsyncq=458)
+        out = self.run_analyzer(boot)
+        self.assertIn("picos de vsyncq", out)
+        self.assertIn("EE sin esperas = cuello EE", verdict_of(out))
+        self.assertNotIn("9. cuello probable: GS/GPU", out)
+
+    def test_packed_unpack_uses_deltas_and_ignores_counter_reset(self):
+        boot = (
+            "[mtvu] ringstalls=60 packed_upk=100/100\n"
+            "[mtvu] ringstalls=40 packed_upk=24676/32868\n"
+            "[mtvu] ringstalls=50 packed_upk=0/0\n"
+        )
+        out = self.run_analyzer(boot)
+        self.assertIn("MTVU ringstalls/s: media=50.0", out)
+        self.assertIn("VIF1 UNPACK directo: 24576/32768 (75.0%), 1.00 MiB", out)
+
     def test_ee_vsyncq_with_idle_gs_is_not_ee_bound(self):
         base = 1000000000
         boot = (

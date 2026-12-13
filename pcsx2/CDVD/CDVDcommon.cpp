@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "CDVD/CDVDcommon.h"
+#include "CDVD/DiscIdentity.h"
 #include "CDVD/IsoReader.h"
 #include "CDVD/IsoFileFormats.h"
 #include "Config.h"
@@ -71,21 +72,23 @@ static void CheckNullCDVD()
 //////////////////////////////////////////////////////////////////////////////////////////
 // Disk Type detection stuff (from cdvdGigaherz)
 //
-static int CheckDiskTypeFS(int baseType)
+static int CheckDiskTypeFS(int baseType, IsoReader* isor)
 {
-	IsoReader isor;
-	if (isor.Open())
+	if (isor)
 	{
 		std::vector<u8> data;
-		if (isor.ReadFile("SYSTEM.CNF", &data))
+		if (isor->ReadFile("SYSTEM.CNF", &data))
 		{
-			if (StringUtil::ContainsSubString(data, "BOOT2"))
+			if (data.empty())
+				return CDVD_TYPE_ILLEGAL;
+			const auto info = DiscIdentity::Parse({reinterpret_cast<const char*>(data.data()), data.size()});
+			if (info.ps2)
 			{
 				// PS2 DVD/CD.
 				return (baseType == CDVD_TYPE_DETCTCD) ? CDVD_TYPE_PS2CD : CDVD_TYPE_PS2DVD;
 			}
 
-			if (StringUtil::ContainsSubString(data, "BOOT"))
+			if (!info.executable.empty())
 			{
 				// PSX CD.
 				return CDVD_TYPE_PSCD;
@@ -95,13 +98,13 @@ static int CheckDiskTypeFS(int baseType)
 		}
 
 		// PS2 Linux disc 2, doesn't have a System.CNF or a normal ELF
-		if (isor.FileExists("P2L_0100.02"))
+		if (isor->FileExists("P2L_0100.02"))
 			return CDVD_TYPE_PS2DVD;
 
-		if (isor.FileExists("PSX.EXE"))
+		if (isor->FileExists("PSX.EXE"))
 			return CDVD_TYPE_PSCD;
 
-		if (isor.FileExists("VIDEO_TS/VIDEO_TS.IFO"))
+		if (isor->FileExists("VIDEO_TS/VIDEO_TS.IFO"))
 			return CDVD_TYPE_DVDV;
 	}
 
@@ -117,6 +120,9 @@ static int FindDiskType(int mType)
 	int audioTracks = 0;
 	int iCDType = mType;
 	cdvdTN tn;
+	IsoReader isor;
+	const bool audio_image = CDVD == &CDVDapi_Iso && CDVD->getDiskType() == CDVD_TYPE_CDDA;
+	const bool opened = !audio_image && isor.Open();
 
 	CDVD->getTN(&tn);
 
@@ -126,7 +132,6 @@ static int FindDiskType(int mType)
 	}
 	else if (mType < 0)
 	{
-		static u8 bleh[CD_FRAMESIZE_RAW];
 		cdvdTD td;
 
 		CDVD->getTD(0, &td);
@@ -134,25 +139,19 @@ static int FindDiskType(int mType)
 		{
 			iCDType = CDVD_TYPE_DETCTDVDS;
 		}
-		else
+		else if (audio_image)
+			iCDType = CDVD_TYPE_DETCTCD;
+		else if (opened)
 		{
-			if (DoCDVDreadSector(bleh, 16, CDVD_MODE_2048) == 0)
-			{
-				//const cdVolDesc& volDesc = (cdVolDesc&)bleh;
-				//if(volDesc.rootToc.tocSize == 2048)
-
-				//Horrible hack! in CD images position 166 and 171 have block size but not DVD's
-				//It's not always 2048 however (can be 4096)
-				//Test Impossible Mission if thia is changed.
-				if (*(u16*)(bleh + 166) == *(u16*)(bleh + 171))
-					iCDType = CDVD_TYPE_DETCTCD;
-				else
-					iCDType = CDVD_TYPE_DETCTDVDS;
-			}
+			// Preserve the small-disc heuristic (including Impossible Mission's
+			// 4096-byte directory), but inspect the PVD, not a preceding boot record.
+			const u8* root = isor.GetPVD().root_directory_entry;
+			iCDType = (root[10] == root[15] && root[11] == root[16]) ? CDVD_TYPE_DETCTCD : CDVD_TYPE_DETCTDVDS;
 		}
 	}
 
-	if (iCDType == CDVD_TYPE_DETCTDVDS)
+	// A confirmed second volume takes precedence over the small-disc heuristic.
+	if (iCDType == CDVD_TYPE_DETCTDVDS || (CDVD == &CDVDapi_Iso && CDVD->getDiskType() == CDVD_TYPE_PS2DVD))
 	{
 		s32 dlt = 0;
 		u32 l1s = 0;
@@ -207,7 +206,7 @@ static int FindDiskType(int mType)
 
 	if (dataTracks > 0)
 	{
-		iCDType = CheckDiskTypeFS(iCDType);
+		iCDType = CheckDiskTypeFS(iCDType, opened ? &isor : nullptr);
 	}
 
 	if (audioTracks > 0)

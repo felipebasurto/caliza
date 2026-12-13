@@ -477,6 +477,7 @@ std::vector<std::pair<std::string, std::string>> ManualFixSettings(const std::st
 		{"estimateTextureRegion", "UserHacks_EstimateTextureRegion", true},
 		{"drawBuffering", "UserHacks_DrawBuffering", true},
 		{"rewriteLargeST", "UserHacks_RewriteLargeST", true},
+		{"targetPageRearranging", "UserHacks_TargetPageRearranging", true},
 		{"skipDrawStart", "UserHacks_SkipDraw_Start", false},
 		{"skipDrawEnd", "UserHacks_SkipDraw_End", false},
 		{"halfPixelOffset", "UserHacks_HalfPixelOffset", false},

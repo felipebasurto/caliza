@@ -620,11 +620,9 @@ void WebServer::RunSerialWorker()
 				updated = true;
 			}
 		}
+		// Resolving catalog metadata is not a game launch.
 		if (updated)
-		{
 			SortGames(m_games);
-			++m_game_sequence;
-		}
 	}
 }
 
@@ -1004,10 +1002,17 @@ void WebServer::ApiProbe(Response& res)
 		game_sequence = m_game_sequence;
 	}
 	res.cache = "no-store";
+	std::string elf;
+	if (m_cfg.probe_elf_crc)
+	{
+		char crc[9];
+		std::snprintf(crc, sizeof(crc), "%08X", game ? m_cfg.probe_elf_crc() : 0u);
+		elf = ",\"elf_crc\":" + Json(crc);
+	}
 	res.body = "{\"build\":" + Json(m_cfg.build_tag) + ",\"session\":" + Json(m_probe_session) +
 		",\"mode\":" + Json(game ? "game" : "menu") +
 		",\"vm_running\":" + (m_cfg.probe_running() ? "true" : "false") +
-		",\"game_sequence\":" + std::to_string(game_sequence) +
+		",\"game_sequence\":" + std::to_string(game_sequence) + elf +
 		",\"frames\":" + std::to_string(m_cfg.probe_frames()) +
 		",\"shelf_frames\":" + std::to_string(m_cfg.probe_shelf_frames()) + "}";
 }
@@ -1216,12 +1221,15 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 	for (size_t i = 0; i < modern_entries.size(); i++)
 		out += (i ? "," : "") + modern_entries[i];
 	out += "]";
-	// 2026-10-08 (AI-assisted): the game's own hardware-renderer fixes (the game database's), as the settings that set them by
-	// hand (fe_settings.cpp ManualFixSettings): the page's Hardware fixes rows show them while manual fixes are off and write
-	// them when manual fixes go on. Only for a game the database has such fixes for (a page from before answers as it did).
+	// The panel may echo these defaults in a save. Only send editable keys;
+	// the server restores internal renderer fixes from the database itself.
 	if (g)
 	{
-		const std::vector<std::pair<std::string, std::string>> fixes = ManualFixSettings(g->serial);
+		auto fixes = ManualFixSettings(g->serial);
+		fixes.erase(std::remove_if(fixes.begin(), fixes.end(), [](const auto& fix) {
+			const auto* def = caliza::settings::FindSettingByKey(fix.first);
+			return !def || !def->manual_hardware_fix || !caliza::settings::ValidateValue(*def, fix.second).ok;
+		}), fixes.end());
 		if (!fixes.empty())
 		{
 			out += ",\"gamefixes\":{";
@@ -1237,6 +1245,7 @@ void WebServer::ApiSettings(const Request& req, Response& res)
 // "patch- <group>". Comments and other lines in the file stay as they are.
 void WebServer::ApiSave(const Request& req, Response& res)
 {
+	std::lock_guard<std::recursive_mutex> mutation_lock(fe::settings::MutationMutex());
 	const std::string id = QueryValue(req.query, "id");
 	std::vector<GameInfo> games;
 	const GameInfo* g = nullptr;
@@ -1308,6 +1317,12 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				res.body = Error(("unknown setting: " + key).c_str());
 				return;
 			}
+			if (!caliza::settings::HasScope(def->scopes, g ? caliza::settings::ScopeMask::Game : caliza::settings::ScopeMask::Global))
+			{
+				res.status = 400;
+				res.body = Error(("setting not available in this scope: " + key).c_str());
+				return;
+			}
 			if ((def->presentation == caliza::settings::Presentation::Hidden ||
 					def->ui_tier == caliza::settings::UiTier::Hidden) &&
 				!is_coordinated_hidden_key(def->compatibility_key))
@@ -1330,7 +1345,12 @@ void WebServer::ApiSave(const Request& req, Response& res)
 				return;
 			}
 			std::vector<std::pair<std::string, std::string>> writes{{def->compatibility_key, validation.normalized}};
-			if (def->compatibility_key == "upscale_multiplier")
+			if (g && (def->manual_hardware_fix || def->manual_hardware_fix_master))
+			{
+				writes = caliza::settings::ManualFixWrites(*def, validation.normalized, current_lines.kv,
+					web_global_before.kv, ManualFixSettings(g->serial));
+			}
+			else if (def->compatibility_key == "upscale_multiplier")
 			{
 				caliza::settings::ResolutionWrite resolution_write;
 				std::string translate_error;

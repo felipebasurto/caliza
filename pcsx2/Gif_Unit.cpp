@@ -8,6 +8,7 @@
 #include "MTVU.h"
 
 OrbisGifFakeCounts g_orbis_gif_fake; // vk-285-90 (Gif_Unit.h); before gifUnit, whose paths' Reset writes it
+GifPath1Queue g_mtvu_path1;
 Gif_Unit gifUnit;
 
 // Returns true on stalling SIGNAL
@@ -194,6 +195,7 @@ bool SaveStateBase::gifPathFreeze(u32 path)
 	pxAssertMsg(!gifPath.readAmount, "Gif Path readAmount should be 0!");
 	pxAssertMsg(!gifPath.gsPack.readAmount, "GS Pack readAmount should be 0!");
 	pxAssertMsg(!gifPath.GetPendingGSPackets(), "MTVU GS Pack Queue should be 0!");
+	pxAssertMsg(path != GIF_PATH_1 || !g_mtvu_path1.PendingBytes(), "PATH1 bytes should be retired!");
 
 	if (!gifPath.isMTVU())
 	{ // FixMe: savestate freeze bug (Gust games) with MTVU enabled
@@ -237,6 +239,8 @@ bool SaveStateBase::gifPathFreeze(u32 path)
 	{
 		gifPath.readAmount = 0;
 		gifPath.gsPack.readAmount = 0;
+		if (path == GIF_PATH_1)
+			g_mtvu_path1.Reset();
 	}
 
 	return IsOkay();

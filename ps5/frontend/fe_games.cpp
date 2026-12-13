@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "fe_games.h"
+#include "../../pcsx2/CDVD/DiscIdentity.h"
+#include "../../pcsx2/CDVD/DiscLayout.h"
+#include "../../pcsx2/GameDatabaseAliases.h"
 
 #include "libchdr/chd.h" // vk-285-108: CHD images (3rdparty/libchdr)
 #include "lz4.h"          // vk-285-113: ZSO images (ps5/third_party/lz4)
@@ -83,26 +86,30 @@ class SectorReader
 {
 public:
 	virtual ~SectorReader() = default;
-	virtual bool Read(uint32_t lba, void* buf, size_t len) = 0; // `len` bytes from the start of sector `lba`
-};
 
-class IsoSectors final : public SectorReader
-{
-public:
-	explicit IsoSectors(int fd)
-		: m_fd(fd)
+	bool Detect(uint32_t unit = 0, std::string_view track = {})
 	{
+		m_unit = unit;
+		uint8_t header[6];
+		return DiscLayout::Detect(m_layout, unit, [&](const DiscLayout::Layout& layout) -> const uint8_t* {
+			return ReadBytes(layout.Address(layout.primary, unit), header, sizeof(header)) ? header : nullptr;
+		}, track);
 	}
-	bool Read(uint32_t lba, void* buf, size_t len) override
+
+	bool ReadPrimary(uint8_t* pvd)
 	{
-		if (m_block == 2048 && m_offset == 0)
-			return ReadAt(m_fd, static_cast<uint64_t>(lba) * 2048, buf, len);
-		// A raw image: sector by sector, the 2048 bytes of data m_offset bytes into each m_block-byte sector.
+		return Read(m_layout.primary, pvd, 2048) && pvd[0] == 1 && DiscLayout::IsDescriptor(pvd);
+	}
+
+	bool Read(uint32_t lba, void* buf, size_t len)
+	{
+		if ((m_unit ? m_unit : m_layout.block) == 2048)
+			return ReadBytes(m_layout.Address(lba, m_unit), buf, len);
 		uint8_t* p = static_cast<uint8_t*>(buf);
 		for (; len; lba++)
 		{
 			const size_t n = std::min<size_t>(len, 2048);
-			if (!ReadAt(m_fd, static_cast<uint64_t>(lba) * m_block + m_offset, p, n))
+			if (!ReadBytes(m_layout.Address(lba, m_unit), p, n))
 				return false;
 			p += n;
 			len -= n;
@@ -110,31 +117,24 @@ public:
 		return true;
 	}
 
-	// 2026-10-08 (AI-assisted; testers: ".bin images don't load"): a .bin or .img is often a raw CD image, 2352-byte
-	// sectors (a PS2 CD from a .cue/.bin: mode 2 with the data 24 bytes in, or mode 1 with it 16 in), 2336 (mode 2
-	// without sync and header) or 2448 (with subcode), as PCSX2's own reader detects them (InputIsoFile::Detect). The
-	// layout that puts the ISO 9660 volume descriptor ("\1CD001") at sector 16; plain 2048-byte sectors (and false) when none
-	// does.
-	bool Detect()
-	{
-		static constexpr uint32_t kLayouts[][2] = {{2048, 0}, {2352, 24}, {2352, 16}, {2336, 8}, {2448, 24}, {2448, 16}};
-		for (const auto& layout : kLayouts)
-		{
-			m_block = layout[0];
-			m_offset = layout[1];
-			uint8_t pvd[6];
-			if (Read(16, pvd, sizeof(pvd)) && pvd[0] == 1 && std::memcmp(pvd + 1, "CD001", 5) == 0)
-				return true;
-		}
-		m_block = 2048;
-		m_offset = 0;
-		return false;
-	}
+protected:
+	virtual bool ReadBytes(uint64_t pos, void* buf, size_t len) = 0;
+	DiscLayout::Layout m_layout;
+	uint32_t m_unit = 0;
+};
+
+class IsoSectors final : public SectorReader
+{
+public:
+	explicit IsoSectors(int fd) : m_fd(fd) {}
 
 private:
+	bool ReadBytes(uint64_t pos, void* buf, size_t len) override
+	{
+		return ReadAt(m_fd, pos, buf, len);
+	}
+
 	int m_fd;
-	uint32_t m_block = 2048;
-	uint32_t m_offset = 0;
 };
 
 // vk-285-108: a CHD through libchdr. A DVD image (chdman createdvd) holds 2048-byte units; a CD image
@@ -205,7 +205,10 @@ public:
 		err = chd_open(path.c_str(), CHD_OPEN_READ, parent, out);
 		if (err != CHDERR_NONE)
 		{
-			chd_close(parent);
+			// libchdr closes the parent as part of failed child cleanup.
+			// Only a failed fopen returned before handing it to the core.
+			if (err == CHDERR_FILE_NOT_FOUND)
+				chd_close(parent);
 			*out = nullptr;
 		}
 		return err;
@@ -221,12 +224,11 @@ public:
 			return false;
 		}
 		const chd_header* const h = chd_get_header(m_chd);
-		if (!h || h->hunkbytes == 0 || h->unitbytes == 0)
+		if (!h || !h->hunkbytes || h->unitbytes < 2048 || h->unitbytes > 2448 || h->hunkbytes % h->unitbytes)
 		{
-			m_what = "no hunk or unit size in its header";
+			m_what = "libchdr can't open it: unsupported sector or hunk size";
 			return false;
 		}
-		m_unit = h->unitbytes;
 		m_hunk_bytes = h->hunkbytes;
 		m_buf.resize(m_hunk_bytes);
 		char meta[256] = {};
@@ -255,57 +257,18 @@ public:
 			h->unitbytes, h->hunkbytes, static_cast<unsigned long long>(h->logicalbytes >> 20), codecs[0] ? codecs : "none",
 			m_track.empty() ? "" : ", track ", m_track.c_str());
 		m_what = what;
-		if (m_unit != 2352 && m_unit != 2448)
-			return true; // 2048-byte sectors back to back
-		// A CD: the data offset that puts the volume descriptor ("\1CD001") at sector 16, the track type's first.
-		// The TYPE field ("TRACK:1 TYPE:MODE2_RAW SUBTYPE:NONE ..."; not PGTYPE, the pregap's type).
-		std::string type;
-		const size_t t = m_track.find(" TYPE:");
-		if (t != std::string::npos)
-			type = m_track.substr(t + 6, m_track.find(' ', t + 6) - (t + 6));
-		uint32_t first = 24;
-		if (type == "MODE1_RAW")
-			first = 16;
-		else if (type == "MODE1" || type == "MODE2_FORM1")
-			first = 0;
-		else if (type == "MODE2" || type == "MODE2_FORM_MIX")
-			first = 8;
-		for (const uint32_t offset : {first, 24u, 16u, 0u, 8u})
-		{
-			m_offset = offset;
-			uint8_t pvd[6];
-			if (Read(16, pvd, sizeof(pvd)) && pvd[0] == 1 && std::memcmp(pvd + 1, "CD001", 5) == 0)
-			{
-				m_what += ", data " + std::to_string(offset) + " bytes into each frame";
-				return true;
-			}
-		}
-		m_what += ", no ISO 9660 volume descriptor at sector 16 at any data offset";
-		m_offset = first;
+		if (!Detect(h->unitbytes, m_track))
+			m_what += ", no ISO 9660 primary volume descriptor";
+		else if (m_unit != 2048)
+			m_what += ", data " + std::to_string(m_layout.payload) + " bytes into each frame";
 		return true;
 	}
 
 	// What the image is, for the log (vk-285-109): the header, the codecs, the first track, the data offset.
 	const std::string& What() const { return m_what; }
 
-	bool Read(uint32_t lba, void* buf, size_t len) override
+	bool ReadBytes(uint64_t pos, void* buf, size_t len) override
 	{
-		if (len > 2048)
-		{
-			// Sector by sector (a CD's sectors aren't contiguous).
-			uint8_t* p = static_cast<uint8_t*>(buf);
-			for (; len; lba++)
-			{
-				const size_t n = std::min<size_t>(len, 2048);
-				if (!Read(lba, p, n))
-					return false;
-				p += n;
-				len -= n;
-			}
-			return true;
-		}
-		const bool raw = m_unit == 2352 || m_unit == 2448;
-		uint64_t pos = raw ? static_cast<uint64_t>(lba) * m_unit + m_offset : static_cast<uint64_t>(lba) * 2048;
 		uint8_t* p = static_cast<uint8_t*>(buf);
 		while (len)
 		{
@@ -330,9 +293,7 @@ public:
 
 private:
 	chd_file* m_chd = nullptr;
-	uint32_t m_unit = 0;
 	uint32_t m_hunk_bytes = 0;
-	uint32_t m_offset = 0;
 	uint64_t m_cached = ~0ull; // the hunk in m_buf
 	std::vector<uint8_t> m_buf;
 	std::string m_track; // the first track's metadata (CD images)
@@ -408,14 +369,14 @@ public:
 		m_frames = static_cast<uint32_t>(frames64);
 		m_out.resize(m_frame);
 		m_in.resize(static_cast<size_t>(m_frame) * 2 + 4096);
+		Detect();
 		return true;
 	}
 
 	const std::string& What() const { return m_what; }
 
-	bool Read(uint32_t lba, void* buf, size_t len) override
+	bool ReadBytes(uint64_t pos, void* buf, size_t len) override
 	{
-		uint64_t pos = static_cast<uint64_t>(lba) * 2048;
 		uint8_t* p = static_cast<uint8_t*>(buf);
 		while (len)
 		{
@@ -505,7 +466,7 @@ std::string SerialFromDisc(SectorReader& disc)
 {
 	std::string serial;
 	uint8_t pvd[2048];
-	if (!disc.Read(16, pvd, sizeof(pvd)) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
+	if (!disc.ReadPrimary(pvd))
 		return serial;
 	const uint8_t* root = pvd + 156;
 	const uint32_t root_lba = Le32(root + 2);
@@ -525,34 +486,13 @@ std::string SerialFromDisc(SectorReader& disc)
 			break;
 		const uint8_t name_len = dir[off + 32];
 		std::string name(reinterpret_cast<const char*>(&dir[off + 33]), std::min<size_t>(name_len, len - 33));
-		if (Lower(name).rfind("system.cnf", 0) == 0)
+		if (DiscIdentity::IsSystemCnf(name) && !(dir[off + 25] & 2))
 		{
 			const uint32_t lba = Le32(&dir[off + 2]);
 			const uint32_t size = std::min<uint32_t>(Le32(&dir[off + 10]), 4096);
 			std::string cnf(size, '\0');
-			if (disc.Read(lba, cnf.data(), size))
-			{
-				// BOOT2 = cdrom0:\SLUS_213.51;1
-				const size_t b = cnf.find("BOOT2");
-				const size_t s = cnf.find('\\', b == std::string::npos ? 0 : b);
-				if (b != std::string::npos && s != std::string::npos)
-				{
-					std::string elf;
-					for (size_t i = s + 1; i < cnf.size() && cnf[i] != ';' && cnf[i] != '\r' && cnf[i] != '\n'; i++)
-						elf += cnf[i];
-					// SLUS_213.51 -> SLUS-21351
-					std::string out;
-					for (char c : elf)
-					{
-						if (c == '_')
-							out += '-';
-						else if (c != '.')
-							out += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-					}
-					if (out.size() >= 9 && out.size() <= 12)
-						serial = out;
-				}
-			}
+			if (size && disc.Read(lba, cnf.data(), size))
+				return DiscIdentity::PS2Serial(cnf);
 			break;
 		}
 		off += len;
@@ -569,6 +509,20 @@ struct CachedSerial
 	std::string serial;
 	std::string reason;
 };
+
+// A missing parent, unavailable drive or old parser miss can be repaired
+// without changing the child image's path, size or timestamp.
+static bool CacheableSerial(const std::string& serial, const std::string& reason)
+{
+	if (!serial.empty())
+		return DiscIdentity::Serial(serial) == serial;
+	// Cache only structural errors. Missing dependencies, unsupported codecs,
+	// memory pressure and I/O failures may all change between launches.
+	return reason == "libchdr can't open it: invalid data" || reason == "libchdr can't open it: invalid file" ||
+		reason == "no hunk or unit size in its header" || reason == "cso header truncated" ||
+		reason == "cso index truncated" || reason == "not a CISO or ZISO header" ||
+		reason == "invalid CSO frame size" || reason == "invalid CSO index alignment" || reason == "empty CSO disc";
+}
 
 std::mutex s_serial_mutex;
 std::string s_serial_file;
@@ -619,15 +573,14 @@ void LoadSerialsLocked()
 			continue;
 		const std::string key = l.substr(0, t3);
 		const size_t t4 = l.find('\t', t3 + 1);
-		if (t4 == std::string::npos)
-		{
-			if (t3 + 1 < l.size())
-				s_serials[key] = {l.substr(t3 + 1), {}};
-		}
+		CachedSerial record;
+		record.serial = l.substr(t3 + 1, t4 - (t3 + 1));
+		if (t4 != std::string::npos)
+			record.reason = l.substr(t4 + 1);
+		if (CacheableSerial(record.serial, record.reason))
+			s_serials[key] = std::move(record);
 		else
-		{
-			s_serials[key] = {l.substr(t3 + 1, t4 - (t3 + 1)), l.substr(t4 + 1)};
-		}
+			s_serials.erase(key);
 	}
 	std::fclose(f);
 }
@@ -663,7 +616,7 @@ std::string ChdSerial(const std::string& path, std::string* reason)
 			serial = SerialFromDisc(disc);
 		detail = SanitizeCacheField(disc.What());
 	}
-	if (!key.empty())
+	if (!key.empty() && CacheableSerial(serial, detail))
 	{
 		std::lock_guard<std::mutex> lock(s_serial_mutex);
 		s_serials[key] = {serial, detail};
@@ -780,11 +733,15 @@ std::string FormatImageProblem(const std::string& reason, bool* can_launch)
 	return {};
 }
 
+static bool IsRawDiscName(const char* name)
+{
+	return HasExtension(name, ".bin") || HasExtension(name, ".img") || HasExtension(name, ".mdf");
+}
+
 bool IsDiscImageName(const char* name)
 {
-	// 2026-10-08: .bin and .img too (raw CD images or plain ISOs under another name; PCSX2 reads both, VMManager.cpp's list).
 	return HasExtension(name, ".iso") || HasExtension(name, ".chd") || HasExtension(name, ".cso") || HasExtension(name, ".zso") ||
-		   HasExtension(name, ".bin") || HasExtension(name, ".img") || IsElfName(name);
+		   IsRawDiscName(name) || IsElfName(name);
 }
 
 bool IsElfName(const char* name)
@@ -846,7 +803,7 @@ bool ReadAchievementExecutable(const std::string& path, std::string& name, std::
 	bytes.clear();
 	auto read = [&](SectorReader& disc) {
 		uint8_t pvd[2048];
-		if (!disc.Read(16, pvd, sizeof(pvd)) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
+		if (!disc.ReadPrimary(pvd))
 			return false;
 		const uint32_t root_lba = Le32(pvd + 158), root_size = Le32(pvd + 166);
 		auto find = [&](uint32_t directory, uint32_t length, const std::string& wanted,
@@ -891,15 +848,15 @@ bool ReadAchievementExecutable(const std::string& path, std::string& name, std::
 		std::string cnf(size, '\0');
 		if (!disc.Read(lba, cnf.data(), size))
 			return false;
-		const auto boot = cnf.find("BOOT2");
-		const auto colon = cnf.find(':', boot);
-		if (boot == std::string::npos || colon == std::string::npos)
+		const auto boot = DiscIdentity::Parse(cnf);
+		const auto colon = boot.executable.find(':');
+		if (!boot.ps2 || colon == std::string::npos)
 			return false;
 		size_t start = colon + 1;
-		while (start < cnf.size() && (cnf[start] == '\\' || cnf[start] == '/'))
+		while (start < boot.executable.size() && (boot.executable[start] == '\\' || boot.executable[start] == '/'))
 			++start;
-		const auto end = cnf.find_first_of(";\r\n", start);
-		std::string executable = Trim(cnf.substr(start, end - start));
+		const auto end = boot.executable.find(';', start);
+		std::string executable = Trim(boot.executable.substr(start, end - start));
 		std::replace(executable.begin(), executable.end(), '\\', '/');
 		if (executable.empty())
 			return false;
@@ -1018,6 +975,7 @@ struct DbEntry
 };
 std::mutex s_db_mutex;
 std::string s_db_file;
+std::string s_packaged_db_file;
 bool s_db_loaded = false;
 std::unordered_map<std::string, DbEntry> s_db;
 
@@ -1042,12 +1000,9 @@ std::string YamlValue(const char* p, const char* end)
 	return std::string(p, q);
 }
 
-void LoadDbLocked()
+void ReadDbLocked(const std::string& path)
 {
-	if (s_db_loaded || s_db_file.empty())
-		return;
-	s_db_loaded = true;
-	FILE* f = std::fopen(s_db_file.c_str(), "rb");
+	FILE* f = std::fopen(path.c_str(), "rb");
 	if (!f)
 		return;
 	std::string text;
@@ -1057,12 +1012,29 @@ void LoadDbLocked()
 	size_t n;
 	while ((n = std::fread(buf.data(), 1, buf.size(), f)) > 0)
 		text.append(buf.data(), n);
+	const bool failed = std::ferror(f) != 0;
 	std::fclose(f);
-	std::string serial, name, name_en, region, section;
+	if (failed)
+		return;
+	std::string serial, name, name_en, region, section, hw_anchor;
 	std::vector<std::pair<std::string, int>> hw_fixes;
+	// The game VM resolves YAML aliases with ryml. The small settings reader
+	// must also inherit the numeric fixes when manual overrides are seeded.
+	std::unordered_map<std::string, decltype(hw_fixes)> hw_groups;
+	const auto inherit = [&](const std::string& reference) {
+		const auto group = hw_groups.find(reference.substr(1));
+		if (group == hw_groups.end())
+			return;
+		for (const auto& fix : group->second)
+			if (std::none_of(hw_fixes.begin(), hw_fixes.end(), [&](const auto& f) { return f.first == fix.first; }))
+				hw_fixes.push_back(fix);
+	};
 	const auto flush = [&]() {
+		if (!hw_anchor.empty())
+			hw_groups[hw_anchor] = hw_fixes;
+		hw_anchor.clear();
 		if (!serial.empty() && !(name_en.empty() && name.empty()))
-			s_db[serial] = DbEntry{name_en.empty() ? name : name_en, region, std::move(hw_fixes)};
+			s_db.emplace(Lower(serial), DbEntry{name_en.empty() ? name : name_en, region, std::move(hw_fixes)});
 		serial.clear();
 		name.clear();
 		name_en.clear();
@@ -1096,18 +1068,40 @@ void LoadDbLocked()
 			};
 			// 2026-10-08: the entry's own keys are 2 spaces in ("  gsHWFixes:"); a section's are 4 ("    nativeScaling: 3").
 			const long indent = q - p;
-			const char* colon = static_cast<const char*>(std::memchr(q, ':', static_cast<size_t>(eol - q)));
+			const char* colon = (q != eol && *q != '#') ?
+				static_cast<const char*>(std::memchr(q, ':', static_cast<size_t>(eol - q))) : nullptr;
 			if (indent == 2 && colon)
+			{
 				section.assign(q, colon);
+				if (section == "gsHWFixes")
+				{
+					const auto value = YamlValue(colon + 1, eol);
+					if (value.size() > 1 && value.front() == '&')
+						hw_anchor = value.substr(1);
+					else if (value.size() > 1 && value.front() == '*')
+						inherit(value);
+				}
+			}
 			else if (indent == 4 && colon && colon > q && section == "gsHWFixes")
 			{
 				// "autoFlush: 1 # Fixes effects." (a fix without a value is 1, as GameDatabase.cpp reads it). The few with a
 				// function's name for a value (getSkipCount: "GSC_..."), which manual fixes don't touch, are left out.
 				const std::string value = YamlValue(colon + 1, eol);
+				std::string key(q, colon);
+				if (key == "rewriteLargeSTCoords")
+					key = "rewriteLargeST";
+				if (key == "<<" && value.size() > 1 && value.front() == '*')
+					inherit(value);
 				char* stop = nullptr;
 				const long v = value.empty() ? 1 : std::strtol(value.c_str(), &stop, 10);
 				if (value.empty() || (stop && *stop == '\0'))
-					hw_fixes.emplace_back(std::string(q, colon), static_cast<int>(v));
+				{
+					auto it = std::find_if(hw_fixes.begin(), hw_fixes.end(), [&](const auto& f) { return f.first == key; });
+					if (it == hw_fixes.end())
+						hw_fixes.emplace_back(key, static_cast<int>(v));
+					else
+						it->second = static_cast<int>(v);
+				}
 			}
 			if (is_key("name-en:"))
 				name_en = YamlValue(q + 8, eol);
@@ -1119,9 +1113,25 @@ void LoadDbLocked()
 			else if (is_key("region:"))
 				region = YamlValue(q + 7, eol);
 		}
-		p = eol + 1;
+		p = eol == end ? end : eol + 1;
 	}
 	flush();
+}
+
+void LoadDbLocked()
+{
+	if (s_db_loaded || s_db_file.empty())
+		return;
+	s_db_loaded = true;
+	ReadDbLocked(s_db_file);
+	if (!s_packaged_db_file.empty() && s_db_file != s_packaged_db_file)
+		ReadDbLocked(s_packaged_db_file);
+	for (const auto& alias : GameDatabaseAliases::Orbis)
+	{
+		const auto base = s_db.find(Lower(alias.from));
+		if (base != s_db.end())
+			s_db.emplace(Lower(alias.serial), DbEntry{alias.name, base->second.region, base->second.hw_fixes});
+	}
 }
 
 // The shelf's region word for the database's region code ("" when it doesn't say).
@@ -1182,12 +1192,18 @@ bool HasCjk(const std::string& s)
 }
 } // namespace
 
-void SetGameDbFile(const std::string& path)
+void SetGameDbFile(const std::string& path, const std::string& packaged)
 {
 	std::lock_guard<std::mutex> lock(s_db_mutex);
-	if (path == s_db_file)
+	std::string fallback = packaged;
+#ifdef ORBIS_PS4
+	if (fallback.empty())
+		fallback = "/app0/resources/GameIndex.yaml";
+#endif
+	if (path == s_db_file && fallback == s_packaged_db_file)
 		return;
 	s_db_file = path;
+	s_packaged_db_file = std::move(fallback);
 	s_db_loaded = false;
 	s_db.clear();
 }
@@ -1200,7 +1216,7 @@ bool ApplyGameDbTitle(GameInfo& g)
 	{
 		std::lock_guard<std::mutex> lock(s_db_mutex);
 		LoadDbLocked();
-		const auto it = s_db.find(g.serial);
+		const auto it = s_db.find(Lower(g.serial));
 		if (it == s_db.end())
 			return false;
 		entry = it->second;
@@ -1226,7 +1242,7 @@ std::vector<std::pair<std::string, int>> GameDbHwFixes(const std::string& serial
 		return {};
 	std::lock_guard<std::mutex> lock(s_db_mutex);
 	LoadDbLocked();
-	const auto it = s_db.find(serial);
+	const auto it = s_db.find(Lower(serial));
 	return it == s_db.end() ? std::vector<std::pair<std::string, int>>() : it->second.hw_fixes;
 }
 
@@ -1303,7 +1319,7 @@ void ScanDir(const std::string& dir, std::vector<GameInfo>& games, std::vector<s
 		}
 		// 2026-10-08: a .bin or .img under 16 MB is no PS2 disc (a BIOS dump, a memory card), and one without an ISO 9660
 		// volume in any sector layout is no data disc (the audio tracks of a .cue/.bin set, "Game (Track 2).bin"): not listed.
-		if (HasExtension(file.c_str(), ".bin") || HasExtension(file.c_str(), ".img"))
+		if (IsRawDiscName(file.c_str()))
 		{
 			if (st.st_size < (16LL << 20))
 				continue;
@@ -1317,7 +1333,7 @@ void ScanDir(const std::string& dir, std::vector<GameInfo>& games, std::vector<s
 				continue;
 		}
 		g.file = file;
-		g.stem = file.substr(0, file.size() - 4); // ".iso", ".chd", ".cso", ".zso", ".bin", ".img"
+		g.stem = file.substr(0, file.size() - 4);
 		g.bytes = static_cast<uint64_t>(st.st_size);
 		MakeTitle(g.stem, g.title, g.region, g.extra);
 		games.push_back(g);

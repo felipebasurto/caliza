@@ -69,10 +69,8 @@ static std::array<u16*, 0x401> ComputeRegTable()
 		PCORE(0, IRQA) + 1,
 		PCORE(0, IRQA),
 
-		PCORE(0, KeyOn),
-		PCORE(0, KeyOn) + 1,
-		PCORE(0, KeyOff),
-		PCORE(0, KeyOff) + 1,
+		PRAW(REG_S_KON), PRAW(REG_S_KON + 2),
+		PRAW(REG_S_KOFF), PRAW(REG_S_KOFF + 2),
 
 		PCORE(0, TSA) + 1,
 		PCORE(0, TSA),
@@ -174,10 +172,8 @@ static std::array<u16*, 0x401> ComputeRegTable()
 		PCORE(1, IRQA) + 1,
 		PCORE(1, IRQA),
 
-		PCORE(1, KeyOn),
-		PCORE(1, KeyOn) + 1,
-		PCORE(1, KeyOff),
-		PCORE(1, KeyOff) + 1,
+		PRAW(SPU2_CORE1 + REG_S_KON), PRAW(SPU2_CORE1 + REG_S_KON + 2),
+		PRAW(SPU2_CORE1 + REG_S_KOFF), PRAW(SPU2_CORE1 + REG_S_KOFF + 2),
 
 		PCORE(1, TSA) + 1,
 		PCORE(1, TSA),

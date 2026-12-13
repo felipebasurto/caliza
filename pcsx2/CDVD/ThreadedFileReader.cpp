@@ -35,8 +35,10 @@ ThreadedFileReader::ThreadedFileReader()
 ThreadedFileReader::~ThreadedFileReader()
 {
 	OrbisHelperThreadRemove(m_readThread.native_handle()); // PS5 port (vk-285-108): before the thread ends
-	m_quit = true;
-	(void)std::lock_guard<std::mutex>{m_mtx};
+	{
+		std::lock_guard<std::mutex> lock(m_mtx);
+		m_quit = true;
+	}
 	m_condition.notify_one();
 	m_readThread.join();
 	for (auto& buffer : m_buffer)
@@ -214,6 +216,8 @@ bool ThreadedFileReader::Decompress(void* target, u64 begin, u32 size)
 			return false;
 
 		Chunk chunk = ChunkForOffset(off);
+		if (chunk.chunkID < 0 || !chunk.length)
+			return false;
 		if (m_internalBlockSize || chunk.offset != off || chunk.length > remaining)
 		{
 			Buffer* buf = GetBlockPtr(chunk);
@@ -409,9 +413,10 @@ void ThreadedFileReader::CancelRead(void)
 	if (m_requestPtr.load(std::memory_order_acquire) == nullptr)
 		return;
 	m_requestCancelled.store(true, std::memory_order_release);
-	std::unique_lock<std::mutex> lock(m_mtx);
-	while (m_requestPtr.load(std::memory_order_relaxed))
-		m_condition.wait(lock);
+	// The worker publishes the last buffer and byte-count writes by releasing
+	// m_requestPtr outside the mutex. Acquire that completion even on a cancel
+	// before the next seek reuses the destination and resets m_amtRead.
+	(void)FinishRead();
 }
 
 void ThreadedFileReader::Close(void)

@@ -110,7 +110,7 @@ const GROUPS = [
     item("EmuCore/Speedhacks/vuThread", "MTVU threading", "toggle", "true", { restart: true, short: "MTVU %", hint: "Runs the VU1 processor on its own thread. Applies when the game starts." }),
     item(calizaKey("VUClampMode"), "VU clamp mode", "seg", "-1", { short: "VU clamp %", cols: 5, options: [["-1","Auto"],["0","None"],["1","Normal"],["2","Extra"],["3","Full"]], hint: "Overrides vector unit clamping. Auto follows the game database; Normal or None can speed up VU-heavy games where the database forces Full clamping." }),
     item("HWDownloadMode", "GPU readbacks", "seg", "0", { short: "Readbacks %", cols: 2, options: [["0","Accurate"],["1","Whole area"],["3","Don't wait"],["4","Skip"]], hint: "Controls slow texture readbacks used by some games. Less accurate modes can break effects that depend on them." }),
-    item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "Automatically lowers blending, resolution or EE clock during play if speed drops." }),
+    item("Caliza/AutoPerfAssist", "Auto-boost slow games", "toggle", "false", { short: "Auto-boost %", hint: "May lower blending accuracy, resolution or EE speed, skip cycles or use faster GPU readbacks when a game slows down. Leave off if graphics or timing break." }),
     item("EmuCore/Speedhacks/OrbisMTVUSpin", "MTVU spin wait", "toggle", "true", { short: "VU spin %", hint: "The VU thread waits briefly for work before sleeping. Only matters with MTVU threading." }),
     item("EmuCore/Speedhacks/OrbisMTVUBatch", "MTVU kick batching", "toggle", "false", { short: "VU batch %", hint: "Wakes the VU thread once at the end of a VIF1 transfer instead of for every packet. Try it per game." }),
   ]},
@@ -180,6 +180,7 @@ const GROUPS = [
     item(calizaKey("DeadzoneRight"), "Right stick dead zone", "pick", "0", { options: DEADZONES, hint: "Increase this if the camera moves by itself." }),
   ]},
   { title: "Controller", tab: "controls", items: [
+    item("Pad1/Type", "Player 1 controller type", "pick", "DualShock2", { short: "Player 1 %", options: [["DualShock2","DualShock 2"],["Guitar","Guitar"],["Jogcon","Jogcon"],["NeGcon","neGcon"],["Popn","Pop'n Music"]], hint: "The PS2 controller type games see in port 1. Keep DualShock 2 unless a game was made for one of these peripherals. Changing it while playing ejects and reconnects the emulated controller." }),
     item(calizaKey("Rumble"), "Rumble", "toggle", "true", { short: "Rumble %" }),
     item(calizaKey("RumbleStrength"), "Rumble strength", "pick", "1", { options: [["0.25","25%"],["0.5","50%"],["0.75","75%"],["1","100%"],["1.25","125%"],["1.5","150%"],["2","200%"]] }),
     item(calizaKey("Multitap"), "Multitap", "seg", "0", { restart: true, cols: 3, options: [["0","Off"],["1","Port 1"],["2","Port 2"]], hint: "Enables additional local players in games that support a multitap. Applies when the game starts." }),

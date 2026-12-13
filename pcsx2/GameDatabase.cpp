@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GameDatabase.h"
+#include "GameDatabaseAliases.h"
 #include "GS/GS.h"
 #include "Host.h"
 #include "IconsFontAwesome.h"
@@ -33,7 +34,7 @@ namespace GameDatabaseSchema
 namespace GameDatabase
 {
 	static void parseAndInsert(const std::string_view serial, const ryml::NodeRef& node);
-	static void initDatabase();
+	static bool loadDatabaseFile(const std::string& path, bool fill_missing = false);
 } // namespace GameDatabase
 
 static constexpr char GAMEDB_YAML_FILE_NAME[] = "GameIndex.yaml";
@@ -377,6 +378,7 @@ static const char* s_gs_hw_fix_names[] = {
 	"estimateTextureRegion",
 	"drawBuffering",
 	"rewriteLargeST",
+	"targetPageRearranging",
 	"PCRTCOffsets",
 	"PCRTCOverscan",
 	"trilinearFiltering",
@@ -410,6 +412,8 @@ const char* GameDatabaseSchema::getHWFixName(GSHWFixId id)
 
 static std::optional<GameDatabaseSchema::GSHWFixId> GameDatabaseSchema::parseHWFixName(const std::string_view name)
 {
+	if (name == "rewriteLargeSTCoords") // newer upstream name; preserve existing INI and database keys
+		return GSHWFixId::RewriteLargeST;
 	for (u32 i = 0; i < std::size(s_gs_hw_fix_names); i++)
 	{
 		if (name.compare(s_gs_hw_fix_names[i]) == 0)
@@ -464,12 +468,12 @@ void GameDatabaseSchema::GameEntry::applyGameFixes(Pcsx2Config& config, bool app
 	{
 		if (applyAuto)
 		{
-			Console.WriteLn("GameDB: Changing EE/FPU divison roundmode to %d [%s]", eeRoundMode, s_round_modes[static_cast<u8>(eeDivRoundMode)]);
+			Console.WriteLn("GameDB: Changing EE/FPU division roundmode to %d [%s]", eeDivRoundMode, s_round_modes[static_cast<u8>(eeDivRoundMode)]);
 			config.Cpu.FPUDivFPCR.SetRoundMode(eeDivRoundMode);
 		}
 		else
 		{
-			Console.Warning("GameDB: Skipping changing EE/FPU roundmode to %d [%s]", eeRoundMode, s_round_modes[static_cast<u8>(eeRoundMode)]);
+			Console.Warning("GameDB: Skipping changing EE/FPU division roundmode to %d [%s]", eeDivRoundMode, s_round_modes[static_cast<u8>(eeDivRoundMode)]);
 		}
 	}
 
@@ -626,6 +630,9 @@ bool GameDatabaseSchema::GameEntry::configMatchesHWFix(const Pcsx2Config::GSOpti
 		
 		case GSHWFixId::RewriteLargeST:
 			return (static_cast<int>(config.UserHacks_RewriteLargeST) == value);
+
+		case GSHWFixId::TargetPageRearranging:
+			return (static_cast<int>(config.UserHacks_TargetPageRearranging) == value);
 
 		case GSHWFixId::PCRTCOffsets:
 			return (static_cast<int>(config.PCRTCOffsets) == value);
@@ -799,6 +806,10 @@ void GameDatabaseSchema::GameEntry::applyGSHardwareFixes(Pcsx2Config::GSOptions&
 
 			case GSHWFixId::RewriteLargeST:
 				config.UserHacks_RewriteLargeST = (value > 0);
+				break;
+
+			case GSHWFixId::TargetPageRearranging:
+				config.UserHacks_TargetPageRearranging = (value > 0);
 				break;
 
 			case GSHWFixId::PCRTCOffsets:
@@ -1023,16 +1034,15 @@ void GameDatabaseSchema::GameEntry::applyGSHardwareFixes(Pcsx2Config::GSOptions&
 	}
 }
 
-void GameDatabase::initDatabase()
+bool GameDatabase::loadDatabaseFile(const std::string& path, bool fill_missing)
 {
-	const std::string path(Path::Combine(EmuFolders::Resources, GAMEDB_YAML_FILE_NAME));
 	const std::string name(GAMEDB_YAML_FILE_NAME);
 
 	const std::optional<std::string> buffer = FileSystem::ReadFileToString(path.c_str());
-	if (!buffer.has_value())
+	if (!buffer.has_value() || buffer->empty())
 	{
-		Console.Error("GameDB: Unable to open GameDB file, file does not exist.");
-		return;
+		Console.ErrorFmt("GameDB: Empty or unavailable database: {}", path);
+		return false;
 	}
 
 	const ryml::csubstr yaml = ryml::to_csubstr(*buffer);
@@ -1043,10 +1053,12 @@ void GameDatabase::initDatabase()
 	{
 		Console.ErrorFmt("GameDB: Failed to parse game database file {}:", path);
 		Console.Error(error.GetDescription());
-		return;
+		return false;
 	}
 
 	ryml::NodeRef root = tree->rootref();
+	if (!root.is_map())
+		return false;
 
 	for (const ryml::NodeRef& n : root.children())
 	{
@@ -1058,7 +1070,8 @@ void GameDatabase::initDatabase()
 		// However, YAML's keys are as expected case-sensitive, so we have to explicitly do our own duplicate checking
 		if (s_game_db.count(serial) == 1)
 		{
-			Console.ErrorFmt("GameDB: Duplicate serial '{}' found in GameDB. Skipping, Serials are case-insensitive!", serial);
+			if (!fill_missing)
+				Console.ErrorFmt("GameDB: Duplicate serial '{}' found in GameDB. Skipping, Serials are case-insensitive!", serial);
 			continue;
 		}
 
@@ -1067,6 +1080,7 @@ void GameDatabase::initDatabase()
 			parseAndInsert(serial, n);
 		}
 	}
+	return !s_game_db.empty();
 }
 
 #ifdef ORBIS_VULKAN
@@ -1141,28 +1155,11 @@ constexpr OrbisGameFixAddition kOrbisGameFixAdditions[] = {
 	{"SLUS-20552", "Grand Theft Auto - Vice City", Fix_InstantDMA},
 };
 
-// vk-285-127 (AI-assisted): fan mods that keep a game's engine but carry a serial of their own get that game's GameDB
-// entry (its hardware fixes above all), unless GameIndex.yaml already knows the serial. Patches, dynamic patches and
-// memory card filters are not copied: they belong to the base game's discs.
-struct OrbisGameDbAlias
-{
-	const char* serial;
-	const char* from;
-	const char* name;
-};
-
-constexpr OrbisGameDbAlias kOrbisGameDbAliases[] = {
-	// Dragon Ball Z Budokai Tenkaichi 4, a fan mod of Budokai Tenkaichi 3 ("BT4 Beta 14 REV2 ENG", CRC 428113C2). Without
-	// BT3's fixes (half pixel offset 5, native scaling 4, the OI_DBZBTGames draw hook) Vegeta's shadow sat off at 6x and
-	// was right at 1x (swordpdf's Pro, 2026-10-04); with the first two in its settings file it was right at 6x.
-	{"SLUS-21978", "SLUS-21678", "Dragon Ball Z - Budokai Tenkaichi 4 (fan mod of Budokai Tenkaichi 3)"},
-};
-
 void OrbisApplyGameDbAdditions()
 {
 	int added = 0;
 	int aliased = 0;
-	for (const OrbisGameDbAlias& alias : kOrbisGameDbAliases) // vk-285-127
+	for (const auto& alias : GameDatabaseAliases::Orbis)
 	{
 		const std::string serial = StringUtil::toLower(alias.serial);
 		const auto from = s_game_db.find(StringUtil::toLower(alias.from));
@@ -1178,9 +1175,8 @@ void OrbisApplyGameDbAdditions()
 		s_game_db.emplace(serial, std::move(entry));
 		aliased++;
 	}
-	Console.WriteLn("GameDB: Caliza additions: %d of %zu fan mods given their base game's entry (Budokai Tenkaichi 4 mod "
-					"-> Budokai Tenkaichi 3)",
-		aliased, std::size(kOrbisGameDbAliases));
+	Console.WriteLn("GameDB: Caliza additions: %d of %zu fan mods given their base game's entry",
+		aliased, std::size(GameDatabaseAliases::Orbis));
 	for (const OrbisGameFixAddition& add : kOrbisGameFixAdditions) // vk-285-125
 	{
 		const std::string serial = StringUtil::toLower(add.serial);
@@ -1224,7 +1220,20 @@ void GameDatabase::ensureLoaded()
 	std::call_once(s_load_once_flag, []() {
 		Common::Timer timer;
 		Console.WriteLn(fmt::format("GameDB: Has not been initialized yet, initializing..."));
-		initDatabase();
+		const std::string path(Path::Combine(EmuFolders::Resources, GAMEDB_YAML_FILE_NAME));
+		loadDatabaseFile(path);
+#ifdef ORBIS_PS4
+		// A syntactically valid but partial /data file is also an override.
+		// Each supplied serial wins as a whole, never mix patches across profiles.
+		const std::string packaged = Path::Combine("/app0/resources", GAMEDB_YAML_FILE_NAME);
+		if (path != packaged)
+		{
+			const size_t overrides = s_game_db.size();
+			loadDatabaseFile(packaged, true);
+			Console.WriteLn("GameDB: %zu external profiles, %zu additional packaged profiles.",
+				overrides, s_game_db.size() - overrides);
+		}
+#endif
 #ifdef ORBIS_VULKAN
 		OrbisApplyGameDbAdditions(); // vk-285-115
 #endif

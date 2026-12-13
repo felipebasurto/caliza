@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "Gif_Unit.h"
 #include "MTVU.h"
+#include "MTVUUnpack.h"
 #include "OrbisCopy.h" // vk-285-98
 #include "OrbisEEDiag.h" // vk-285-100
 #include "VMManager.h"
@@ -181,7 +182,8 @@ enum MTVU_EVENT
 	MTVU_VIF_WRITE_ROW,  // Write to Vif row reg
 	MTVU_VIF_UNPACK,     // Execute Vif Unpack
 	MTVU_NULL_PACKET,    // Go back to beginning of buffer
-	MTVU_RESET
+	MTVU_RESET,
+	MTVU_VIF_UNPACK_WHOLE
 };
 
 // Calls the vif unpack functions from the MTVU thread
@@ -340,7 +342,13 @@ void VU_Thread::ExecuteRingBuffer()
 
 		const unsigned long long exec_t0 = __builtin_ia32_rdtsc();
 		u32 orbis_pkt_count = 0;
-		while (m_ato_read_pos.load(std::memory_order_relaxed) != GetWritePos())
+		// A release-published position ends a complete sequence of packets.
+		// Consume up to that boundary before fetching the EE's cache line again.
+		// NULL is a packet too: when the producer wraps, we follow it back to
+		// zero before reaching a boundary in the next lap. Keep publishing
+		// every read, including before the next potentially blocking Execute.
+		s32 published = GetWritePos();
+		while (m_read_pos != published)
 		{
 			if ((orbis_pkt_count & 63u) == 0)
 			{
@@ -528,6 +536,31 @@ void VU_Thread::ExecuteRingBuffer()
 				case MTVU_VIF_WRITE_ROW:
 					Read(&vif.MaskRow, sizeof(vif.MaskRow));
 					break;
+				case MTVU_VIF_UNPACK_WHOLE:
+				{
+					MTVUUnpack packet;
+					std::memcpy(&packet, &buffer[m_read_pos], sizeof(packet));
+					m_read_pos += size_u32(sizeof(packet));
+					OrbisHist(2, packet.Address() >> 4, packet.Command(), packet.Count(), packet.PayloadWords() * 4);
+					const auto& hot = nVif[1].hotCache[MTVUUnpack::HotIndex(packet.Hash())];
+					// Generated blocks use the source and destination pointers plus the
+					// persistent MaskRow/MaskCol, not the transient setup registers.
+					// EXECUTE supplies its own TOP/ITOP before running any microcode.
+					if (newVifDynaRec && packet.Matches(hot)) [[likely]]
+					{
+						OrbisMtvuCount(g_orbis_dvif_stats[1].packed_hits);
+						reinterpret_cast<nVifrecCall>(hot.startPtr)(reinterpret_cast<uptr>(VU1.Mem + packet.Address()),
+							reinterpret_cast<uptr>(&buffer[m_read_pos]));
+					}
+					else
+					{
+						OrbisMtvuCount(g_orbis_dvif_stats[1].packed_misses);
+						packet.Restore(vif, vifRegs);
+						MTVU_Unpack(&buffer[m_read_pos], vifRegs);
+					}
+					m_read_pos += packet.PayloadWords();
+					break;
+				}
 				case MTVU_VIF_UNPACK:
 				{
 					constexpr u32 vif_copy_size = static_cast<u32>(offsetof(vifStruct, StructEnd) - offsetof(vifStruct, tag));
@@ -554,6 +587,8 @@ void VU_Thread::ExecuteRingBuffer()
 			}
 
 			CommitReadPos();
+			if (m_read_pos == published)
+				published = GetWritePos();
 			// PS4 port (AI-assisted): pull the next packet's lines toward the consumer after publishing
 			// this packet's read position. Opt-in with the existing flags/pfw switch; a bad guess only
 			// prefetches ring memory, never changes it. Needs proper testing.
@@ -854,18 +889,9 @@ u32 VU_Thread::Get_vuCycles()
 		   2;
 }
 
-void VU_Thread::Get_MTVUChanges()
+void VU_Thread::ProcessMTVUChanges(u32 interrupts)
 {
 	// Note: Atomic communication is with Gif_Unit.cpp Gif_HandlerAD_MTVU
-	u32 interrupts = mtvuInterrupts.load(std::memory_order_relaxed);
-	if (!interrupts)
-		return;
-	// vk-285-84: the E-bit flag now stays set between programs (mVUEBit sets it only when it's clear,
-	// and it's cleared below only when there's a VU1 status bit for it to clear), so the line stays
-	// shared instead of bouncing between the threads twice per program. The common case ends here.
-	if (interrupts == InterruptFlagVUEBit && !(VU0.VI[REG_VPU_STAT].UL & 0xFF00))
-		return;
-
 	if (interrupts & InterruptFlagSignal)
 	{
 		std::atomic_thread_fence(std::memory_order_acquire);
@@ -918,7 +944,7 @@ void VU_Thread::Get_MTVUChanges()
 	if (interrupts & InterruptFlagVUEBit)
 	{
 		// vk-285-84: only clears VU1 status bits with Instant VU1 on (as before); the flag is left set
-		// while there are none to clear (see above). With Instant VU1 under MTVU only the T-bit below
+		// while there are none to clear (see Get_MTVUChanges). With Instant VU1 under MTVU only the T-bit below
 		// sets them.
 		if (INSTANT_VU1 && (VU0.VI[REG_VPU_STAT].UL & 0xFF00))
 		{
@@ -1045,6 +1071,26 @@ void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 		VU0.VI[REG_VPU_STAT].UL |= 0x100;
 		CPU_INT(VU_MTVU_BUSY, busy);
 	}
+}
+
+void VU_Thread::VifUnpackWhole(vifStruct& source, VIFregisters& regs, const u8* data)
+{
+	// Only called after vifUnpackSetup with a complete, valid non-IRQ command.
+	// Keep unusual register contents on the generic path rather than truncate them.
+	if (regs.mode > 3 || source.cmd < 0x60 || source.cmd > 0x7f) [[unlikely]]
+		return VifUnpack(source, regs, data, (source.tag.size + 1) * 4);
+
+	const MTVUUnpack packet = MTVUUnpack::Encode(source, regs);
+	constexpr u32 header = 1 + sizeof(packet) / sizeof(u32);
+	ReserveSpace(header + packet.PayloadWords());
+	u32* const p = GetWritePtr();
+	p[0] = MTVU_VIF_UNPACK_WHOLE;
+	std::memcpy(p + 1, &packet, sizeof(packet));
+	OrbisCopy(p + header, data, packet.PayloadWords() * 4);
+	m_write_pos += header + packet.PayloadWords();
+	CommitWritePos();
+	OrbisDataKick();
+	m_orbis_unpacks++;
 }
 
 void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* data, u32 size)

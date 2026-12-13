@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "../../caliza/core/contract.h"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -90,6 +92,9 @@ const char* orbis_frontend_cover_url_template();
 // once, after the jailbreak; it runs until the app ends, through the shell and the game. The shell
 // shows its address as a QR code. The access token is kept in /data/caliza/webui_token.txt.
 bool orbis_web_start(const OrbisFrontendPaths& paths, const char* build_tag);
+#ifdef ORBIS_PS4
+void orbis_web_menu_presented();
+#endif
 // The disc image PCSX2 runs, for the page's "now playing".
 void orbis_web_now_playing(const std::string& image_path);
 // vk-285-139 (main-boot.cpp): the running game's disc, its discs, and a disc the settings page asks for (false: no game).
@@ -137,8 +142,8 @@ bool orbis_frontend_services_start(const OrbisFrontendPaths& paths, fe::TextureP
 // deliberately left alive and reused by the next menu instead of being destroyed under its feet.
 void orbis_frontend_services_stop();
 
-// Shows the shell and returns the picked image's path. *ran is false when the frontend could not
+// Shows the shell and returns its full launch selection. *ran is false when the frontend could not
 // start (no Vulkan display, say): the caller then shows the plain list instead. With no images the
 // result is empty. One image opens the shell too (vk-285-69, for its QR code); the caller's nomenu
 // flag skips the shell.
-std::string orbis_frontend_run(const OrbisFrontendPaths& paths, const char* build_tag, bool* ran);
+caliza::ConsoleLaunchRequest orbis_frontend_run(const OrbisFrontendPaths& paths, const char* build_tag, bool* ran);

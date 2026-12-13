@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "SIO/Pad/PadBase.h"
+#ifdef ORBIS_VULKAN
+#include "SIO/Pad/Pad.h"
+#include "ps4/include/CalizaPadInput.h"
+#endif
 
 PadBase::PadBase(u8 unifiedSlot, size_t ejectTicks)
 {
@@ -13,6 +17,11 @@ PadBase::~PadBase() = default;
 
 void PadBase::SoftReset()
 {
+#ifdef ORBIS_VULKAN
+	// Both SIO0 and SIO2 begin a controller transaction here on the CPU thread.
+	if (unifiedSlot < CalizaPad::ports.size())
+		CalizaPad::ports[unifiedSlot].BeginPacket(*this, Pad::GetControllerGeneration());
+#endif
 	commandBytesReceived = 1;
 }
 

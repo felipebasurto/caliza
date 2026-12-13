@@ -43,6 +43,8 @@ GPU_WORKSUM_RE = re.compile(r"gpu_worksum_ms=(-?[\d.]+)")
 GPU_WINDOW_RE = re.compile(r"gpu_window_ms=(-?[\d.]+)")
 GPU_OVERLAP_RE = re.compile(r"gpu_overlap=(-?[\d.]+)")
 MTVU_VU_BUSY_RE = re.compile(r"\[mtvu\].*?vu_busy=([\d.]+)ms")
+MTVU_STALLS_RE = re.compile(r"\bringstalls=(\d+)")
+MTVU_PACKED_RE = re.compile(r"\bpacked_upk=(\d+)/(\d+)")
 MPG_TOTAL_RE = re.compile(r"(?:mpg_total|vu1 mpg same)=(\d+)/(\d+)")
 PGS_BLACK_RE = re.compile(r"\[pgs-black\]\s*(.*)")
 PGS_TS_RE = re.compile(r"\[pgs-ts\] gpu ms: (.+)")
@@ -239,9 +241,13 @@ def parse_mtvu(line):
     vu = MTVU_VU_BUSY_RE.search(line)
     mpg = MPG_TOTAL_RE.search(line)
     if "[mtvu]" in line:
+        stalls = MTVU_STALLS_RE.search(line)
+        packed = MTVU_PACKED_RE.search(line)
         return {
             "vu_busy": float(vu.group(1)) if vu else None,
             "mpg_same_total": (int(mpg.group(1)), int(mpg.group(2))) if mpg else None,
+            "ringstalls": int(stalls.group(1)) if stalls else None,
+            "packed": (int(packed.group(1)), int(packed.group(2))) if packed else None,
         }
     # Current pre-Ronda-7 visibility for the MPG fix is the cumulative
     # "vu1 mpg same=<same>/<total>" fragment inside [eefast]. Accept it as an
@@ -427,14 +433,19 @@ def main():
         # gs_idle under 50 ms means the GS thread is saturated. ee_vsyncq is where
         # the EE waits for that GS, not ee_waitgs.
         gs_saturated = gs_idle_mean < 50 or gs_idle_med < 50
-        vsyncq_hi = bool(vsyncq_vals) and (st.mean(vsyncq_vals) >= 5 or st.median(vsyncq_vals) >= 5)
+        # A handful of pipeline stalls can dominate the mean even when the GS
+        # is idle for most of the run. Keep the peaks visible, but don't
+        # diagnose sustained queue pressure from isolated spikes.
+        vsyncq_hi = bool(vsyncq_vals) and st.median(vsyncq_vals) >= 5
+        if vsyncq_vals and not vsyncq_hi and st.mean(vsyncq_vals) >= 5:
+            print(f"picos de vsyncq: max {max(vsyncq_vals):.1f} ms; sin espera sostenida")
         if wgs < 5 and (gs_saturated or vsyncq_hi):
             why = []
             if gs_saturated:
                 why.append(gs_saturation_note(gs_idle_mean, gs_idle_med))
             if vsyncq_hi:
                 why.append("el EE espera en vsyncq")
-            print("lectura: ee_waitgs bajo, pero " + " y ".join(why) + ". No es un cuello de EE; mira pgsts.")
+            print("lectura: ee_waitgs bajo, pero " + " y ".join(why) + ". Contrastar con VU y pgsts.")
         elif wgs < 5:
             print("lectura: el EE casi no espera al GS -> si la velocidad baja, el cuello es el propio EE (CPU) o la GPU")
     else:
@@ -581,6 +592,18 @@ def main():
         vu_vals = [m["vu_busy"] for m in mtvu_samples if m["vu_busy"] is not None]
         if vu_vals:
             print(f"vu_busy: {pct_stats(vu_vals)} ms/s")
+        stalls = [m["ringstalls"] for m in mtvu_samples if m.get("ringstalls") is not None]
+        if stalls:
+            print(f"MTVU ringstalls/s: {pct_stats(stalls)}")
+        packed = [m["packed"] for m in mtvu_samples if m.get("packed")]
+        hits = total = 0
+        for (h0, n0), (h1, n1) in zip(packed, packed[1:]):
+            if 0 <= h1 - h0 <= n1 - n0:
+                hits += h1 - h0
+                total += n1 - n0
+        if total:
+            print(f"VIF1 UNPACK directo: {hits}/{total} ({100 * hits / total:.1f}%), "
+                  f"{total * 32 / 1048576:.2f} MiB menos de cabeceras en el anillo")
         mpg = [m["mpg_same_total"] for m in mtvu_samples if m["mpg_same_total"]]
         if len(mpg) >= 2:
             same_delta = mpg[-1][0] - mpg[0][0]
@@ -779,7 +802,7 @@ def main():
     vsyncq_med = st.median(vsyncq_vals) if vsyncq_vals else 0.0
     vu_saturated = bool(vu_vals) and st.median(vu_vals) >= 900.0
     gpu_unloaded = bool(gpu_vals) and st.median(gpu_vals) < 750.0
-    gs_backpressure = (wgs is not None and wgs >= 5.0) or vsyncq_med >= 5.0 or (vsyncq_hi and not vu_saturated)
+    gs_backpressure = (wgs is not None and wgs >= 5.0) or vsyncq_hi
     if vu_saturated and not gs_backpressure and (vuring_med >= 30.0 or gpu_unloaded):
         if gs_saturated:
             print("9. cuello probable: VU1/MTVU (+ EE), GS sin backpressure pero cerca del limite")
@@ -814,7 +837,7 @@ def main():
             if gs_saturated:
                 bits.append(gs_saturation_note(gs_idle_mean, gs_idle_med))
             if vsyncq_hi:
-                bits.append(f"ee_vsyncq_ms media {st.mean(vsyncq_vals):.1f} ms (>=5; el EE espera en vsyncq, no en ee_waitgs)")
+                bits.append(f"ee_vsyncq_ms mediana {st.median(vsyncq_vals):.1f} ms (>=5; el EE espera en vsyncq, no en ee_waitgs)")
             print("combate bajo de velocidad, pero " + "; ".join(bits)
                   + ". No es un cuello de EE: el cuello es el GS/GPU. Mira pgsts.")
         else:

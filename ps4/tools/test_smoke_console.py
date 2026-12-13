@@ -19,7 +19,7 @@ def probe(frames, *, build=BUILD, session="session-1", sequence=1):
 
 
 class SmokeConsoleTests(unittest.TestCase):
-    def run_console(self, samples, *, report=True, wait=1, phase="game"):
+    def run_console(self, samples, *, report=True, wait=1, phase="game", build=BUILD, extra=()):
         remaining = iter(samples)
         current = samples[0]
 
@@ -72,8 +72,8 @@ printf '[dbg] memmap: data=1\\n' > "$destination"
             try:
                 result = subprocess.run(
                     [sys.executable, str(TOOLS / "smoke-console.py"), "127.0.0.1",
-                     "--port", str(port), "--expect", phase, "--build", BUILD,
-                     "--wait", str(wait), "--out", temp],
+                     "--port", str(port), "--expect", phase, "--build", build,
+                     "--wait", str(wait), "--out", temp, *extra],
                     capture_output=True, text=True, timeout=10,
                     env={**os.environ, "PATH": f"{temp}{os.pathsep}{os.environ['PATH']}"},
                 )
@@ -103,6 +103,29 @@ printf '[dbg] memmap: data=1\\n' > "$destination"
         live = dict(idle, shelf_frames=10)
         self.assertEqual(self.run_console([idle], phase="menu", wait=0), (1, "inconclusive", (True, False)))
         self.assertEqual(self.run_console([idle, live], phase="menu"), (0, "pass", (True, False)))
+
+    def test_bios_and_wrong_game_cannot_pass_a_title_check(self):
+        build = "caliza-" + "a" * 40
+        def sample(n, crc):
+            return dict(probe(n, build=build), elf_crc=crc)
+
+        for crc in ("00000000", "ABCDEF01"):
+            with self.subTest(crc=crc):
+                result = self.run_console([sample(1, crc), sample(2, crc)], build=build, extra=("--crc", "44A8A22A"))
+                self.assertEqual(result[1], "inconclusive")
+        result = self.run_console([sample(1, "44A8A22A"), sample(2, "44A8A22A")],
+                                  build=build, wait=2, extra=("--crc", "44a8a22a", "--duration", "1"))
+        self.assertEqual(result[1], "pass")
+        stalled = self.run_console([sample(1, "44A8A22A"), sample(2, "44A8A22A"), sample(2, "44A8A22A")],
+                                   build=build, wait=3, extra=("--duration", "2"))
+        self.assertEqual(stalled[1], "inconclusive")
+
+    def test_game_probe_rejects_bios_and_crc_transitions(self):
+        for crc in ("00000000", "BBBBAAAA"):
+            result = self.run_console([dict(probe(60), elf_crc=crc), dict(probe(120), elf_crc="00000000")])
+            self.assertEqual(result[1], "inconclusive")
+        changed = self.run_console([dict(probe(60), elf_crc="AAAABBBB"), dict(probe(120), elf_crc="BBBBAAAA")])
+        self.assertEqual(changed[1], "inconclusive")
 
     def test_downloads_caliza_logs_when_http_report_fails(self):
         self.assertEqual(self.run_console([probe(0)], report=False, wait=0), (1, "inconclusive", (False, True)))

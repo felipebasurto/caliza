@@ -82,6 +82,9 @@ echo '== cso/zso reader =='
   tests/caliza/test_cso_reader.cpp pcsx2/CDVD/CsoFileReader.cpp "$out/lz4.o" -lz -o "$out/test_cso_reader"
 "$out/test_cso_reader"
 
+echo '== CDVD drive, ISO9660 and asynchronous sector transfers =='
+bash tests/caliza/test_disc_io.sh
+
 echo '== web panel non-blocking serials =='
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Wno-unused-function \
   -I. -Ips5/frontend -I3rdparty/libchdr/include -Ips5/third_party/lz4 -pthread \

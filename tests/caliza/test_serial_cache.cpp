@@ -4,6 +4,7 @@
 #include "ps5/frontend/fe_games.h"
 #include "libchdr/chd.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,39 @@ int main()
 	const std::string cso = root + "/Broken.cso";
 	const std::string zso = root + "/Legacy4Col.zso";
 
+	fe::SetGameDbFile("bin/resources/GameIndex.yaml");
+	const auto has_fix = [](const char* serial, const char* key, int value) {
+		const auto fixes = fe::GameDbHwFixes(serial);
+		return std::count(fixes.begin(), fixes.end(), std::make_pair(std::string(key), value)) == 1;
+	};
+	Check(has_fix("SLPM-55181", "minimumBlendingLevel", 4), "new Clannad release has the database transparency fix");
+	Check(has_fix("SLUS-21389", "targetPageRearranging", 1) && has_fix("SLUS-21417", "targetPageRearranging", 1) &&
+		has_fix("SLUS-21866", "targetPageRearranging", 1) && !has_fix("SLUS-20370", "targetPageRearranging", 1),
+		"framebuffer remapping is scoped to affected releases, including both Xenosaga III discs");
+	Check(has_fix("SCED-50140", "autoFlush", 1), "GT3 demo inherits the lens flare fix");
+	Check(has_fix("SCES-50294", "halfPixelOffset", 5), "GT3 inherits original half-pixel setting");
+	Check(fe::GameDbHwFixes("SLUS-20932").size() == 3 && has_fix("SLUS-20932", "autoFlush", 2),
+		"Mercenaries comments are not hardware settings");
+	Check(has_fix("SLUS-21978", "nativeScaling", 4) && has_fix("SLUS-21978", "halfPixelOffset", 5),
+		"the console alias inherits the same graphics fixes as the VM");
+	Check(has_fix("SCUS-97328", "halfPixelOffset", 4) && !has_fix("SCUS-97328", "halfPixelOffset", 5) &&
+		has_fix("SCUS-97328", "recommendedBlendingLevel", 3) && has_fix("SCUS-97328", "autoFlush", 1),
+		"GT4 inherits two groups with its own half-pixel override");
+
+	const std::string custom = root + "/GameIndex.yaml";
+	WriteBytes(custom, "slus-21389:\n  name: \"Custom profile\"\n  gsHWFixes:\n    halfPixelOffset: 2\n    rewriteLargeSTCoords: 1");
+	fe::SetGameDbFile(custom, "bin/resources/GameIndex.yaml");
+	fe::GameInfo game;
+	game.serial = "SLUS-21389";
+	Check(fe::ApplyGameDbTitle(game) && game.title == "Custom profile" && has_fix("SLUS-21389", "halfPixelOffset", 2) &&
+		has_fix("SLUS-21389", "rewriteLargeST", 1) && !has_fix("SLUS-21389", "targetPageRearranging", 1),
+		"custom serial wins as a whole, case-insensitively");
+	Check(has_fix("SLUS-21417", "targetPageRearranging", 1) && has_fix("SCUS-97328", "halfPixelOffset", 4),
+		"partial override keeps packaged fixes and inheritance for other discs");
+	fe::SetGameDbFile(custom);
+	Check(!has_fix("SLUS-21417", "targetPageRearranging", 1), "changing the package path invalidates the profile cache");
+	(void)unlink(custom.c_str());
+
 	WriteBytes(chd, "MComprHD");
 	WriteBytes(cso, "CISO1234");
 	WriteBytes(zso, "ZISO");
@@ -90,6 +124,17 @@ int main()
 	std::string reason = "sentinel";
 	Check(fe::ReadSerial(zso, &reason) == "SLUS-20099", "legacy 4-column cache line is read");
 	Check(reason.empty(), "legacy 4-column cache line has empty reason");
+
+	// A previous launch cached a missing parent. The child timestamp is
+	// unchanged when the parent appears; that failure must be retried.
+	struct stat stale = {};
+	Check(stat(chd.c_str(), &stale) == 0, "stat orphan fixture");
+	std::ofstream(cache, std::ios::app) << chd << '\t' << stale.st_size << '\t' << stale.st_mtime
+		<< "\t\tlibchdr can't open it: requires parent\n";
+	fe::SetSerialCacheFile("");
+	fe::SetSerialCacheFile(cache);
+	std::string cached;
+	Check(!fe::LookupCachedSerial(chd, cached), "ignore stale missing-parent records from older builds");
 
 	// First failed CHD open populates cache and returns the reason in a single open.
 	g_chd_open_calls = 0;

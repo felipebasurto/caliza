@@ -59,19 +59,25 @@ static std::unique_ptr<ThreadedFileReader> GetFileReader(const std::string& path
 	return std::make_unique<FlatFileReader>();
 }
 
-int InputIsoFile::ReadSync(u8* dst, uint lsn)
+int InputIsoFile::ReadSector(u8* dst, uint lsn, uint mode)
 {
 	if (lsn >= m_blocks)
-	{
-		ERROR_LOG("isoFile error: Block index is past the end of file! ({} >= {}).", lsn, m_blocks);
 		return -1;
-	}
 
-	const int result = m_reader->ReadSync(dst + m_blockofs, lsn, 1);
-	// Partial compressed/flat reads otherwise look successful while leaving stale bytes in the
-	// caller's sector buffer. All InputIsoFile callers treat negative as failure and never use
-	// the positive byte count. needs proper testing with truncated/corrupt compressed images.
-	return result == static_cast<int>(m_blocksize) ? result : -1;
+	// A direct filesystem probe can interrupt a pending drive command. Preserve
+	// the completed track in m_readbuffer until the guest asks for its DMA data.
+	FinishPendingRead();
+	u8 block[CD_FRAMESIZE_RAW];
+	if (m_reader->ReadSync(block, lsn, 1) != static_cast<int>(m_layout.block))
+		return -1;
+	return FormatSector(dst, block, lsn, mode);
+}
+
+u8 InputIsoFile::GetTrackType() const noexcept
+{
+	if (m_type == ISOTYPE_AUDIO)
+		return CDVD_AUDIO_TRACK;
+	return (m_layout.payload == 24 || m_layout.payload == 8) ? CDVD_MODE2_TRACK : CDVD_MODE1_TRACK;
 }
 
 void InputIsoFile::FormatSubQ(u32 lsn, cdvdSubQ* subq) const noexcept
@@ -95,6 +101,8 @@ void InputIsoFile::BeginRead2(uint lsn)
 	if (lsn == m_read_lsn)
 		return;
 
+	if (m_read_inprogress)
+		m_reader->CancelRead();
 	m_read_lsn = lsn;
 
 	m_reader->BeginRead(m_readbuffer, m_read_lsn, 1);
@@ -110,96 +118,64 @@ int InputIsoFile::FinishRead3(u8* dst, uint mode)
 	if (m_current_lsn >= m_blocks)
 		return 0;
 
+	if (!FinishPendingRead())
+		return -1;
+	return FormatSector(dst, m_readbuffer, m_current_lsn, mode);
+}
+
+bool InputIsoFile::FinishPendingRead()
+{
 	if (m_read_inprogress)
 	{
-		const int ret = m_reader->FinishRead();
 		m_read_inprogress = false;
+		if (m_reader->FinishRead() != static_cast<int>(m_layout.block))
+			m_read_lsn = -1; // force retry, never reuse a partial sector
+	}
+	return m_read_lsn == m_current_lsn;
+}
 
-		if (ret != static_cast<int>(m_blocksize))
+int InputIsoFile::FormatSector(u8* dst, const u8* src, uint lsn, uint mode) const
+{
+	// Logical reads use the actual data position (Mode 1: 16, Mode 2: 24).
+	// Raw modes instead request fixed slices of the original main channel.
+	if (mode == CDVD_MODE_2048)
+	{
+		std::memcpy(dst, src + m_layout.payload, 2048);
+		return 0;
+	}
+	if (mode != CDVD_MODE_2352 && mode != CDVD_MODE_2340 && mode != CDVD_MODE_2328 &&
+		mode != CDVD_MODE_2368 && mode != CDVD_MODE_2448)
+		return -1;
+
+	const uint skip = mode == CDVD_MODE_2340 ? 12 : mode == CDVD_MODE_2328 ? 24 : 0;
+	const uint start = (m_layout.block == 2336 || m_layout.cooked_mode1) ? 16 : m_layout.block == 2048 ? 24 : 0;
+	const uint begin = std::max(skip, start);
+	const uint end = std::min(2352u, start + m_layout.block);
+	if (start > skip)
+	{
+		std::memset(dst, 0, start - skip);
+		if (m_type == ISOTYPE_CD && skip <= 12)
 		{
-			// A partial asynchronous sector read must not DMA a stale tail as if it were
-			// disc data. BeginRead2 always requests exactly one external block.
-			m_read_lsn = -1;
-			return -1;
+			if (skip == 0)
+				std::memset(dst + 1, 0xff, 10);
+			lsn_to_msf(dst + (12 - skip), lsn);
+			dst[15 - skip] = m_layout.cooked_mode1 ? 1 : 2;
 		}
 	}
+	std::memcpy(dst + (begin - skip), src + (begin - start), end - begin);
+	if (end < 2352)
+		std::memset(dst + (end - skip), 0, 2352 - end);
 
-	int _offset = 0;
-	int length = 0;
-
-	if (mode == CDVD_MODE_2448)
+	if (mode == CDVD_MODE_2448 && m_layout.block == 2448)
+		std::memcpy(dst + 2352, src + 2352, 96);
+	else if (mode == CDVD_MODE_2448 || mode == CDVD_MODE_2368)
 	{
-		// Cooked images cannot supply every raw main-channel byte. Make the portions
-		// they cannot supply deterministic before overlaying the data that exists.
-		std::memset(dst, 0, 2448);
-	}
-
-	switch (mode)
-	{
-		case CDVD_MODE_2448:
-			_offset = 0;
-			length = 2448;
-			break;
-		case CDVD_MODE_2368:
-			// The transfer buffer/API currently carries the 2352-byte main channel only. Treat
-			// mode 2368 as that main channel here; without a case the length calculation below can
-			// go negative for 2048-byte ISO images. The 16-byte suffix remains a documented gap.
-			// needs proper testing with CDDA images and CDDA-capable software.
-			_offset = 0;
-			length = 2352;
-			break;
-		case CDVD_MODE_2352:
-			_offset = 0;
-			length = 2352;
-			break;
-		case CDVD_MODE_2340:
-			_offset = 12;
-			length = 2340;
-			break;
-		case CDVD_MODE_2328:
-			_offset = 24;
-			length = 2328;
-			break;
-		case CDVD_MODE_2048:
-			_offset = 24;
-			length = 2048;
-			break;
-	}
-
-	int end1 = m_blockofs + m_blocksize;
-	int end2 = _offset + length;
-	int end = std::min(end1, end2);
-
-	int diff = m_blockofs - _offset;
-	int ndiff = 0;
-	if (diff > 0)
-	{
-		std::memset(dst, 0, diff);
-		_offset = m_blockofs;
-	}
-	else
-	{
-		ndiff = -diff;
-		diff = 0;
-	}
-
-	length = end - _offset;
-
-	std::memcpy(dst + diff, m_readbuffer + ndiff, length);
-
-	if (m_type == ISOTYPE_CD && diff >= 12)
-	{
-		lsn_to_msf(dst + diff - 12, m_current_lsn);
-		dst[diff - 9] = 2;
-	}
-
-	if (mode == CDVD_MODE_2448 && !HasSubchannelData())
-	{
-		// Images without a trailing P-W area still need a well-formed suffix. Use the
-		// same single-track formatted SubQ approximation exposed by ISOreadSubQ.
 		cdvdSubQ subq = {};
-		FormatSubQ(m_current_lsn, &subq);
-		cdvdWriteSubQ96(dst + 2352, subq);
+		FormatSubQ(lsn, &subq);
+		if (mode == CDVD_MODE_2368)
+			cdvdWriteSubQ16(dst + 2352, subq);
+		else
+			cdvdWriteSubQ96(dst + 2352, subq);
 	}
 
 	return 0;
@@ -218,11 +194,7 @@ InputIsoFile::~InputIsoFile()
 void InputIsoFile::_init()
 {
 	m_type = ISOTYPE_ILLEGAL;
-	m_flags = 0;
-
-	m_offset = 0;
-	m_blockofs = 0;
-	m_blocksize = 0;
+	m_layout = {};
 	m_blocks = 0;
 
 	m_read_inprogress = false;
@@ -260,7 +232,8 @@ bool InputIsoFile::Open(std::string srcfile, Error* error)
 	Console.WriteLn("  Image type  = %s", nameFromType(m_type));
 	//Console.WriteLn("  Fileparts   = %u", m_numparts); // Pointless print, it's 1 unless it says otherwise above
 	// PS5 port (vk-285-109): in the release log too, for CHD images (their layout decides these).
-	Console.WriteLn("  blocks = %u, offset = %d, blocksize = %u, blockoffset = %d", m_blocks, m_offset, m_blocksize, m_blockofs);
+	Console.WriteLn("  blocks = %u, offset = %u, blocksize = %u, payload = %u, PVD = %u",
+		m_blocks, m_layout.prefix, m_layout.block, m_layout.payload, m_layout.primary);
 
 	return true;
 }
@@ -286,72 +259,34 @@ bool InputIsoFile::IsOpened() const
 	return m_reader != nullptr;
 }
 
-bool InputIsoFile::tryIsoType(u32 size, u32 offset, u32 blockofs)
+bool InputIsoFile::Detect()
 {
-	u8 buf[2456];
-
-	m_blocksize = size;
-	m_offset = offset;
-	m_blockofs = blockofs;
-
-	m_reader->SetDataOffset(offset);
-	m_reader->SetBlockSize(size);
-
-	if (ReadSync(buf, 16) < 0)
+	if (m_reader->GetBlockCount() < 17)
 		return false;
 
-	if (strncmp((char*)(buf + 25), "CD001", 5)) // Not ISO 9660 compliant
+	u8 block[CD_FRAMESIZE_RAW];
+	const auto read = [&](const DiscLayout::Layout& layout) -> const u8* {
+		m_reader->SetDataOffset(layout.prefix);
+		m_reader->SetBlockSize(layout.block);
+		if (layout.primary >= m_reader->GetBlockCount() ||
+			m_reader->ReadSync(block, layout.primary, 1) != static_cast<int>(layout.block))
+			return nullptr;
+		return block + layout.payload;
+	};
+	if (DiscLayout::Detect(m_layout, m_reader->GetNativeBlockSize(), read, m_reader->GetTrackMetadata()))
+	{
+		const u8* pvd = block + m_layout.payload;
+		m_type = (m_reader->GetBlockCount() <= 452849 && (m_layout.block != 2048 || m_layout.cooked_mode1 ||
+			(pvd[166] == 0 && pvd[167] == 8))) ? ISOTYPE_CD : ISOTYPE_DVD;
+		return true;
+	}
+
+	// A failed decompression is not evidence of an audio disc.
+	if (!m_reader->GetLastReadError().empty() || m_reader->GetNativeBlockSize() == 2048)
 		return false;
-
-	m_type = (*(u16*)(buf + 190) == 2048) ? ISOTYPE_CD : ISOTYPE_DVD;
-
-	return true; // We can deal with this.
-}
-
-// based on florin's CDVDbin detection code :)
-// Parameter:
-//
-//
-// Returns true if the image is valid/known/supported, or false if not (type == ISOTYPE_ILLEGAL).
-bool InputIsoFile::Detect(bool readType)
-{
-	m_type = ISOTYPE_ILLEGAL;
-
-	// First sanity check: no sane CD image has less than 16 sectors, since that's what
-	// we need simply to contain a TOC.  So if the file size is not large enough to
-	// accommodate that, it is NOT a CD image --->
-
-	int sectors = m_reader->GetBlockCount();
-
-	if (sectors < 17)
-		return false;
-
-	m_blocks = 17;
-
-	if (tryIsoType(2048, 0, 24))
-		return true; // ISO 2048
-	if (tryIsoType(2336, 0, 16))
-		return true; // RAW 2336
-	if (tryIsoType(2352, 0, 0))
-		return true; // RAW 2352
-	if (tryIsoType(2448, 0, 0))
-		return true; // RAWQ 2448
-
-	if (tryIsoType(2048, 150 * 2048, 24))
-		return true; // NERO ISO 2048
-	if (tryIsoType(2352, 150 * 2048, 0))
-		return true; // NERO RAW 2352
-	if (tryIsoType(2448, 150 * 2048, 0))
-		return true; // NERO RAWQ 2448
-
-	m_offset = 0;
-	m_blocksize = CD_FRAMESIZE_RAW;
-	m_blockofs = 0;
+	m_layout = {2352, 24};
 	m_type = ISOTYPE_AUDIO;
-
-	m_reader->SetDataOffset(m_offset);
-	m_reader->SetBlockSize(m_blocksize);
-
-	//BUG: This also detects a memory-card-file as a valid Audio-CD ISO... -avih
+	m_reader->SetDataOffset(0);
+	m_reader->SetBlockSize(m_layout.block);
 	return true;
 }

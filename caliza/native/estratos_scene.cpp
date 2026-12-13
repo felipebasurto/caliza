@@ -1559,7 +1559,7 @@ private:
 		}
 		else if (m_mo.value_index != entry.option_index)
 		{
-			const int count = static_cast<int>(entry.options.size());
+			const int count = static_cast<int>(entry.option_count);
 			int step = entry.option_index > m_mo.value_index ? 1 : -1;
 			if (count > 2 && std::abs(entry.option_index - m_mo.value_index) > count / 2)
 				step = -step;
@@ -1988,12 +1988,13 @@ private:
 			const float center_w = center_h * 0.72f;
 			const float center_x = left + width * 0.5f;
 			const float center_y = body_top + center_h * 0.5f + S(12.0f);
-			constexpr int kSpan = 4;
-			float smooth_idx = Tween("fan:index", static_cast<float>(focused), 0.18f);
-			if (std::fabs(smooth_idx - static_cast<float>(focused)) > static_cast<float>(kSpan + 1))
+			constexpr int kSpan = UiModel::kFanSpan;
+			const float absolute_focus = static_cast<float>(m_view.first_tile + focused);
+			float smooth_idx = Tween("fan:index", absolute_focus, 0.18f);
+			if (std::fabs(smooth_idx - absolute_focus) > static_cast<float>(kSpan + 1))
 			{
-				m_mo.tweens["fan:index"] = {static_cast<float>(focused), static_cast<float>(focused), m_now, 0.18f, m_mo.screen_since, true};
-				smooth_idx = static_cast<float>(focused);
+				m_mo.tweens["fan:index"] = {absolute_focus, absolute_focus, m_now, 0.18f, m_mo.screen_since, true};
+				smooth_idx = absolute_focus;
 			}
 
 			const int n = static_cast<int>(m_view.tiles.size());
@@ -2008,7 +2009,7 @@ private:
 					if (idx < 0 || idx >= n)
 						continue;
 					const UiTile& tile = m_view.tiles[static_cast<size_t>(idx)];
-					const float rel = static_cast<float>(idx) - smooth_idx;
+					const float rel = static_cast<float>(m_view.first_tile + idx) - smooth_idx;
 					const float abs_rel = std::fabs(rel);
 					const float sc = std::max(0.46f, 1.0f - abs_rel * 0.15f);
 					const float tw = center_w * sc;
@@ -2281,7 +2282,7 @@ private:
 		const float chip_h = m_l.small * 1.9f;
 		const float chip_gap = S(10.0f);
 		bool chips = false;
-		if (entry->options.size() >= 2 && entry->options.size() <= 8)
+		if (entry->options.size() >= 2 && entry->options.size() <= UiEntry::kMaxOptionChips)
 		{
 			chips = true;
 			std::vector<int> current;
@@ -2365,7 +2366,7 @@ private:
 			if (entry->option_index >= 0)
 			{
 				Text(fe::icon::DpadRight, vx + S(12.0f), yy + m_l.body * 1.05f, m_l.body, kTextFaint);
-				Text(std::to_string(entry->option_index + 1) + " of " + std::to_string(entry->options.size()), x + w - pad,
+				Text(std::to_string(entry->option_index + 1) + " of " + std::to_string(entry->option_count), x + w - pad,
 					yy + m_l.body * 1.05f, m_l.small, kTextDim, 0.0f, 2);
 			}
 			yy += m_l.body * 1.7f + S(10.0f);

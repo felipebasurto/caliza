@@ -6,6 +6,7 @@
 # Ronda 9: added verified RADV, microVU, paraLLEl-GS, GSDeviceVK, and PS4 runtime hot paths; pruned 8 stale entries.
 _Z15vifTransferLoopILi1EEvRPj
 _Z13vif1Interruptv
+_ZN9VU_Thread14VifUnpackWholeER9vifStructR12VIFregistersPKh
 _ZN9VU_Thread9VifUnpackER9vifStructR12VIFregistersPKhj
 _ZN10isa_native7spu2MixEv
 _Z20_cpuEventTest_Sharedv
@@ -13,7 +14,9 @@ _Z14vifUnpackSetupILi1EEvPKj
 _Z12VIF1transferPjib
 _ZN9VU_Thread12ReserveSpaceEi
 _Z10nVifUnpackILi1EEiPKh
-_ZN8Gif_Unit20TransferGSPacketDataE17GIF_TRANSFER_TYPEPhjb
+_ZN8Gif_Unit20TransferGSPacketDataE17GIF_TRANSFER_TYPEPhjbb
+_Z11mVU_XGKICK_j
+_ZN9VU_Thread17ExecuteRingBufferEv
 _Z13vifCode_MSCNTILi1EEiiPKj
 _ZN8Gif_Unit7ExecuteEbb
 _Z14vifCode_UnpackILi1EEiiPKj
@@ -22,7 +25,6 @@ _ZN9VU_Thread9ExecuteVUEjjjj
 _ZN5DMACh8transferEPKcP8tDMA_TAG
 _Z23hwDmacSrcChainWithStackR5DMAChi
 _ZN6V_Core8DoReverbE11StereoOut32
-_ZN9VU_Thread15Get_MTVUChangesEv
 _Z13vifCode_MSCALILi1EEiiPKj
 _Z13vifCode_STModILi1EEiiPKj
 _Z12vu1ExecMicroj

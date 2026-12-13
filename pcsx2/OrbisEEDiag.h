@@ -55,6 +55,8 @@ struct alignas(64) OrbisDvifStats
 	std::atomic<u64> compiled{0};
 	std::atomic<u64> cache_hits{0};
 	std::atomic<u64> interp_fallbacks{0};
+	std::atomic<u64> packed_hits{0};
+	std::atomic<u64> packed_misses{0};
 };
 extern OrbisDvifStats g_orbis_dvif_stats[2];
 // vk-285-126: the EE recompiler's wait-loop rule also trusts a register loaded through a base the loop never writes

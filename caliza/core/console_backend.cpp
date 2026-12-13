@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "console_backend.h"
+#include "catalog_model.h"
 #include "settings_projection.h"
 
 #include <algorithm>
@@ -16,7 +17,9 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <thread>
+#include <unordered_map>
 
 namespace caliza
 {
@@ -71,6 +74,32 @@ std::string StemOf(const std::string& file)
 {
 	const size_t dot = file.find_last_of('.');
 	return dot == std::string::npos ? file : file.substr(0, dot);
+}
+
+bool IsMountableImage(const GameEntry& game)
+{
+	return game.can_launch && !game.damaged && !catalog::IsElfName(game.file);
+}
+
+// Older native selections used a stem without an extension. Accept one only
+// if it resolves unambiguously. The companion stores the complete filename.
+const GameEntry* BoundImage(const Snapshot& snapshot, const std::string& wanted)
+{
+	const GameEntry* found = nullptr;
+	int rank = 0;
+	for (const auto& game : snapshot.games)
+	{
+		if (!IsMountableImage(game))
+			continue;
+		if (game.path == wanted)
+			return &game;
+		const int score = game.file == wanted ? 2 : StemOf(game.file) == wanted ? 1 : 0;
+		if (!score || score < rank)
+			continue;
+		found = score == rank ? nullptr : &game;
+		rank = score;
+	}
+	return found;
 }
 
 bool TruthyText(const std::string& value)
@@ -248,9 +277,9 @@ public:
 		return out;
 	}
 
-	Snapshot GetSnapshot()
+	bool RefreshSnapshot(Snapshot& out)
 	{
-		Snapshot out = m_storage->GetSnapshot();
+		const bool storage_changed = m_storage->RefreshSnapshot(out);
 		bool sync_refresh = false;
 		bool wake_worker = false;
 		{
@@ -272,28 +301,45 @@ public:
 		else if (wake_worker)
 			m_cv.notify_one();
 		ConsoleOverlay overlay;
+		Revision high_water;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
+			high_water = m_event_revision_high_water;
+			if (!storage_changed && out.projection_revision == m_overlay.revision)
+			{
+				if (out.revision >= high_water)
+					return false;
+				out.revision = high_water;
+				return true;
+			}
 			overlay = m_overlay;
 		}
+		// Without a panel hook the storage diagnostic is the fallback after a projection error.
+		if (!storage_changed && !m_options.hooks.web_panel_url)
+			out = m_storage->GetSnapshot();
+		const Revision base = storage_changed ? out.revision : out.storage_revision;
 		out.product = "Caliza";
 		if (!m_options.build_tag.empty())
 			out.build_tag = m_options.build_tag;
-		out.bios = overlay.bios;
-		out.vm = overlay.vm;
-		out.settings = overlay.settings;
-		out.controls = overlay.controls;
-		out.memory_cards = overlay.memory_cards;
+		out.bios = std::move(overlay.bios);
+		out.vm = std::move(overlay.vm);
+		out.settings = std::move(overlay.settings);
+		out.controls = std::move(overlay.controls);
+		out.memory_cards = std::move(overlay.memory_cards);
 		out.accessibility = overlay.accessibility;
-		out.continue_game_id = overlay.continue_game_id;
-		out.continue_valid = !overlay.continue_game_id.empty();
+		out.continue_game_id = std::move(overlay.continue_game_id);
+		out.continue_valid = !out.continue_game_id.empty();
 		out.pause_trigger_chosen = overlay.pause_trigger_chosen;
-		out.selected_game_id = overlay.selected_game_id;
-		out.operations = overlay.operations;
-		out.texture_packs = overlay.texture_packs;
-		out.game_patches = overlay.game_patches;
+		out.selected_game_id = std::move(overlay.selected_game_id);
+		out.operations = std::move(overlay.operations);
+		out.texture_packs = std::move(overlay.texture_packs);
+		out.game_patches = std::move(overlay.game_patches);
 		if (!overlay.projection_problem.empty())
+		{
 			out.diagnostics.console_status = overlay.projection_problem;
+			out.diagnostics.web_panel_url.clear();
+			out.diagnostics.web_panel_connected = false;
+		}
 		else if (m_options.hooks.web_panel_url)
 		{
 			out.diagnostics.web_panel_url =
@@ -301,13 +347,9 @@ public:
 			out.diagnostics.web_panel_connected = !out.diagnostics.web_panel_url.empty();
 			out.diagnostics.console_status = out.diagnostics.web_panel_connected ? "companion panel available" : "companion panel unavailable";
 		}
-		uint64_t high_water = 0;
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			high_water = m_event_revision_high_water;
-		}
-		out.revision = std::max(out.revision + overlay.revision, high_water);
-		return out;
+		out.projection_revision = overlay.revision;
+		out.revision = std::max(base + overlay.revision, high_water);
+		return true;
 	}
 
 	FolderListing BrowseFolder(const std::string& path, const std::string& filter, uint32_t offset, uint32_t limit)
@@ -321,7 +363,7 @@ public:
 		if (!m_launch_pending)
 			return false;
 		if (out)
-			*out = m_launch_request;
+			*out = std::move(m_launch_request);
 		m_launch_pending = false;
 		m_launch_request = {};
 		return true;
@@ -432,6 +474,9 @@ private:
 		for (const CommandEvent& inner : events)
 		{
 			const bool terminal_event = inner.status == CommandStatus::Succeeded || inner.status == CommandStatus::Failed || inner.status == CommandStatus::Cancelled;
+			if (inner.status == CommandStatus::Succeeded && m_options.hooks.scan_completed &&
+				(inner.type == CommandType::RescanAll || inner.type == CommandType::ScanSource))
+				m_options.hooks.scan_completed(m_storage->GetSnapshot().games);
 			if (target != 0 && inner.command == target)
 			{
 				if (inner.status == CommandStatus::Running && saw_running)
@@ -675,8 +720,11 @@ private:
 		}
 		if (!m_options.hooks.edit_settings_file(path, mutations, summary, error))
 			return false;
-		SyncFolderProjection();
-		RefreshProjection(true);
+		// A per-game edit cannot change library roots. Don't wait for storage
+		// commands or the projection lock inside a graphics settings transaction.
+		if (path == m_options.global_settings_path)
+			SyncFolderProjection();
+		// WorkerMain publishes one projection before emitting the command completion.
 		return true;
 	}
 
@@ -864,14 +912,11 @@ private:
 		return settings::RendererKindForIniValues(caliza_value, numeric_value);
 	}
 
-	settings::RendererKind EffectiveRendererForPath(const std::string& path, ConsoleSettingScope scope)
+	settings::SettingValues ManualFixSettings(const std::string& serial) const
 	{
-		settings::DocumentState global_doc, own_doc;
-		std::string error;
-		ReadSettingsDocument(m_options.global_settings_path, &global_doc, &error);
-		if (scope == ConsoleSettingScope::Game)
-			ReadSettingsDocument(path, &own_doc, &error);
-		return EffectiveRenderer(own_doc, global_doc);
+		if (serial.empty() || !m_options.hooks.manual_fix_settings)
+			return {};
+		return m_options.hooks.manual_fix_settings(serial);
 	}
 
 	const GameEntry* FindGameInSnapshot(const std::string& key, Snapshot* snapshot)
@@ -1054,6 +1099,7 @@ private:
 		mutations.push_back(mutation);
 
 		std::string path = m_options.global_settings_path;
+		std::string serial;
 		if (ref.scope == ConsoleSettingScope::Game)
 		{
 			Snapshot snapshot;
@@ -1061,11 +1107,28 @@ private:
 			if (!game)
 				return Failure("the game settings layer was not found in the catalog");
 			path = GameSettingsPath(*game);
+			serial = game->serial;
 		}
-		const settings::RendererKind renderer = EffectiveRendererForPath(path, ref.scope);
+
+		std::unique_lock<std::recursive_mutex> transaction;
+		if (ref.scope == ConsoleSettingScope::Game && m_options.hooks.settings_mutex)
+			transaction = std::unique_lock<std::recursive_mutex>(*m_options.hooks.settings_mutex);
+		settings::DocumentState global_doc, own_doc;
+		std::string read_error;
+		ReadSettingsDocument(m_options.global_settings_path, &global_doc, &read_error);
+		if (ref.scope == ConsoleSettingScope::Game)
+			ReadSettingsDocument(path, &own_doc, &read_error);
+		const settings::RendererKind renderer = EffectiveRenderer(own_doc, global_doc);
 		if (!settings::HasRenderer(ref.def->renderer_mask, settings::RendererMaskFor(renderer)))
 			return Failure(ref.def->id + " does not apply to the active renderer (" + settings::RendererKindName(renderer) + ")");
-		if (ref.def->id == "display.upscale-multiplier")
+		if (ref.def->manual_hardware_fix || ref.def->manual_hardware_fix_master)
+		{
+			mutations.clear();
+			for (const auto& [key, value] : settings::ManualFixWrites(*ref.def, mutation.value, own_doc.values,
+				global_doc.values, ManualFixSettings(serial)))
+				mutations.push_back({settings::Mutation::Kind::Set, key, value});
+		}
+		else if (ref.def->id == "display.upscale-multiplier")
 		{
 			settings::ResolutionWrite write;
 			std::string translate_error;
@@ -1096,11 +1159,8 @@ private:
 		}
 		else if (mutation.kind == settings::Mutation::Kind::CheatOff)
 		{
-			settings::DocumentState cur_doc;
-			std::string ignored;
-			ReadSettingsDocument(path, &cur_doc, &ignored);
 			bool any_remaining = false;
-			for (const std::string& name : cur_doc.cheats)
+			for (const std::string& name : (ref.scope == ConsoleSettingScope::Game ? own_doc : global_doc).cheats)
 				if (name != mutation.key)
 					any_remaining = true;
 			if (!any_remaining)
@@ -1182,7 +1242,6 @@ private:
 		std::string summary, error;
 		if (!m_options.hooks.apply_recommended(path, preset_id, &summary, &error))
 			return Failure(error);
-		RefreshProjection(true);
 		return Success("recommended settings applied" + (summary.empty() ? std::string() : ": " + summary));
 	}
 
@@ -1233,7 +1292,6 @@ private:
 			if (!assigned.succeeded)
 				return assigned;
 		}
-		RefreshProjection(true);
 		return Success("memory card created: " + created);
 	}
 
@@ -1373,7 +1431,6 @@ private:
 			return Failure(error);
 		if (!m_options.hooks.fetch_online_patches(*game, &error))
 			return Failure(error.empty() ? "the patch service is already busy or unavailable" : error);
-		RefreshProjection(true);
 		return Success("patch and cheat lookup queued");
 	}
 
@@ -1393,16 +1450,14 @@ private:
 		}
 		else
 		{
-			const Snapshot snapshot = m_storage->GetSnapshot();
-			for (const GameEntry& game : snapshot.games)
-				if (!game.serial.empty())
-					targets.push_back(game);
+			targets = m_storage->GetSnapshot().games;
+			targets.erase(std::remove_if(targets.begin(), targets.end(),
+				[](const GameEntry& game) { return game.serial.empty(); }), targets.end());
 			if (targets.empty())
 				return Failure("no games with a recognized serial in the library yet");
 		}
 		if (!m_options.hooks.download_covers(targets, &error))
 			return Failure(error.empty() ? "the cover download service is already busy or unavailable" : error);
-		RefreshProjection(true);
 		return Success(targets.size() == 1 ? "cover download queued" : "cover downloads queued");
 	}
 
@@ -1413,7 +1468,6 @@ private:
 		std::string error;
 		if (!m_options.hooks.retry_texture_pack_catalog(&error))
 			return Failure(error.empty() ? "the texture pack catalog service is unavailable" : error);
-		RefreshProjection(true);
 		return Success("texture pack catalog lookup queued");
 	}
 
@@ -1428,7 +1482,6 @@ private:
 			return Failure(error);
 		if (!m_options.hooks.download_texture_pack(*game, command.number, command.value, &error))
 			return Failure(error.empty() ? "the texture pack service could not start" : error);
-		RefreshProjection(true);
 		return Success("texture pack download queued");
 	}
 
@@ -1443,7 +1496,6 @@ private:
 			return Failure(error);
 		if (!m_options.hooks.import_texture_pack(*game, command.path, &error))
 			return Failure(error.empty() ? "Choose a readable ZIP or RAR archive" : error);
-		RefreshProjection(true);
 		return Success("texture pack import queued");
 	}
 
@@ -1458,7 +1510,6 @@ private:
 			return Failure(error);
 		if (!m_options.hooks.cancel_texture_pack(*game, &error))
 			return Failure(error.empty() ? "no texture pack download can be cancelled now" : error);
-		RefreshProjection(true);
 		return Success("texture pack download cancellation requested");
 	}
 
@@ -1473,7 +1524,6 @@ private:
 			return Failure(error);
 		if (!m_options.hooks.delete_texture_pack(*game, &error))
 			return Failure(error.empty() ? "no installed texture pack can be removed now" : error);
-		RefreshProjection(true);
 		return Success("texture pack removal requested");
 	}
 
@@ -1549,16 +1599,46 @@ private:
 		request.path = game->path;
 		request.title = game->title;
 		request.serial = game->serial;
+		request.disc_paths = game->disc_paths;
+		const bool executable = catalog::IsElfName(game->file);
+		if (!executable && request.disc_paths.empty())
+			request.disc_paths.push_back(game->path);
+		settings::DocumentState bindings;
+		ReadSettingsDocument(executable ? GameSettingsPath(*game) : m_options.global_settings_path, &bindings, nullptr);
+		if (const auto* wanted = settings::FindValue(bindings, executable ? "Caliza/ElfDisc" : "Caliza/CheatDisc");
+			wanted && !wanted->empty())
+		{
+			if (const auto* image = BoundImage(snapshot, *wanted))
+			{
+				request.bound_disc_path = image->path;
+				if (executable)
+					request.disc_paths = image->disc_paths;
+			}
+		}
 		const std::string mode = LowerCopy(command.value);
-		request.smart_tune = mode.find("smart_tune") != std::string::npos || mode.find("smart-tune") != std::string::npos;
+		request.smart_tune = mode == "mode=smart_tune" || mode == "mode=smart-tune" ||
+			mode == "smart_tune" || mode == "smart-tune";
 		if (command.value.compare(0, 6, "state=") == 0)
+		{
 			request.save_state_path = command.value.substr(6);
+			if (request.save_state_path.empty())
+				return Failure("the resume state is missing");
+			if (request.save_state_path == game->autosave_path && !game->autosave_disc_path.empty())
+			{
+				const auto& disc = game->autosave_disc_path;
+				if (std::find(request.disc_paths.begin(), request.disc_paths.end(), disc) == request.disc_paths.end())
+					return Failure("the resume disc is no longer in the set; rescan the library");
+				request.resume_disc_path = disc;
+			}
+			else if (request.disc_paths.size() > 1 && request.save_state_path != game->autosave_path)
+				return Failure("the resume state changed; select it again");
+		}
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			if (m_launch_pending)
 				return Failure("another launch request is waiting for shell handoff");
 			request.command = 0; // filled by the caller-visible event id only for diagnostics; ownership is still singular
-			m_launch_request = request;
+			m_launch_request = std::move(request);
 			m_launch_pending = true;
 			m_overlay.vm.state = VmState::Starting;
 			m_overlay.vm.game_id = game->id;
@@ -1668,7 +1748,6 @@ private:
 			std::lock_guard<std::mutex> lock(m_selection_mutex);
 			m_selected_game_id = key;
 		}
-		RefreshProjection(true);
 		return Success(key.empty() ? "global settings scope selected" : "game settings scope selected");
 	}
 
@@ -1689,8 +1768,7 @@ private:
 		projection.renderer = EffectiveRenderer(settings::DocumentState(), global_doc);
 		for (const auto& kv : global_doc.values)
 			projection.values[kv.first] = kv.second;
-		const std::vector<SettingCategory> global_settings = settings::ProjectSettings(projection);
-		out.settings = global_settings;
+		out.settings = settings::ProjectSettings(projection);
 		projection.scope = settings::ScopeMask::Game;
 		projection.base_values = projection.values;
 		projection.renderer = EffectiveRenderer(settings::DocumentState(), global_doc);
@@ -1715,10 +1793,11 @@ private:
 					category_it->items.push_back(game_item);
 			}
 		}
+		// Selectors, game overrides and Continue must see the same scan, even during discovery.
+		const Snapshot catalog = m_storage->GetSnapshot();
 		const std::string selected_game_key = SelectedGameId();
 		if (!selected_game_key.empty())
 		{
-			const Snapshot catalog = m_storage->GetSnapshot();
 			const GameEntry* selected_game = nullptr;
 			for (const GameEntry& game : catalog.games)
 				if (game.id == selected_game_key || game.path == selected_game_key || game.file == selected_game_key)
@@ -1739,6 +1818,9 @@ private:
 					selected_projection.base_values[kv.first] = kv.second;
 				for (const auto& kv : game_doc.values)
 					selected_projection.values[kv.first] = kv.second;
+				if (selected_projection.renderer == settings::RendererKind::VulkanHW)
+					for (const auto& fix : ManualFixSettings(selected_game->serial))
+						selected_projection.game_fixes.insert(fix);
 				std::vector<SettingCategory> scoped_settings = settings::ProjectSettings(selected_projection);
 				settings::ProjectionOptions inherited_global_projection;
 				inherited_global_projection.scope = settings::ScopeMask::Global;
@@ -1791,6 +1873,7 @@ private:
 			}
 		}
 
+		std::unordered_map<std::string_view, size_t> image_names;
 		for (SettingCategory& category : out.settings)
 		{
 			for (SettingItem& item : category.items)
@@ -1806,10 +1889,24 @@ private:
 				if (dynamic.empty() && (def->id == "discs.cheat-disc-image" || def->id == "discs.elf-disc-image"))
 				{
 					// Catalog-backed selectors use the scan worker's entries, never a synchronous scan on the UI thread.
-					const Snapshot catalog = m_storage->GetSnapshot();
-					dynamic.push_back({"", def->id == "discs.elf-disc-image" ? "No disc" : "None"});
+					item.choices.clear();
+					item.choices.reserve(catalog.games.size() + 1);
+					item.choices.push_back({"", def->id == "discs.elf-disc-image" ? "No disc" : "None"});
+					if (image_names.empty())
+					{
+						image_names.reserve(catalog.games.size());
+						for (const GameEntry& game : catalog.games)
+							if (IsMountableImage(game))
+								++image_names[game.file];
+					}
 					for (const GameEntry& game : catalog.games)
-						dynamic.push_back({StemOf(game.file), game.title});
+					{
+						if (!IsMountableImage(game))
+							continue;
+						const bool duplicate = image_names.at(game.file) > 1;
+						item.choices.push_back({duplicate ? game.path : game.file, duplicate ? game.title + " · " + game.path : game.title});
+					}
+					continue;
 				}
 				item.choices.clear();
 				for (const settings::Choice& choice : dynamic)
@@ -1821,7 +1918,7 @@ private:
 		BuildAccessibility(global_doc, &out);
 		BuildMemoryCards(global_doc, &out);
 		BuildBios(&out);
-		BuildContinueState(&out);
+		BuildContinueState(&out, catalog);
 		if (m_options.hooks.service_operations)
 			out.operations = m_options.hooks.service_operations();
 		if (m_options.hooks.download_covers)
@@ -2054,7 +2151,7 @@ private:
 		out->bios = m_options.hooks.bios_status();
 	}
 
-	void BuildContinueState(ConsoleOverlay* out)
+	void BuildContinueState(ConsoleOverlay* out, const Snapshot& snapshot)
 	{
 		if (m_options.last_game_path.empty())
 			return;
@@ -2064,11 +2161,11 @@ private:
 											 storage::fs::ReadFile(m_options.last_game_path, &text, &error);
 		if (!ok)
 			return;
-		const std::string wanted = BaseName(settings::Trim(text));
-		const Snapshot snapshot = m_storage->GetSnapshot();
+		const std::string path = settings::Trim(text);
+		const std::string wanted = BaseName(path);
 		for (const GameEntry& game : snapshot.games)
 		{
-			if (game.file == wanted || game.path == settings::Trim(text))
+			if (game.file == wanted || game.path == path)
 			{
 				out->continue_game_id = game.id;
 				return;
@@ -2201,7 +2298,14 @@ ConsoleBackend::~ConsoleBackend() = default;
 
 Snapshot ConsoleBackend::GetSnapshot()
 {
-	return m_impl->GetSnapshot();
+	Snapshot result;
+	m_impl->RefreshSnapshot(result);
+	return result;
+}
+
+bool ConsoleBackend::RefreshSnapshot(Snapshot& current)
+{
+	return m_impl->RefreshSnapshot(current);
 }
 
 CommandId ConsoleBackend::Post(const Command& command)

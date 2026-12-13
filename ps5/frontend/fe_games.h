@@ -1,4 +1,4 @@
-// PS5 port frontend: the game list: disc images (.iso, .chd, .cso, .zso, and since 2026-10-08 .bin and .img, raw or plain),
+// PS5 port frontend: the game list: disc images (.iso, .chd, .cso, .zso, .bin, .img and single-track .mdf),
 // their serials (read from the disc's SYSTEM.CNF),
 // display titles made from Redump-style file names, and badges from the game's settings.
 //
@@ -33,8 +33,7 @@ struct GameInfo
 	bool hidden = false;
 };
 
-// A disc image's file name: .iso, (vk-285-108) .chd, (vk-285-113) .cso or .zso, (2026-10-08) .bin or .img, in any case,
-// not hidden. ScanGames leaves out a .bin or .img under 16 MB or without an ISO 9660 volume (an audio track).
+// ScanGames leaves out raw .bin, .img and .mdf images under 16 MiB or without an ISO 9660 volume.
 bool IsDiscImageName(const char* name);
 // 2026-10-08: an .elf (a PS2 executable). ScanGames lists one whose first bytes are an ELF header; it has no serial.
 bool IsElfName(const char* name);
@@ -77,7 +76,8 @@ void MakeTitle(const std::string& stem, std::string& title, std::string& region,
 // gives `g` the database's English name (and its region when the file name has none) unless the title made
 // from the file name already holds that name (a Redump-style file name keeps its own spelling, region and
 // language tags). False when nothing changed. Read once, on first use; an empty path reads none.
-void SetGameDbFile(const std::string& path);
+// PS4 fills absent serials from the package. Tests can supply a local package path.
+void SetGameDbFile(const std::string& path, const std::string& packaged = {});
 bool ApplyGameDbTitle(GameInfo& g);
 // 2026-10-08 (AI-assisted): the database's hardware-renderer fixes for a serial (its gsHWFixes, "nativeScaling" -> 3), in
 // the file's order; none when the serial isn't there or no database file is set. Fixes whose value is a function's name

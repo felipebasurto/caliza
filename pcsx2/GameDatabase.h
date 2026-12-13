@@ -62,6 +62,7 @@ namespace GameDatabaseSchema
 		EstimateTextureRegion,
 		DrawBuffering,
 		RewriteLargeST,
+		TargetPageRearranging,
 		PCRTCOffsets,
 		PCRTCOverscan,
 

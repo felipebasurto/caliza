@@ -394,7 +394,7 @@ public:
 		void Add(Source* s, const GIFRegTEX0& TEX0);
 		void SwapTexture(GSTexture* old_tex, GSTexture* new_tex);
 		void RemoveAll();
-		void RemoveAt(Source* s);
+		void RemoveAt(Source* s, bool delete_source = true);
 	};
 
 	struct TargetHeightElem
@@ -553,6 +553,7 @@ public:
 
 	Target* FindTargetOverlap(Target* target, int type, int psm);
 	void CombineAlignedInsideTargets(Target* target, GSTextureCache::Source* src = nullptr);
+	bool RearrangeTarget(Target* target, u32 new_pitch, Source* current = nullptr);
 
 private:
 	Target* ProcessTargetAfterLookup(RescaleHelper& rescaler, Target* dst, GIFRegTEX0 TEX0, const GSVector2i& size, int type,
@@ -572,7 +573,7 @@ public:
 		const GSVector4i draw_rc = GSVector4i::zero(), bool is_shuffle = false, bool possible_clear = false, bool preserve_scale = false, GSTextureCache::Source* src = nullptr, GSTextureCache::Target* ds = nullptr, int offset = -1);
 
 	/// Looks up a target in the cache, and only returns it if the BP/BW match exactly.
-	Target* GetExactTarget(u32 BP, u32 BW, int type, u32 end_bp);
+	Target* GetExactTarget(u32 BP, u32 BW, int type, u32 end_bp, bool allow_rearrange = false);
 	Target* GetTargetWithSharedBits(u32 BP, u32 PSM) const;
 	Target* FindOverlappingTarget(GSTextureCache::Target* target) const;
 	Target* FindOverlappingTarget(u32 BP, u32 end_bp) const;

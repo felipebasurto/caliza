@@ -263,45 +263,20 @@ void PadGuitar::Set(u32 index, float value)
 		return;
 	}
 
-	// The whammy bar is a special kind of weird in that rather than resting at 0 and going to 255,
-	// they chose to rest it at 127 like a normal analog, but then also make its full press 0, as if
-	// it were the negative Y component of a normal analog. Fun!
+	// The host supplies a positive half-axis. Apply the deadzone before
+	// encoding it as a negative Y deflection (127 at rest, 0 fully pressed).
 	if (index == Inputs::WHAMMY)
 	{
-		this->whammy = static_cast<u8>(std::clamp(127 - (value * this->whammyAxisScale) * 255.0f, 0.0f, 127.0f));
-
-		if (this->whammyDeadzone > 0.0f)
-		{
-			// Whammy has a range of 0x7f to 0x00, since it is only half of an axis with no ability to go the
-			// other direction. So whatever we get in, we basically need to cut half of that off in order to
-			// figure out where our deadzone truly lives. I think.
-			const float whammyF = (static_cast<float>(this->whammy - 127.0f) / 127.0f);
-
-			if (whammyF != 0.0f && whammyF <= this->whammyDeadzone)
-			{
-				this->whammy = 0x7f;
-			}
-		}
+		const float scaled = value * whammyAxisScale;
+		const float amount = scaled > whammyDeadzone ? std::clamp(scaled, 0.0f, 1.0f) : 0.0f;
+		rawInputs[index] = static_cast<u8>(amount * 255.0f);
+		whammy = static_cast<u8>((1.0f - amount) * Pad::ANALOG_NEUTRAL_POSITION + 0.5f);
 	}
 	else
 	{
 		// Don't affect L2/R2, since they are analog on most pads.
 		const float dzValue = (value < this->buttonDeadzone) ? 0.0f : value;
 		this->rawInputs[index] = static_cast<u8>(std::clamp(dzValue * 255.0f, 0.0f, 255.0f));
-
-		// Since we reordered the buttons for better UI, we need to remap them here.
-		static constexpr std::array<u8, Inputs::LENGTH> bitmaskMapping = {{
-			12, // STRUM_UP
-			14, // STRUM_DOWN
-			8, // SELECT
-			11, // START
-			1, // GREEN
-			5, // RED
-			4, // YELLOW
-			6, // BLUE
-			7, // ORANGE
-			0 // TILT
-		}};
 
 		if (dzValue > 0.0f)
 		{

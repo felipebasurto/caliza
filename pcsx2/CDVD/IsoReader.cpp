@@ -57,10 +57,10 @@ bool IsoReader::ReadPVD(Error* error)
 		const ISOVolumeDescriptorHeader* header = reinterpret_cast<ISOVolumeDescriptorHeader*>(buffer);
 		if (std::memcmp(header->standard_identifier, "CD001", 5) != 0)
 			continue;
-		else if (header->type_code != 1)
-			continue;
 		else if (header->type_code == 255)
 			break;
+		else if (header->type_code != 1)
+			continue;
 
 		std::memcpy(&m_pvd, buffer, sizeof(ISOPrimaryVolumeDescriptor));
 		DevCon.WriteLn(fmt::format("ISOReader: PVD found at index {}", i));

@@ -3536,6 +3536,18 @@ ORBIS_M2(0);
 				TryGSMemClear(frame_masked, false, false, 0, z_masked, false, false, 0);
 			}
 		}
+		else if (GSConfig.UserHacks_TargetPageRearranging)
+		{
+			// Local memory is already clear. Don't create a new target for a
+			// zero draw that would cover a differently pitched framebuffer.
+			no_rt |= is_zero_color_clear && !preserve_rt_color && (no_rt || !g_texture_cache->GetTargetWithSharedBits(m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.PSM));
+			no_ds |= is_zero_depth_clear && !preserve_depth && (no_ds || !g_texture_cache->GetTargetWithSharedBits(m_cached_ctx.ZBUF.Block(), m_cached_ctx.ZBUF.PSM));
+			if (no_rt && no_ds)
+			{
+				CleanupDraw(false);
+				return;
+			}
+		}
 	}
 
 	GIFRegTEX0 TEX0 = {};
@@ -4862,6 +4874,8 @@ ORBIS_M2(0);
 			if (FRAME_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy))
 			{
 				FRAME_TEX0.TBP0 = rt->m_TEX0.TBP0;
+				if (GSConfig.UserHacks_TargetPageRearranging && FRAME_TEX0.TBW != rt->m_TEX0.TBW)
+					g_texture_cache->RearrangeTarget(rt, FRAME_TEX0.TBW, src);
 				rt->m_TEX0 = FRAME_TEX0;
 			}
 
@@ -4872,12 +4886,16 @@ ORBIS_M2(0);
 				rt->ResizeValidity(new_valid_width);
 			}
 		}
+		else if (GSConfig.UserHacks_TargetPageRearranging && !m_in_target_draw && rt && is_possible_mem_clear)
+			g_texture_cache->RearrangeTarget(rt, FRAME_TEX0.TBW, src);
 
 		if (ds && (!is_possible_mem_clear || ds->m_TEX0.PSM != ZBUF_TEX0.PSM || (rt && ds->m_TEX0.TBW != rt->m_TEX0.TBW)) && !m_in_target_draw)
 		{
 			if (ZBUF_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy))
 			{
 				ZBUF_TEX0.TBP0 = ds->m_TEX0.TBP0;
+				if (GSConfig.UserHacks_TargetPageRearranging && ZBUF_TEX0.TBW != ds->m_TEX0.TBW)
+					g_texture_cache->RearrangeTarget(ds, ZBUF_TEX0.TBW, src);
 				ds->m_TEX0 = ZBUF_TEX0;
 			}
 			if (valid_width_change)
@@ -4887,6 +4905,8 @@ ORBIS_M2(0);
 				ds->ResizeValidity(new_valid_width);
 			}
 		}
+		else if (GSConfig.UserHacks_TargetPageRearranging && !m_in_target_draw && ds && is_possible_mem_clear)
+			g_texture_cache->RearrangeTarget(ds, ZBUF_TEX0.TBW, src);
 
 		if (rt)
 			g_texture_cache->CombineAlignedInsideTargets(rt, src);
@@ -4900,14 +4920,28 @@ ORBIS_M2(0);
 		if (rt)
 		{
 			const bool update_fbw = (FRAME_TEX0.TBW != rt->m_TEX0.TBW || rt->m_TEX0.TBW == 1) && !m_in_target_draw && (m_channel_shuffle && src->m_target) && (!NeedsBlending() || IsOpaque() || m_context->ALPHA.IsBlack());
-			rt->m_TEX0.TBW = update_fbw ? ((src && src->m_from_target && src->m_from_target->m_32_bits_fmt) ? src->m_from_target->m_TEX0.TBW : FRAME_TEX0.TBW) : std::max(rt->m_TEX0.TBW, FRAME_TEX0.TBW);
+			const u32 pitch = update_fbw ? ((src && src->m_from_target && src->m_from_target->m_32_bits_fmt) ? src->m_from_target->m_TEX0.TBW : FRAME_TEX0.TBW) : std::max(rt->m_TEX0.TBW, FRAME_TEX0.TBW);
+			if (GSConfig.UserHacks_TargetPageRearranging && update_fbw && pitch != rt->m_TEX0.TBW)
+				g_texture_cache->RearrangeTarget(rt, pitch, src);
+			rt->m_TEX0.TBW = pitch;
 			rt->m_TEX0.PSM = FRAME_TEX0.PSM;
 		}
 		if (ds)
 		{
+			if (GSConfig.UserHacks_TargetPageRearranging && !m_in_target_draw && ZBUF_TEX0.TBW != ds->m_TEX0.TBW)
+				g_texture_cache->RearrangeTarget(ds, ZBUF_TEX0.TBW, src);
 			ds->m_TEX0.TBW = std::max(ds->m_TEX0.TBW, ZBUF_TEX0.TBW);
 			ds->m_TEX0.PSM = ZBUF_TEX0.PSM;
 		}
+	}
+	else if (GSConfig.UserHacks_TargetPageRearranging && !m_in_target_draw && rt && FRAME_TEX0.TBW > 1 &&
+		src && src->m_from_target && src->m_from_target->m_TEX0.TBP0 != rt->m_TEX0.TBP0 &&
+		src->m_from_target->m_TEX0.TBW != rt->m_TEX0.TBW &&
+		(FRAME_TEX0.TBW != rt->m_TEX0.TBW * 2 || src->m_from_target->m_TEX0.TBW == FRAME_TEX0.TBW))
+	{
+		g_texture_cache->RearrangeTarget(rt, FRAME_TEX0.TBW, src);
+		if (ds)
+			g_texture_cache->RearrangeTarget(ds, ZBUF_TEX0.TBW, src);
 	}
 
 	// Figure out which channels we're writing.
@@ -4981,11 +5015,29 @@ ORBIS_M2(0);
 		// Limit new size to 2048, the GS can't address more than this so may avoid some bugs/crashes.
 		GSVector2i ds_size = m_using_temp_z ? GSVector2i(g_texture_cache->GetTemporaryZ()->GetSize() / ds->m_scale) : (ds ? ds->m_unscaled_size : GSVector2i(0,0));
 
-		const int new_w = std::min(2048, std::max(new_size.x, std::max(rt ? rt->m_unscaled_size.x : 0, ds ? ds_size.x : 0)));
-		const int new_h = std::min(2048, std::max(new_size.y, std::max(rt ? rt->m_unscaled_size.y : 0, ds ? ds_size.y : 0)));
+		// A narrower pitch can stack existing GS pages beyond the draw
+		// coordinate limit. Retain those rows but don't enlarge a new draw.
+		const int old_w = std::max(rt ? rt->m_unscaled_size.x : 0, ds ? ds_size.x : 0);
+		const int old_h = std::max(rt ? rt->m_unscaled_size.y : 0, ds ? ds_size.y : 0);
+		const int new_w = GSConfig.UserHacks_TargetPageRearranging ? std::max(old_w, std::min(2048, new_size.x)) : std::min(2048, std::max(new_size.x, old_w));
+		const int new_h = GSConfig.UserHacks_TargetPageRearranging ? std::max(old_h, std::min(2048, new_size.y)) : std::min(2048, std::max(new_size.y, old_h));
 
 		const bool full_cover_clear = is_possible_mem_clear && GSLocalMemory::IsPageAligned(m_cached_ctx.FRAME.PSM, m_r) && m_r.x == 0 && m_r.y == 0 && !preserve_rt_rgb &&
 									  !IsPageCopy() && m_r.width() == (m_cached_ctx.FRAME.FBW * 64);
+
+		// A partial draw can expose an untouched strip of a repitched target.
+		// Preload that strip from GS memory instead of sampling a cleared area.
+		const auto preload_exposed_rows = [&](GSTextureCache::Target* target) {
+			if (!GSConfig.UserHacks_TargetPageRearranging || !GSConfig.PreloadFrameWithGSData || m_r.w <= target->m_valid.w)
+				return;
+			const GSVector4i dirty(std::min(target->m_valid.x, m_r.x), target->m_valid.w,
+				std::max(target->m_valid.z, m_r.z), m_r.w);
+			if (dirty.rintersect(m_r).eq(dirty))
+				return;
+			RGBAMask mask;
+			mask._u32 = GSUtil::GetChannelMask(target->m_TEX0.PSM);
+			g_texture_cache->AddDirtyRectTarget(target, dirty, target->m_TEX0.PSM, target->m_TEX0.TBW, mask);
+		};
 
 		if (rt)
 		{
@@ -5020,6 +5072,8 @@ ORBIS_M2(0);
 			if ((new_w > rt->m_unscaled_size.x || new_h > rt->m_unscaled_size.y) && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::InsideTargets)
 				merge_targets = true;
 
+			if (preserve_rt_color)
+				preload_exposed_rows(rt);
 			rt->ResizeTexture(new_w, new_h);
 
 			if (!m_texture_shuffle && !m_channel_shuffle)
@@ -5092,6 +5146,7 @@ ORBIS_M2(0);
 			if (ds->GetUnscaledWidth() != new_w || ds->GetUnscaledHeight() != new_h)
 				GL_INS("HW: Resize DS from %dx%d to %dx%d", ds->GetUnscaledWidth(), ds->GetUnscaledHeight(), new_w, new_h);
 
+			preload_exposed_rows(ds);
 			ds->ResizeTexture(new_w, new_h);
 
 

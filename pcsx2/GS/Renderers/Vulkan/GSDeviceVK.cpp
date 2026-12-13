@@ -2520,13 +2520,16 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 	submit_info.pCommandBuffers =
 		resources.init_buffer_used ? resources.command_buffers.data() : &resources.command_buffers[1];
 
+	// PCSX2 11acbbe0b3: a shared graphics/spin queue uses a barrier instead.
+	// No spin semaphore is created or waited on in that configuration.
+	const bool signal_spin = spin_cycles != 0 && !m_spin_queue_is_graphics_queue;
 	if (present_swap_chain)
 	{
 		submit_info.pWaitSemaphores = present_swap_chain->GetImageAvailableSemaphorePtr();
 		submit_info.waitSemaphoreCount = 1;
 		submit_info.pWaitDstStageMask = &wait_bits;
 
-		if (spin_cycles != 0)
+		if (signal_spin)
 		{
 			semas[0] = present_swap_chain->GetRenderingFinishedSemaphore();
 			semas[1] = m_spin_resources[m_current_frame].semaphore;
@@ -2539,7 +2542,7 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 			submit_info.signalSemaphoreCount = 1;
 		}
 	}
-	else if (spin_cycles != 0)
+	else if (signal_spin)
 	{
 		submit_info.signalSemaphoreCount = 1;
 		submit_info.pSignalSemaphores = &m_spin_resources[m_current_frame].semaphore;

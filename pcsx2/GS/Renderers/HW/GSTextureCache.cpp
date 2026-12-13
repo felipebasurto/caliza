@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GSTextureCache.h"
+#include "GSPageLayout.h"
 #include "GSTextureReplacements.h"
 #include "GSRendererHW.h"
 #include "GS/GSState.h"
@@ -1815,6 +1816,10 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 									continue;
 								else
 								{
+									if (GSConfig.UserHacks_TargetPageRearranging && bw > 1 && bw != t->m_TEX0.TBW &&
+										GSLocalMemory::m_psm[color_psm].trbpp > 8 &&
+										(r.z > static_cast<int>(t->m_TEX0.TBW * 64) || r.w > psm_s.pgs.y))
+										RearrangeTarget(t, bw);
 									tex_merge_rt = false;
 									break;
 								}
@@ -1832,6 +1837,12 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 					const u32 adj_bp = (end_block < t->m_TEX0.TBP0 && t->UnwrappedEndBlock() > GS_MAX_BLOCKS) ? (bp + GS_MAX_BLOCKS) : bp;
 					u32 rt_tbw = std::max(1U, t->m_TEX0.TBW);
 					u32 horz_page_offset = ((adj_bp - t->m_TEX0.TBP0) >> 5) % rt_tbw;
+					if (GSConfig.UserHacks_TargetPageRearranging && bw > 0 && bw != rt_tbw && GSLocalMemory::m_psm[color_psm].trbpp > 8 &&
+						(horz_page_offset * 64 + r.width() > rt_tbw * 64 || r.w > psm_s.pgs.y) && RearrangeTarget(t, bw))
+					{
+						rt_tbw = bw;
+						horz_page_offset = ((adj_bp - t->m_TEX0.TBP0) >> 5) % rt_tbw;
+					}
 
 					if (GSLocalMemory::m_psm[psm].bpp == GSLocalMemory::m_psm[t->m_TEX0.PSM].bpp && bw != rt_tbw && block_boundary_rect.height() > GSLocalMemory::m_psm[psm].pgs.y)
 						continue;
@@ -1911,7 +1922,8 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 						// If the sizing is completely wrong on the frame vs the source when reading from alpha then it's likely the target has 2 different sizes for rgb and alpha.
 						// This is just changing the target width for the rect translation, it has no bearing on the actual source read or the target itself.
 						// Hitman Blood Money is an example of this in the theatre.
-						rt_tbw = (possible_shuffle || bw == 1 || GSUtil::GetChannelMask(psm) != 0x8 || frame.FBW <= bw || frame.FBW == t->m_TEX0.TBW || bw == t->m_TEX0.TBW) ? t->m_TEX0.TBW : frame.FBW;
+						if (!GSConfig.UserHacks_TargetPageRearranging)
+							rt_tbw = (possible_shuffle || bw == 1 || GSUtil::GetChannelMask(psm) != 0x8 || frame.FBW <= bw || frame.FBW == t->m_TEX0.TBW || bw == t->m_TEX0.TBW) ? t->m_TEX0.TBW : frame.FBW;
 
 						const bool can_translate = CanTranslate(adj_bp, bw, src_psm, new_rect, t->m_TEX0.TBP0, t->m_TEX0.PSM, rt_tbw);
 						if (can_translate)
@@ -2534,7 +2546,7 @@ GSTextureCache::Target* GSTextureCache::LookupDrawTarget(GIFRegTEX0 TEX0, const 
 						can_use = !t->m_dirty.GetTotalRect(TEX0, size).rintersect(size_rect).eq(size_rect);
 					}
 				}
-				else if (type == RenderTarget && (fbmask == 0xffffff && !t->m_was_dst_matched && TEX0.TBW != t->m_TEX0.TBW))
+				else if (!GSConfig.UserHacks_TargetPageRearranging && type == RenderTarget && (fbmask == 0xffffff && !t->m_was_dst_matched && TEX0.TBW != t->m_TEX0.TBW))
 				{
 					// When returning to being matched with the Z buffer in width, we need to make sure the RGB is up to date as it could get used later (Hitman Contracts).
 					auto& rev_list = m_dst[1 - type];
@@ -2550,18 +2562,11 @@ GSTextureCache::Target* GSTextureCache::LookupDrawTarget(GIFRegTEX0 TEX0, const 
 						break;
 					}
 				}
-				// TODO: What might be a nicer solution than this, is to rearrange the targets to match the new layout, however this comes with some caviets:
-				// 1. They can draw wider than the FBW
-				// 2. The dirty+valid rects will need to also be rearranged
-				// 3. This could mean larger targets hanging around more
-				// 4. Sources which reference a target may become invalid and will need to be removed
-				// 5. Potential performance implications from additional render passes/copying
-				//
-				// But the bonuses are:
-				// 1. Rearranging the page layout will fix quite a few games which do this
-				// 2. Preserved data will be in the correct place (in most cases)
-				// 3. Less deleting sources/targets
-				// 4. We can basically do clears in hardware, if they aren't insane ones
+				if (GSConfig.UserHacks_TargetPageRearranging && can_use && TEX0.TBW != t->m_TEX0.TBW &&
+					!(is_shuffle && src && GSLocalMemory::m_psm[src->m_TEX0.PSM].trbpp == 8) &&
+					(min_rect.z > static_cast<int>(t->m_TEX0.TBW * 64) || min_rect.w > GSLocalMemory::m_psm[t->m_TEX0.PSM].pgs.y))
+					RearrangeTarget(t, TEX0.TBW, src);
+
 				bool dirtied_area = t->m_dirty.size() >= 1;
 
 				// Check it covers the whole area of the new draw
@@ -2624,6 +2629,10 @@ GSTextureCache::Target* GSTextureCache::LookupDrawTarget(GIFRegTEX0 TEX0, const 
 				}
 
 				const GSLocalMemory::psm_t& s_psm = GSLocalMemory::m_psm[TEX0.PSM];
+				if (GSConfig.UserHacks_TargetPageRearranging && TEX0.TBW != t->m_TEX0.TBW &&
+					(!is_shuffle || s_psm.bpp == 16) && t->Overlaps(bp, TEX0.TBW, TEX0.PSM, min_rect) &&
+					(min_rect.z > static_cast<int>(t->m_TEX0.TBW * 64) || min_rect.w > s_psm.pgs.y))
+					RearrangeTarget(t, TEX0.TBW, src);
 				const u32 widthpage_offset = (std::abs(static_cast<int>(bp - t->m_TEX0.TBP0)) >> 5) % std::max(t->m_TEX0.TBW, 1U);
 				const bool is_aligned_ok = widthpage_offset == 0 || ((min_rect.width() <= static_cast<int>((t->m_TEX0.TBW - widthpage_offset) * 64) && (t->m_TEX0.TBW == TEX0.TBW || TEX0.TBW == 1)) && bp >= t->m_TEX0.TBP0);
 				const bool no_target_or_newer = (!new_dst || ((GSState::s_n - new_dst->m_last_draw) < (GSState::s_n - t->m_last_draw)));
@@ -3174,7 +3183,8 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper& 
 			if (!is_shuffle || (is_shuffle && GSLocalMemory::m_psm[dst->m_TEX0.PSM].bpp == 16))
 			{
 				dst->m_TEX0.PSM = TEX0.PSM;
-				dst->m_TEX0.TBW = TEX0.TBW;
+				if (!GSConfig.UserHacks_TargetPageRearranging)
+					dst->m_TEX0.TBW = TEX0.TBW;
 			}
 		}
 		// LEGO Dome Racers does a copy to a target as 8bit in alpha only, this doesn't really work great for us, so let's make it 32bit with invalid RGB.
@@ -4022,6 +4032,8 @@ GSTextureCache::Target* GSTextureCache::LookupDisplayTarget(GIFRegTEX0 TEX0, con
 			}
 			dst = t;
 			GL_CACHE("TC: Lookup Frame %dx%d, perfect hit: (0x%x -> 0x%x %s)", size.x, size.y, bp, t->m_end_block, GSUtil::GetPSMName(TEX0.PSM));
+			if (GSConfig.UserHacks_TargetPageRearranging && t->m_TEX0.TBW != TEX0.TBW)
+				RearrangeTarget(t, TEX0.TBW);
 			if (size.x > 0 || size.y > 0)
 				ScaleTargetForDisplay(dst, TEX0, size.x, size.y);
 
@@ -4061,6 +4073,8 @@ GSTextureCache::Target* GSTextureCache::LookupDisplayTarget(GIFRegTEX0 TEX0, con
 				dst = t;
 				GL_CACHE("TC: Lookup Frame %dx%d, inclusive hit: (0x%x, took 0x%x -> 0x%x %s)", size.x, size.y, bp, t->m_TEX0.TBP0, t->m_end_block, GSUtil::GetPSMName(TEX0.PSM));
 
+				if (GSConfig.UserHacks_TargetPageRearranging && t->m_TEX0.TBW != TEX0.TBW)
+					RearrangeTarget(t, TEX0.TBW);
 				if (size.x > 0 || size.y > 0)
 					ScaleTargetForDisplay(dst, TEX0, size.x, size.y);
 
@@ -5380,8 +5394,9 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 	m_remembered_dst_bp = -1;
 
 	// Look for an exact match on the targets.
-	GSTextureCache::Target* src = GetExactTarget(SBP, SBW, spsm_s.depth ? DepthStencil : RenderTarget, SBP);
-	GSTextureCache::Target* dst = GetExactTarget(DBP, DBW, dpsm_s.depth ? DepthStencil : RenderTarget, DBP);
+	const bool rearrange = GSConfig.UserHacks_TargetPageRearranging;
+	GSTextureCache::Target* src = GetExactTarget(SBP, SBW, spsm_s.depth ? DepthStencil : RenderTarget, SBP, rearrange);
+	GSTextureCache::Target* dst = GetExactTarget(DBP, DBW, dpsm_s.depth ? DepthStencil : RenderTarget, DBP, rearrange);
 
 	if (alpha_only && (!dst || GSLocalMemory::m_psm[dst->m_TEX0.PSM].bpp != 32))
 		return false;
@@ -5396,7 +5411,7 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 		DBP = new_DBP;
 		dy = 0;
 
-		dst = GetExactTarget(DBP, DBW, dpsm_s.depth ? DepthStencil : RenderTarget, DBP);
+		dst = GetExactTarget(DBP, DBW, dpsm_s.depth ? DepthStencil : RenderTarget, DBP, rearrange);
 	}
 
 	// Beware of the case where a game might create a larger texture by moving a bunch of chunks around.
@@ -5439,6 +5454,9 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 
 	if (!src || !dst || src->m_scale != dst->m_scale)
 		return false;
+
+	if (rearrange && ((src == dst && SBW != DBW) || !RearrangeTarget(src, SBW) || !RearrangeTarget(dst, DBW)))
+		return false; // Fall back to the local-memory transfer.
 
 	// If we have an offset, adjust the base positions
 	if (src->m_TEX0.TBP0 != SBP)
@@ -5836,14 +5854,107 @@ void GSTextureCache::CopyPages(Target* src, u32 sbw, u32 src_offset, Target* dst
 	g_gs_device->DrawMultiStretchRects(rects, num_pages, dst->m_texture, shader);
 }
 
-GSTextureCache::Target* GSTextureCache::GetExactTarget(u32 BP, u32 BW, int type, u32 end_bp)
+// Adapted from PCSX2 0d302beabf..ae3648cb96. The pitch is part of the
+// address calculation: changing TBW alone reinterprets every row after row 0.
+bool GSTextureCache::RearrangeTarget(Target* t, u32 new_pitch, Source* current)
+{
+	const u32 old_pitch = t->m_TEX0.TBW;
+	if (old_pitch == new_pitch)
+		return true;
+	const auto& psm = GSLocalMemory::m_psm[t->m_TEX0.PSM];
+	if (!GSConfig.UserHacks_TargetPageRearranging || !new_pitch || !old_pitch || psm.pgs.x != 64 ||
+		!t->m_texture || t->m_shared_texture || t->m_valid.rempty())
+		return false;
+
+	// A feedback draw may still sample the old image. Its source must outlive
+	// invalidation, but only until this draw ends. Never displace another one.
+	const bool keep_source = current && current->m_from_target == t;
+	if (keep_source && (current->m_from_hash_cache || (m_temporary_source && m_temporary_source != current)))
+		return false;
+	if (m_temporary_source && m_temporary_source->m_from_target == t && !keep_source)
+		return false;
+
+	t->Update();
+	if (!t->m_dirty.empty())
+		return false;
+	const GSVector4i valid = t->m_valid.rintersect(t->GetUnscaledRect());
+	GSVector4i new_valid = GSVector4i::zero();
+	GSVector4i new_drawn = GSVector4i::zero();
+	const GSVector4 source_size = GSVector4(t->m_unscaled_size).xyxy();
+	std::vector<GSDevice::MultiStretchRect> rects;
+	if (!GSPageLayout::Remap(old_pitch, new_pitch, psm.pgs.y, valid.x, valid.y, valid.z, valid.w,
+		[&](int x, int y, int dx, int dy, int w, int h) {
+			const GSVector4i read(x, y, x + w, y + h);
+			const GSVector4i write(dx, dy, dx + w, dy + h);
+			new_valid = new_valid.rempty() ? write : new_valid.runion(write);
+			const GSVector4i drawn = read.rintersect(t->m_drawn_since_read);
+			if (!drawn.rempty())
+			{
+				const GSVector4i mapped = drawn + (write - read);
+				new_drawn = new_drawn.rempty() ? mapped : new_drawn.runion(mapped);
+			}
+			auto& rc = rects.emplace_back();
+			rc.src = t->m_texture;
+			rc.src_rect = GSVector4(read) / source_size;
+			rc.dst_rect = GSVector4(write) * GSVector4(t->m_scale);
+			rc.filter = Nearest;
+			rc.wmask.wrgba = 0xf;
+		}))
+		return false;
+
+	const GSVector2i dimensions(Common::AlignUpPow2(new_valid.z, 64), Common::AlignUpPow2(new_valid.w, psm.pgs.y));
+	const GSVector2i size = ScaleRenderTargetSize(dimensions, t->m_scale);
+	const int limit = static_cast<int>(g_gs_device->GetMaxTextureSize());
+	if (size.x <= 0 || size.y <= 0 || size.x > limit || size.y > limit)
+		return false;
+	GSTexture* const old = t->m_texture;
+	GSTexture* const replacement = g_gs_device->CreateCompatible(old, size, true);
+	if (!replacement)
+		return false;
+
+	// Color targets are RGBA8 even when the guest uses a 16-bit PSM.
+	const u32 bpp = old->IsDepthLike() && psm.bpp == 16 ? 16 : 32;
+	g_gs_device->DrawMultiStretchRects(rects.data(), static_cast<u32>(rects.size()), replacement,
+		GetConvertShader(old, replacement, bpp, bpp));
+
+	// Commit only after the replacement exists. The temporary source's
+	// destructor accounts for the original allocation if it still owns it.
+	const bool keep_texture = keep_source && current->m_texture == old;
+	if (keep_source)
+	{
+		if (m_src.m_surfaces.count(current))
+			m_src.RemoveAt(current, false);
+		m_temporary_source = current;
+		if (keep_texture)
+		{
+			current->m_target_direct = false;
+			current->m_shared_texture = false;
+		}
+	}
+	InvalidateSourcesFromTarget(t);
+	m_target_memory_usage += replacement->GetMemUsage();
+	if (!keep_texture)
+	{
+		m_target_memory_usage -= old->GetMemUsage();
+		g_gs_device->Recycle(old);
+	}
+	t->m_texture = replacement;
+	t->m_unscaled_size = dimensions;
+	t->m_TEX0.TBW = new_pitch;
+	t->m_valid = new_valid;
+	t->m_drawn_since_read = new_drawn;
+	t->m_end_block = GSLocalMemory::GetEndBlockAddress(t->m_TEX0.TBP0, new_pitch, t->m_TEX0.PSM, new_valid);
+	return true;
+}
+
+GSTextureCache::Target* GSTextureCache::GetExactTarget(u32 BP, u32 BW, int type, u32 end_bp, bool allow_rearrange)
 {
 	auto& rts = m_dst[type];
 	for (auto it = rts.begin(); it != rts.end(); ++it) // Iterate targets from MRU to LRU.
 	{
 		Target* t = *it;
 		const u32 tgt_bw = std::max(t->m_TEX0.TBW, 1U);
-		if ((t->m_TEX0.TBP0 == BP || (GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::InsideTargets && t->m_TEX0.TBP0 < BP && !(BP & 0x1f) && (((BP - t->m_TEX0.TBP0) >> 5) % tgt_bw) == 0)) && tgt_bw == BW && t->UnwrappedEndBlock() >= end_bp)
+		if ((t->m_TEX0.TBP0 == BP || (GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::InsideTargets && t->m_TEX0.TBP0 < BP && !(BP & 0x1f) && (((BP - t->m_TEX0.TBP0) >> 5) % tgt_bw) == 0)) && (tgt_bw == BW || allow_rearrange) && t->UnwrappedEndBlock() >= end_bp)
 		{
 			rts.MoveFront(it.Index());
 			return t;
@@ -8452,7 +8563,7 @@ void GSTextureCache::SourceMap::RemoveAll()
 	}
 }
 
-void GSTextureCache::SourceMap::RemoveAt(Source* s)
+void GSTextureCache::SourceMap::RemoveAt(Source* s, bool delete_source)
 {
 	m_surfaces.erase(s);
 
@@ -8470,7 +8581,8 @@ void GSTextureCache::SourceMap::RemoveAt(Source* s)
 			s->m_from_hash_cache->age = 0;
 	}
 
-	delete s;
+	if (delete_source)
+		delete s;
 }
 
 void GSTextureCache::AttachPaletteToSource(Source* s, u16 pal, bool need_gs_texture, bool update_alpha_minmax)

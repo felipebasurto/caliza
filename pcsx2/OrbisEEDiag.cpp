@@ -270,7 +270,8 @@ void OrbisEEDiagSecond(bool print)
 		const u64 dvif_compiled = g_orbis_dvif_stats[0].compiled.load(std::memory_order_relaxed) +
 			g_orbis_dvif_stats[1].compiled.load(std::memory_order_relaxed);
 		const u64 dvif_hits = g_orbis_dvif_stats[0].cache_hits.load(std::memory_order_relaxed) +
-			g_orbis_dvif_stats[1].cache_hits.load(std::memory_order_relaxed);
+			g_orbis_dvif_stats[1].cache_hits.load(std::memory_order_relaxed) +
+			g_orbis_dvif_stats[1].packed_hits.load(std::memory_order_relaxed);
 		const u64 dvif_fallbacks = g_orbis_dvif_stats[0].interp_fallbacks.load(std::memory_order_relaxed) +
 			g_orbis_dvif_stats[1].interp_fallbacks.load(std::memory_order_relaxed);
 		const u64 cur[26] = {

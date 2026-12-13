@@ -54,9 +54,14 @@ bool CsoFileReader::ValidateHeader(const CsoHeader& hdr, Error* error)
 		Error::SetString(error, "CSO frame size must be a power of two.");
 		return false;
 	}
-	if (hdr.frame_size < 2048)
+	if (hdr.frame_size < 2048 || hdr.frame_size > (1u << 20) || hdr.align > 8)
 	{
-		Error::SetString(error, "CSO frame size must be at least one sector.");
+		Error::SetString(error, "Unsupported CSO frame size or index alignment.");
+		return false;
+	}
+	if (!hdr.total_bytes || hdr.total_bytes > 0x1fffffffULL * hdr.frame_size)
+	{
+		Error::SetString(error, "Invalid CSO frame count.");
 		return false;
 	}
 
@@ -234,7 +239,7 @@ void CsoFileReader::Close2()
 
 u32 CsoFileReader::GetBlockCount() const
 {
-	return static_cast<u32>((m_totalSize - m_dataoffset) / m_blocksize);
+	return m_totalSize > m_dataoffset ? static_cast<u32>((m_totalSize - m_dataoffset) / m_blocksize) : 0;
 }
 
 std::string CsoFileReader::GetLastReadError() const
@@ -261,10 +266,13 @@ ThreadedFileReader::Chunk CsoFileReader::ChunkForOffset(u64 offset)
 
 int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 {
-	if (chunkID < 0)
+	if (chunkID < 0 || !m_totalSize || static_cast<u64>(chunkID) > ((m_totalSize - 1) >> m_frameShift))
 		return -1;
 
 	const u32 frame = chunkID;
+	// A final frame can be stored short or padded. Only the logical bytes
+	// count, and no partial decode may expose the previous frame's tail.
+	const u32 expected = static_cast<u32>(std::min<u64>(m_frameSize, m_totalSize - (static_cast<u64>(frame) << m_frameShift)));
 
 	// Grab the index data for the frame we're about to read.
 	const bool compressed = (m_index[frame + 0] & 0x80000000) == 0;
@@ -272,7 +280,7 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 	const u32 index1 = m_index[frame + 1] & 0x7FFFFFFF;
 
 	// Calculate where the compressed payload is (if compressed.)
-	if (index1 < index0)
+	if (index1 <= index0)
 	{
 		std::lock_guard<std::mutex> lock(m_lastReadErrorMutex);
 		m_lastReadError = "Invalid CSO/ZSO frame index.";
@@ -283,14 +291,15 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 
 	if (!compressed)
 	{
+		if (frameRawSize < expected)
+			return 0;
 		if (m_file_cache)
 		{
-			if (frameRawPos >= m_file_cache_size)
+			if (frameRawPos >= m_file_cache_size || m_file_cache_size - frameRawPos < expected)
 				return 0;
 
-			const size_t read_count = std::min<size_t>(m_file_cache_size - frameRawPos, frameRawSize);
-			std::memcpy(dst, &m_file_cache[frameRawPos], read_count);
-			return static_cast<int>(read_count);
+			std::memcpy(dst, &m_file_cache[frameRawPos], expected);
+			return expected;
 		}
 
 		// Just read directly, easy.
@@ -299,7 +308,7 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 			Console.Error("Unable to seek to uncompressed CSO data.");
 			return 0;
 		}
-		return static_cast<int>(ReadTracked(dst, m_frameSize));
+		return ReadTracked(dst, expected) == expected ? expected : 0;
 	}
 	else
 	{
@@ -340,8 +349,8 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 			const char* src_buf = reinterpret_cast<const char*>(readBuffer);
 			char* dst_buf = static_cast<char*>(dst);
 			
-			const int res = LZ4_decompress_safe_partial(src_buf, dst_buf, src_size, dst_size, dst_size);
-			success = (res > 0);
+			const int res = LZ4_decompress_safe_partial(src_buf, dst_buf, src_size, static_cast<int>(expected), dst_size);
+			success = (res == static_cast<int>(expected));
 		}
 		else
 		{
@@ -351,7 +360,7 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 			m_z_stream.avail_out = m_frameSize;
 
 			const int status = inflate(&m_z_stream, Z_FINISH);
-			success = (status == Z_STREAM_END && m_z_stream.total_out == m_frameSize);
+			success = (status == Z_STREAM_END && m_z_stream.total_out >= expected);
 		}
 
 		if (!success)
@@ -365,6 +374,6 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 		if (!m_uselz4)
 			inflateReset(&m_z_stream);
 
-		return success ? m_frameSize : 0;
+		return success ? expected : 0;
 	}
 }

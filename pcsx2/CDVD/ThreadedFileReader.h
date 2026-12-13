@@ -9,6 +9,7 @@
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
+#include <string_view>
 
 class Error;
 class ProgressCallback;
@@ -111,6 +112,9 @@ public:
 
 	const std::string& GetFilename() const { return m_filename; }
 	u32 GetBlockSize() const { return m_blocksize; }
+	// Zero for byte streams, fixed storage unit size for CHD.
+	u32 GetNativeBlockSize() const { return m_internalBlockSize; }
+	virtual std::string_view GetTrackMetadata() const { return {}; }
 	virtual std::string GetLastReadError() const { return {}; }
 
 	static constexpr u64 kPrecacheMemoryReserve = 2147483648ULL; // 2 GiB headroom

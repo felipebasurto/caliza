@@ -4,6 +4,7 @@
 #include "Achievements.h"
 #include "BuildVersion.h"
 #include "CDVD/CDVD.h"
+#include "CDVD/DiscChange.h"
 #include "CDVD/IsoReader.h"
 #include "Counters.h"
 #include "DEV9/DEV9.h"
@@ -1507,6 +1508,22 @@ VMBootResult VMManager::Initialize(const VMBootParameters& boot_params, Error* e
 
 	ScopedGuard close_memcards(&FileMcd_EmuClose);
 
+#ifdef ORBIS_PS4
+	// A playlist or removable image may have changed since the library scan.
+	// Never deserialize a state over a different disc or executable revision.
+	if (StringUtil::EndsWithNoCase(state_to_load, ".resume.p2s") ||
+		StringUtil::EndsWithNoCase(state_to_load, ".resume.p2s.backup"))
+	{
+		const bool backup = StringUtil::EndsWithNoCase(state_to_load, ".backup");
+		const std::string expected = GetSaveStateFileName(s_disc_serial.c_str(), s_disc_crc, -1, backup);
+		if (expected.empty() || Path::GetFileName(state_to_load) != Path::GetFileName(expected))
+		{
+			Error::SetString(error, "The auto-save belongs to a different disc or game revision. Rescan the library or start without resuming.");
+			return VMBootResult::StartupFailure;
+		}
+	}
+#endif
+
 	// Read fast boot setting late so it can be overridden per-game.
 	// ELFs must be fast booted, and GS dumps are never fast booted.
 	s_fast_boot_requested =
@@ -1930,10 +1947,10 @@ std::string VMManager::GetSaveStateFileName(const char* game_serial, u32 game_cr
 	{
 		if (slot < 0)
 			filename = fmt::format("{} ({:08X}).resume.p2s", game_serial, game_crc);
-		else if (backup)
-			filename = fmt::format("{} ({:08X}).{:02d}.p2s.backup", game_serial, game_crc, slot);
 		else
 			filename = fmt::format("{} ({:08X}).{:02d}.p2s", game_serial, game_crc, slot);
+		if (backup)
+			filename += ".backup";
 
 		filename = Path::Combine(EmuFolders::Savestates, filename);
 	}
@@ -2443,16 +2460,10 @@ void VMManager::FrameAdvance(u32 num_frames /*= 1*/)
 
 bool VMManager::ChangeDisc(CDVD_SourceType source, std::string path)
 {
-	const CDVD_SourceType old_type = CDVDsys_GetSourceType();
-	const std::string old_path(CDVDsys_GetFile(old_type));
-
-	CDVDsys_ChangeSource(source);
-	if (!path.empty())
-		CDVDsys_SetFile(source, path);
-
-	Error error;
-	const bool result = DoCDVDopen(&error);
-	if (result)
+	const std::string old_path = source == CDVD_SourceType::NoDisc ? CDVDsys_GetFile(CDVDsys_GetSourceType()) : std::string();
+	Error error, restore_error;
+	const auto result = CDVDChange::Mount(source, path, error, restore_error);
+	if (result == CDVDChange::Result::Mounted)
 	{
 		if (source == CDVD_SourceType::NoDisc)
 		{
@@ -2481,23 +2492,18 @@ bool VMManager::ChangeDisc(CDVD_SourceType source, std::string path)
 				TRANSLATE_FS("VMManager", "Failed to open new disc image '{}'. Reverting to old image.\nError was: {}"),
 				Path::GetFileName(path), error.GetDescription()),
 			Host::OSD_ERROR_DURATION);
-		CDVDsys_ChangeSource(old_type);
-		if (!old_path.empty())
-			CDVDsys_SetFile(old_type, std::move(old_path));
-		if (!DoCDVDopen(&error))
+		if (result == CDVDChange::Result::Empty)
 		{
 			Host::AddIconOSDMessage("ChangeDisc", ICON_FA_COMPACT_DISC,
 				fmt::format(TRANSLATE_FS("VMManager", "Failed to switch back to old disc image. Removing disc.\nError was: {}"),
-					error.GetDescription()),
+					restore_error.GetDescription()),
 				Host::OSD_CRITICAL_ERROR_DURATION);
-			CDVDsys_ChangeSource(CDVD_SourceType::NoDisc);
-			DoCDVDopen(nullptr);
 		}
 	}
 	cdvd.Tray.cdvdActionSeconds = 1;
 	cdvd.Tray.trayState = CDVD_DISC_OPEN;
 	UpdateDiscDetails(false);
-	return result;
+	return result == CDVDChange::Result::Mounted;
 }
 
 bool VMManager::SetELFOverride(std::string path)
@@ -3145,16 +3151,25 @@ void VMManager::Internal::EntryPointCompilingOnCPUThread()
 #ifdef ORBIS_PS4
 // Process-lifetime counter. Savestate loads and guest resets must not rewind it.
 static std::atomic<uint64_t> s_ps4_probe_frames{0};
+static std::atomic<u32> s_ps4_probe_elf_crc{0};
 
 extern "C" uint64_t ps4_probe_frames()
 {
 	return s_ps4_probe_frames.load(std::memory_order_relaxed);
+}
+
+extern "C" uint32_t ps4_probe_elf_crc()
+{
+	return s_ps4_probe_elf_crc.load(std::memory_order_relaxed);
 }
 #endif
 
 void VMManager::Internal::VSyncOnCPUThread()
 {
 #ifdef ORBIS_PS4
+	// Publish from the CPU thread so a probe never reads mutable ELF state
+	// from the web thread. BIOS-only vsyncs are not game execution.
+	s_ps4_probe_elf_crc.store(HasBootedELF() ? s_current_crc : 0, std::memory_order_relaxed);
 	s_ps4_probe_frames.fetch_add(1, std::memory_order_relaxed);
 #endif
 	Pad::UpdateMacroButtons();

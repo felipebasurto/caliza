@@ -134,10 +134,36 @@ struct GameEntry
 	int disc_number = 0;
 	std::string disc_set_key;
 	std::vector<std::string> disc_paths;
+	// The shelf represents the set by its first image, even if a later
+	// disc owns the newest resume state. Empty means the primary image.
+	std::string autosave_disc_path;
 	bool damaged = false;
 	bool hidden = false;
 	bool can_launch = true;
 	std::string problem;
+};
+
+// One immutable launch selection, carried directly from the command worker
+// through the shell to the VM. No second directory walk or flag-file handoff.
+struct ConsoleLaunchRequest
+{
+	enum class Kind
+	{
+		None,
+		Game,
+		SystemMenu,
+	};
+	Kind kind = Kind::None;
+	CommandId command = 0;
+	std::string game_id;
+	std::string path;
+	std::string title;
+	std::string serial;
+	std::string save_state_path;
+	bool smart_tune = false;
+	std::vector<std::string> disc_paths;
+	std::string resume_disc_path;
+	std::string bound_disc_path; // catalog resolution of a configured ELF or startup disc
 };
 
 struct VolumeInfo
@@ -369,6 +395,9 @@ struct Snapshot
 	bool pause_trigger_chosen = false;
 	std::string selected_game_id;
 	uint64_t time_unix = 0;
+	// Independent publication counters for incremental refresh. Zero means uncached.
+	Revision storage_revision = 0;
+	Revision projection_revision = 0;
 };
 
 struct Command
@@ -432,6 +461,13 @@ class Backend
 public:
 	virtual ~Backend() = default;
 	virtual Snapshot GetSnapshot() = 0;
+	// Pass a default snapshot or the last unmodified result from this same backend.
+	// False leaves the caller's snapshot intact. Backends without counters always publish.
+	virtual bool RefreshSnapshot(Snapshot& current)
+	{
+		current = GetSnapshot();
+		return true;
+	}
 	virtual CommandId Post(const Command& command) = 0;
 	virtual std::vector<CommandEvent> PollEvents() = 0;
 	virtual FolderListing BrowseFolder(const std::string& path, const std::string& filter, uint32_t offset,

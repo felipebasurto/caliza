@@ -127,6 +127,12 @@ int main()
 	const std::string chd = games + "/Slow Share Game (USA).chd";
 	WriteFile(chd, "MComprHD");
 	fe::SetSerialCacheFile(cache + "/chd-serials.txt");
+	fe::SetGameDbFile("bin/resources/GameIndex.yaml");
+	const std::string disc = games + "/Episode.chd";
+	WriteFile(disc, "MComprHD");
+	struct stat st{};
+	stat(disc.c_str(), &st);
+	WriteFile(cache + "/chd-serials.txt", disc + "\t8\t" + std::to_string(st.st_mtime) + "\tSLUS-21389\n");
 
 	fe::WebConfig cfg;
 	cfg.game_dirs = {games};
@@ -135,11 +141,24 @@ int main()
 	cfg.covers_dir = covers;
 	cfg.cache_dir = cache;
 	cfg.port = 18844;
+	std::atomic<uint32_t> active_crc{0};
+	cfg.probe_frames = [] { return 100u; };
+	cfg.probe_shelf_frames = [] { return 24u; };
+	cfg.probe_running = [] { return true; };
+	cfg.probe_elf_crc = [&] { return active_crc.load(); };
 
 	fe::WebServer server;
 	Check(server.Start(cfg), "WebServer started on loopback");
 	if (server.Port() == 0)
 		return 1;
+
+	const std::string menu_probe = HttpGet(server.Port(), "/api/probe");
+	Check(menu_probe.find("\"shelf_frames\":24") != std::string::npos &&
+		menu_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "menu probe reports presentation progress without an ELF");
+	server.SetNowPlaying(chd);
+	const std::string bios_probe = HttpGet(server.Port(), "/api/probe");
+	Check(bios_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "BIOS vsyncs are not credited to a game");
+	active_crc = 0x44a8a22a;
 
 	const auto t0 = std::chrono::steady_clock::now();
 	const std::string resp = HttpGet(server.Port(), "/api/games");
@@ -155,6 +174,11 @@ int main()
 		std::this_thread::sleep_for(std::chrono::milliseconds(25));
 	Check(g_chd_open_calls.load() == 1 && g_chd_open_finished.load() == 1,
 		"background serial worker resolved the uncached CHD off the request thread");
+	const std::string game_probe = HttpGet(server.Port(), "/api/probe");
+	Check(game_probe.find("\"elf_crc\":\"44A8A22A\"") != std::string::npos &&
+		game_probe.find("\"game_sequence\":1") != std::string::npos,
+		"game probe identifies the active ELF and catalog lookups do not change the launch sequence");
+	server.SetNowPlaying("");
 
 	const std::string settings_resp = HttpGet(server.Port(), "/api/settings?id=%40global");
 	Check(settings_resp.find("\"renderer\":\"parallel-gs\"") != std::string::npos,
@@ -229,6 +253,31 @@ int main()
 	WriteFile(root + "/gs.ini", "Caliza/Renderer=Hardware\nEmuCore/GS/Renderer=18\n");
 	Check(HttpGet(server.Port(), "/api/settings?id=%40global").find("\"renderer\":\"vulkan\"") != std::string::npos,
 		"Caliza Hardware suppresses numeric PGS fallback");
+	const std::string endpoint = "/api/settings?id=Episode.chd";
+	const std::string profile = settings + "/SLUS-21389.ini";
+	const auto automatic = HttpGet(server.Port(), endpoint);
+	Check(automatic.find("\"gamefixes\":{") != std::string::npos &&
+		automatic.find("\"UserHacks_HalfPixelOffset\":\"4\"") != std::string::npos &&
+		automatic.find("UserHacks_TargetPageRearranging") == std::string::npos,
+		"the panel only receives editable hardware defaults, not internal page controls");
+	Check(HttpRequest(server.Port(), "POST", "/api/settings?id=%40global", "set UserHacks=true\n").rfind("HTTP/1.1 400 ", 0) == 0,
+		"manual hardware overrides cannot leak into the global layer");
+	Check(HttpRequest(server.Port(), "POST", endpoint, "set UserHacks_HalfPixelOffset=2\nset UserHacks_TargetPageRearranging=false\n")
+		.rfind("HTTP/1.1 400 ", 0) == 0 && access(profile.c_str(), F_OK) != 0,
+		"reject direct internal writes without committing an earlier valid override");
+	WriteFile(profile, "UserHacks_AutoFlushLevel=2\nUserHacks=false\n");
+	Check(HttpRequest(server.Port(), "POST", endpoint, "set UserHacks_HalfPixelOffset=2\n").find("200 OK") != std::string::npos,
+		"changing one hardware fix succeeds");
+	{
+		std::ifstream in(profile);
+		const std::string ini(std::istreambuf_iterator<char>(in), {});
+		Check(ini.find("UserHacks=true\n") != std::string::npos &&
+			ini.find("UserHacks_TargetPageRearranging=true\n") != std::string::npos &&
+			ini.find("UserHacks_TextureInsideRt=1\n") != std::string::npos &&
+			ini.find("UserHacks_HalfPixelOffset=2\n") != std::string::npos &&
+			ini.find("UserHacks_AutoFlushLevel=2\n") != std::string::npos,
+			"Xenosaga III keeps its transition and texture fixes plus the player's existing override");
+	}
 	WriteFile(root + "/gs.ini", "Caliza/Renderer=paraLLEl\nEmuCore/GS/Renderer=13\n");
 	Check(HttpGet(server.Port(), "/api/settings?id=%40global").find("\"renderer\":\"parallel-gs\"") != std::string::npos,
 		"Caliza paraLLEl suppresses numeric software fallback");
@@ -263,6 +312,8 @@ int main()
 	}
 
 	server.Stop();
+	(void)unlink(profile.c_str());
+	(void)unlink(disc.c_str());
 	(void)unlink(chd.c_str());
 	(void)unlink((cache + "/chd-serials.txt").c_str());
 	(void)rmdir(cache.c_str());

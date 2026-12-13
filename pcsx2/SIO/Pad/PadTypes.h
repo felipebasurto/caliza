@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace Pad
 {
@@ -69,6 +70,25 @@ namespace Pad
 		Popn,
 		Count
 	};
+
+	// The serializable names used in Pad<N>/Type. Keep this independent of the pad objects themselves
+	// so configuration parsing can be host-tested without constructing the input stack.
+	inline std::optional<ControllerType> ControllerTypeFromName(std::string_view name)
+	{
+		if (name == "None")
+			return ControllerType::NotConnected;
+		if (name == "DualShock2")
+			return ControllerType::DualShock2;
+		if (name == "Guitar")
+			return ControllerType::Guitar;
+		if (name == "Jogcon")
+			return ControllerType::Jogcon;
+		if (name == "NeGcon")
+			return ControllerType::Negcon;
+		if (name == "Popn")
+			return ControllerType::Popn;
+		return std::nullopt;
+	}
 
 	enum class VibrationCapabilities : u8
 	{

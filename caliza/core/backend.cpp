@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "backend.h"
+#include "../../pcsx2/CDVD/DiscIdentity.h"
+#include "../../pcsx2/CDVD/DiscLayout.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +23,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <thread>
+#include <unordered_map>
 #include <unistd.h>
 #include <utility>
 
@@ -156,6 +159,14 @@ std::string StripDiscTag(const std::string& title)
 	return title;
 }
 
+bool MeetsRawDiscSizeFloor(const std::string& name, uint64_t bytes)
+{
+	const std::string ext = ExtensionLower(name);
+	if (ext == ".bin" || ext == ".img" || ext == ".mdf")
+		return bytes >= (16ULL << 20);
+	return true;
+}
+
 std::vector<std::string> ReadM3uPlaylist(const std::string& m3u_path,
 	const std::string& dir_path,
 	const std::string& root_path)
@@ -173,20 +184,24 @@ std::vector<std::string> ReadM3uPlaylist(const std::string& m3u_path,
 			break;
 		text.append(buf, n);
 	}
+	const bool failed = std::ferror(f) || (text.size() == 64 * 1024 && std::fgetc(f) != EOF);
 	std::fclose(f);
+	if (failed)
+		return {};
 
 	const std::string norm_root = storage::fs::NormalizePath(root_path);
 	std::set<std::string> seen;
-	size_t pos = 0;
+	size_t pos = text.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
 	while (pos < text.size() && out.size() < 32)
 	{
-		size_t eol = text.find('\n', pos);
+		size_t eol = text.find_first_of("\r\n", pos);
 		if (eol == std::string::npos)
 			eol = text.size();
 		std::string line = Trim(text.substr(pos, eol - pos));
 		pos = eol + 1;
-		if (line.empty() || line[0] == '#')
+		if (line.empty() || line[0] == '#' || line.find('\0') != std::string::npos)
 			continue;
+		std::replace(line.begin(), line.end(), '\\', '/');
 		const std::string raw = line[0] == '/' ? line : storage::fs::JoinPath(dir_path, line);
 		const std::string resolved = storage::fs::NormalizePath(raw);
 		if (resolved.empty() || !storage::fs::IsPathWithin(resolved, norm_root))
@@ -197,7 +212,8 @@ std::vector<std::string> ReadM3uPlaylist(const std::string& m3u_path,
 		if (!storage::LooksLikeGameImageName(base) || ExtensionLower(base) == ".elf")
 			continue;
 		struct stat st = {};
-		if (lstat(resolved.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		if (lstat(resolved.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
+			!MeetsRawDiscSizeFloor(base, static_cast<uint64_t>(st.st_size)))
 			continue;
 		out.push_back(resolved);
 	}
@@ -231,42 +247,28 @@ uint32_t Le32(const uint8_t* p)
 		(static_cast<uint32_t>(p[3]) << 24);
 }
 
-struct IsoLayout
-{
-	uint32_t block = 2048;
-	uint32_t offset = 0;
-	bool detected = false;
-};
+using IsoLayout = DiscLayout::Layout;
 
 // Plain ISOs and the raw CD sector layouts also recognized by the existing frontend's fe_games serial reader.
 // The compressed-format decompressors deliberately stay behind ImageInspector because libchdr/lz4/zlib are not
 // portable host-test dependencies of this core slice.
 bool DetectIsoLayout(int fd, IsoLayout* layout)
 {
-	static constexpr uint32_t kLayouts[][2] = {{2048, 0}, {2352, 24}, {2352, 16}, {2336, 8}, {2448, 24}, {2448, 16}};
-	for (const auto& candidate : kLayouts)
-	{
-		uint8_t pvd[6] = {};
-		const uint64_t offset = static_cast<uint64_t>(16) * candidate[0] + candidate[1];
-		if (ReadAt(fd, offset, pvd, sizeof(pvd)) && pvd[0] == 1 && std::memcmp(pvd + 1, "CD001", 5) == 0)
-		{
-			layout->block = candidate[0];
-			layout->offset = candidate[1];
-			layout->detected = true;
-			return true;
-		}
-	}
-	*layout = IsoLayout{};
-	return false;
+	uint8_t header[6];
+	return DiscLayout::Detect(*layout, 0, [&](const IsoLayout& candidate) -> const uint8_t* {
+		return ReadAt(fd, candidate.Address(candidate.primary), header, sizeof(header)) ? header : nullptr;
+	});
 }
 
 bool ReadIsoData(int fd, const IsoLayout& layout, uint32_t lba, void* buffer, size_t size)
 {
+	if (layout.block == 2048)
+		return ReadAt(fd, layout.Address(lba), buffer, size);
 	uint8_t* out = static_cast<uint8_t*>(buffer);
 	for (; size; lba++)
 	{
 		const size_t chunk = std::min<size_t>(size, 2048);
-		if (!ReadAt(fd, static_cast<uint64_t>(lba) * layout.block + layout.offset, out, chunk))
+		if (!ReadAt(fd, layout.Address(lba), out, chunk))
 			return false;
 		out += chunk;
 		size -= chunk;
@@ -279,7 +281,7 @@ bool ReadIsoData(int fd, const IsoLayout& layout, uint32_t lba, void* buffer, si
 std::string SerialFromIso9660(int fd, const IsoLayout& layout)
 {
 	uint8_t pvd[2048] = {};
-	if (!ReadIsoData(fd, layout, 16, pvd, sizeof(pvd)) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
+	if (!ReadIsoData(fd, layout, layout.primary, pvd, sizeof(pvd)) || pvd[0] != 1 || !DiscLayout::IsDescriptor(pvd))
 		return std::string();
 	const uint8_t* root = pvd + 156;
 	const uint32_t root_lba = Le32(root + 2);
@@ -302,27 +304,14 @@ std::string SerialFromIso9660(int fd, const IsoLayout& layout)
 		const uint8_t name_length = directory[offset + 32];
 		const size_t available = record_length > 33 ? record_length - 33 : 0;
 		std::string name(reinterpret_cast<const char*>(directory.data() + offset + 33), std::min<size_t>(name_length, available));
-		if (LowerAscii(name).rfind("system.cnf", 0) == 0)
+		if (DiscIdentity::IsSystemCnf(name) && !(directory[offset + 25] & 2))
 		{
 			const uint32_t lba = Le32(directory.data() + offset + 2);
 			const uint32_t size = std::min<uint32_t>(Le32(directory.data() + offset + 10), 4096u);
 			std::string cnf(size, '\0');
 			if (!size || !ReadIsoData(fd, layout, lba, cnf.data(), cnf.size()))
 				return std::string();
-			const size_t boot = cnf.find("BOOT2");
-			const size_t slash = cnf.find('\\', boot == std::string::npos ? 0 : boot);
-			if (boot == std::string::npos || slash == std::string::npos)
-				return std::string();
-			std::string serial;
-			for (size_t i = slash + 1; i < cnf.size() && cnf[i] != ';' && cnf[i] != '\r' && cnf[i] != '\n'; i++)
-			{
-				const char c = cnf[i];
-				if (c == '_')
-					serial.push_back('-');
-				else if (c != '.')
-					serial.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
-			}
-			return serial.size() >= 9 && serial.size() <= 12 ? serial : std::string();
+			return DiscIdentity::PS2Serial(cnf);
 		}
 		offset += record_length;
 	}
@@ -465,13 +454,13 @@ bool PosixImageInspector::Inspect(GameEntry& entry)
 			}
 		}
 	}
-	else if (extension == ".iso" || extension == ".bin" || extension == ".img")
+	else if (extension == ".iso" || extension == ".bin" || extension == ".img" || extension == ".mdf")
 	{
 		IsoLayout iso_layout;
 		if (!DetectIsoLayout(fd, &iso_layout))
 		{
 			valid = false;
-			problem = "no ISO 9660 volume descriptor at sector 16";
+			problem = "no ISO 9660 primary volume descriptor";
 		}
 		else
 			entry.serial = SerialFromIso9660(fd, iso_layout);
@@ -519,21 +508,12 @@ bool ShouldSkipScanSubfolder(const std::string& name)
 	return false;
 }
 
-bool MeetsRawDiscSizeFloor(const std::string& name, uint64_t bytes)
-{
-	const std::string ext = ExtensionLower(name);
-	if (ext == ".bin" || ext == ".img")
-		return bytes >= (16ULL << 20);
-	return true;
-}
-
 struct ScanOutcome
 {
 	ScanState state = ScanState::Complete;
 	std::string error;
 	uint32_t files_seen = 0;
 	uint32_t games_found = 0;
-	std::vector<std::string> seen_ids;
 };
 
 class ScanEngine
@@ -635,6 +615,8 @@ private:
 				m_active_control = job.control;
 			}
 			ScanOutcome outcome = Scan(job);
+			if (m_inspector)
+				m_inspector->EndScan();
 			{
 				std::lock_guard<std::mutex> lock(m_mutex);
 				m_active_source.clear();
@@ -744,11 +726,15 @@ private:
 			closedir(dir);
 			if (read_error != 0 && first_error.empty())
 				first_error = "Can't list " + current.first + ": " + std::strerror(read_error);
-			std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
-				const std::string la = LowerAscii(a);
-				const std::string lb = LowerAscii(b);
-				return la == lb ? a < b : la < lb;
-			});
+			{
+				std::vector<std::pair<std::string, std::string>> keyed;
+				keyed.reserve(names.size());
+				for (auto& name : names)
+					keyed.emplace_back(LowerAscii(name), std::move(name));
+				std::sort(keyed.begin(), keyed.end());
+				for (size_t i = 0; i < names.size(); ++i)
+					names[i] = std::move(keyed[i].second);
+			}
 
 			struct DiscSetMeta
 			{
@@ -794,7 +780,13 @@ private:
 			std::map<std::string, std::vector<DiscCandidate>> disc_groups;
 			for (const std::string& name : names)
 			{
-				if (!storage::LooksLikeGameImageName(name) || ExtensionLower(name) == ".elf")
+				if (Cancelled(job))
+					break;
+				if (name.find('(') == std::string::npos || !storage::LooksLikeGameImageName(name) || ExtensionLower(name) == ".elf")
+					continue;
+				std::string key;
+				const int num = ParseDiscNumber(name, &key);
+				if (num <= 0 || key.empty())
 					continue;
 				const std::string child = storage::fs::NormalizePath(storage::fs::JoinPath(current.first, name));
 				if (suppressed_disc_paths.count(child) || primary_sets.count(child))
@@ -804,10 +796,7 @@ private:
 					continue;
 				if (!MeetsRawDiscSizeFloor(name, static_cast<uint64_t>(st.st_size)))
 					continue;
-				std::string key;
-				const int num = ParseDiscNumber(name, &key);
-				if (num > 0 && !key.empty())
-					disc_groups[key].push_back({num, child, name});
+				disc_groups[key].push_back({num, child, name});
 			}
 			for (auto& kv : disc_groups)
 			{
@@ -850,7 +839,6 @@ private:
 							game.title = StripDiscTag(game.title);
 					}
 					progress.games_found++;
-					outcome.seen_ids.push_back(game.id);
 					Publish(job, progress, &game, true);
 				}
 			};
@@ -1056,6 +1044,15 @@ public:
 		return snapshot;
 	}
 
+	bool RefreshSnapshot(Snapshot& current)
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (current.storage_revision == snapshot.revision)
+			return false;
+		current = snapshot;
+		return true;
+	}
+
 	CommandId Post(const Command& command)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
@@ -1096,6 +1093,7 @@ private:
 	void BumpRevisionLocked()
 	{
 		snapshot.revision++;
+		snapshot.storage_revision = snapshot.revision;
 		snapshot.time_unix = NowUnix();
 	}
 
@@ -1581,17 +1579,24 @@ private:
 
 	void UpsertGameLocked(const GameEntry& game)
 	{
-		auto existing = std::find_if(snapshot.games.begin(), snapshot.games.end(), [&game](const GameEntry& entry) {
-			return entry.id == game.id;
-		});
-		if (existing == snapshot.games.end())
+		// The scan worker serializes sources. Indices remain stable until OnScanDone compacts the vector.
+		if (scan_slots.empty())
+		{
+			scan_slots.reserve(snapshot.games.size());
+			for (size_t i = 0; i < snapshot.games.size(); ++i)
+				scan_slots.emplace(snapshot.games[i].id, ScanSlot{i, false});
+		}
+		auto [it, added] = scan_slots.try_emplace(game.id, ScanSlot{snapshot.games.size(), true});
+		if (added)
 		{
 			snapshot.games.push_back(game);
 			return;
 		}
-		GameEntry merged = game;
-		merged.last_played = existing->last_played;
-		*existing = std::move(merged);
+		it->second.seen = true;
+		auto& existing = snapshot.games[it->second.index];
+		const auto last_played = existing.last_played;
+		existing = game;
+		existing.last_played = last_played;
 	}
 
 	void OnScanProgress(const ScanJob& job, const ScanProgress& progress, const GameEntry* game)
@@ -1622,12 +1627,15 @@ private:
 		snapshot.scan.error = outcome.error;
 		if (outcome.state == ScanState::Complete)
 		{
-			std::set<std::string> seen(outcome.seen_ids.begin(), outcome.seen_ids.end());
-			snapshot.games.erase(std::remove_if(snapshot.games.begin(), snapshot.games.end(), [&job, &seen](const GameEntry& game) {
-				return game.source_id == job.source_id && !seen.count(game.id);
+			snapshot.games.erase(std::remove_if(snapshot.games.begin(), snapshot.games.end(), [this, &job](const GameEntry& game) {
+				if (game.source_id != job.source_id)
+					return false;
+				const auto it = scan_slots.find(game.id);
+				return it == scan_slots.end() || !it->second.seen;
 			}),
 				snapshot.games.end());
 		}
+		scan_slots.clear();
 		uint32_t count = 0;
 		for (const GameEntry& game : snapshot.games)
 			count += game.source_id == job.source_id ? 1 : 0;
@@ -1700,6 +1708,8 @@ private:
 	CommandId next_command = 1;
 	uint64_t next_scan_batch = 1;
 	std::map<uint64_t, ScanBatch> scan_batches;
+	struct ScanSlot { size_t index; bool seen; };
+	std::unordered_map<std::string, ScanSlot> scan_slots;
 	std::set<std::string> scanning_sources;
 	std::vector<std::string> initial_errors;
 };
@@ -1714,6 +1724,11 @@ StorageBackend::~StorageBackend() = default;
 Snapshot StorageBackend::GetSnapshot()
 {
 	return m_impl->GetSnapshot();
+}
+
+bool StorageBackend::RefreshSnapshot(Snapshot& current)
+{
+	return m_impl->RefreshSnapshot(current);
 }
 
 CommandId StorageBackend::Post(const Command& command)

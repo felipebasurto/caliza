@@ -80,7 +80,7 @@ std::string VolumeFingerprint(const std::string& root_path);
 int FindVolumeIndexForPath(const std::string& path, const std::vector<VolumeInfo>& volumes);
 
 // Recognized disc/executable image extensions. This intentionally mirrors the existing frontend's public
-// format list (.iso, .chd, .cso, .zso, .bin, .img and .elf) without depending on its implementation.
+// format list (.iso, .chd, .cso, .zso, .bin, .img, .mdf and .elf) without depending on its implementation.
 bool LooksLikeGameImageName(const std::string& name);
 
 // Read-only POSIX folder browsing for Backend::BrowseFolder. Entries are sorted directories-first and then

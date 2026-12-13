@@ -89,8 +89,10 @@ struct UiEntry
 	bool destructive = false;
 	bool modified = false;
 	float progress = -1.0f; // 0..1 when nonnegative
-	// Settings rows: the choice labels in order and the current one, for the explanation panel.
+	// Only short option lists are rendered as chips; long lists show the current label and position.
+	static constexpr size_t kMaxOptionChips = 8;
 	std::vector<std::string> options;
+	size_t option_count = 0;
 	int option_index = -1;
 	bool needs_restart = false;
 	bool game_scoped = false;
@@ -192,7 +194,10 @@ struct UiView
 	std::string focus_id;
 	std::vector<UiEntry> rail;
 	std::vector<UiEntry> items;
+	// Row-aligned window around focus. Animation coordinates use the absolute tile index.
 	std::vector<UiTile> tiles;
+	size_t first_tile = 0;
+	size_t tile_count = 0;
 	LibraryViewMode library_view = LibraryViewMode::Grid;
 	LibrarySortMode library_sort = LibrarySortMode::TitleAZ;
 	std::string library_filter_label;
@@ -217,8 +222,10 @@ class UiModel
 public:
 	explicit UiModel(Backend* backend = nullptr);
 
-	void SetBackend(Backend* backend) { m_backend = backend; }
+	void SetBackend(Backend* backend);
+	bool RefreshSnapshot();
 	void Tick(const Snapshot& snapshot, const std::vector<CommandEvent>& events, const Input& input, double dt);
+	void TickCurrent(const std::vector<CommandEvent>& events, const Input& input, double dt);
 	UiView BuildView() const;
 
 	Screen screen() const { return m_screen; }
@@ -227,6 +234,7 @@ public:
 	std::string LibraryFocusGameForTest() const { return m_library_focus_game_id; }
 
 	static constexpr int kLibraryColumns = 5;
+	static constexpr int kFanSpan = 4;
 
 public:
 	struct LogicalInput
@@ -383,7 +391,6 @@ private:
 	void ActivateGameDetail(int index);
 	void ActivatePause(int index);
 	void ActivateMemoryCard();
-	void ActivateSettingsItem(int direction);
 	void ActivateAccessibility(int direction);
 	void ActivateDiagnostics();
 	void ActivatePickerRow();
@@ -393,9 +400,14 @@ private:
 		const std::string& value = std::string(), int number = 0);
 	void SetToast(std::string text);
 
-	std::vector<FilterOption> Filters() const;
-	std::vector<const GameEntry*> VisibleGames() const;
-	std::vector<SettingCategory> VisibleSettingsCategories() const;
+	static const std::vector<FilterOption>& Filters();
+	const std::vector<size_t>& VisibleGames() const;
+	struct SettingRows
+	{
+		std::string id, label;
+		std::vector<const SettingItem*> items;
+	};
+	std::vector<SettingRows> VisibleSettingsCategories() const;
 	const GameEntry* FindGame(const std::string& id) const;
 	bool GameLaunchable(const GameEntry& game) const;
 	void SyncLibraryFocus();
@@ -409,7 +421,6 @@ private:
 
 	static bool HasTag(const GameEntry& game, const char* tag);
 	static std::string Lower(std::string text);
-	static bool ContainsCaseInsensitive(const std::string& haystack, const std::string& needle);
 
 	Backend* m_backend = nullptr;
 	Snapshot m_snapshot;
@@ -431,6 +442,15 @@ private:
 	int m_empty_index = 0;
 	std::string m_library_focus_game_id;
 	std::string m_library_search;
+	struct LibraryOrder
+	{
+		int filter = -1;
+		bool show_hidden = false;
+		LibrarySortMode sort = LibrarySortMode::TitleAZ;
+		std::string search;
+		std::vector<size_t> indices;
+	};
+	mutable LibraryOrder m_order;
 	std::string m_pending_scan_added_path;
 	std::string m_detail_game_id;
 	int m_detail_index = 0;

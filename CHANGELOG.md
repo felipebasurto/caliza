@@ -4,6 +4,47 @@ All notable changes to Caliza are documented in this file.
 
 Caliza is free software under the GNU General Public License, version 3 or later (`COPYING.GPLv3`), based on modified PCSX2 code. Caliza does not include BIOS files, firmware, decryption keys, or games.
 
+## [0.6.0] - 2026-12-13
+
+> Alpha build tested on host only; on-console PS4 validation is still pending. Host transport, disc-image and input-packet measurements are not gameplay claims.
+
+### Emulation performance and correctness
+
+- Reworked the MTVU PATH1 transport into one 768 KiB single-producer/single-consumer queue, reduced VIF1 UNPACK command headers from 64 to 32 bytes, and fixed the ARM64 batch-64 regression with conservative 64 KiB byte-retirement batching. The synthetic host transport medians are 1.10×, 1.13×, 1.31× and 22.05× for the two-thread handoff; these are not frame-rate measurements.
+- Added or refined EE/VU dispatch, event handling, JIT eligibility, Vulkan pipeline-cache checkpointing, paraLLEl-GS cache/context behavior, diagnostics and renderer synchronization paths.
+- Corrected selected CDVD timing, SPU2 register/key handling, VU status flags and Vulkan synchronization behavior, and added bounded target-page rearrangement for 36 exact game releases.
+
+### Compatibility database and settings
+
+- Expanded the bundled database to 12,917 serials, with 76 added serials and 104 new or changed behavioral profiles relative to `6185ede`; one Orbis-specific alias brings the runtime lookup table to 12,918.
+- External `resources/GameIndex.yaml` entries now override complete serial entries consistently, while missing entries continue to use the packaged database. Manual graphics overrides preserve unrelated title-specific fixes.
+- Host replay verified agreement on all 9,943 numeric hardware-fix values between the VM and settings readers. This validates parsing, not rendered output.
+
+### Disc loading and multi-disc continuity
+
+- Unified scanner and drive disc-layout handling, corrected Mode 1/Mode 2 data offsets, CHD pregap accounting, cooked/raw CD reconstruction, CSO/ZSO final frames, DVD9 metadata and decompressor cancellation synchronization.
+- Host tests passed 26 generated production-reader scenarios, including 1,600 interrupted reads and sanitizer runs. Multi-track CUE/MDS and CHD subchannel passthrough remain unsupported.
+- Multi-disc playlists now survive the native shell-to-VM handoff across folders, and resuming an auto-save made on a secondary disc selects that disc before loading the state.
+
+### Input and pause menu
+
+- Corrected DualShock 2 pressure scaling, modifier defaults, analog-mode retriggering, motor strength ordering, squared-radius directional deadzones and guitar whammy scaling.
+- Added player-one specialty controller selection for DualShock 2, Guitar, Jogcon, neGcon and Pop'n through the settings backend and companion panel; DualShock 2 remains the default.
+- Players 2–4 are now isolated while the pause menu is captured and remain neutral after closing until their buttons and triggers are released. Real hotplug and multitap behavior still require console validation.
+
+### Library, scanning and Smart Tune
+
+- Added revision-aware catalog snapshots, cached sorting, bounded UI windows, batched cover discovery and negative cover-request caching. Host library medians improved substantially, but these measurements do not describe emulation performance.
+- Smart Tune trials now run in memory, require a second passing measurement before saving, reject invalid boot/fast-forward samples and preserve concurrent user edits. Failed measurements such as the archived Burnout 3 run no longer overwrite working settings.
+
+## [0.5.0] - 2026-11-29
+
+> Alpha build tested on host only; on-console PS4 testing is pending.
+
+- Expanded the pause menu into an in-game hub with a 10-slot save-state gallery, screenshot previews, slot locking, quick settings, smart auto-save, fast forward and restart.
+- Fixed migration publication on consoles without `link(2)`, renderer cache/fence/render-pass issues, dense-frame vertex-buffer growth, library scanning and cover restart behavior, per-game Auto-Boost layering, and several Estratos/web panel synchronization problems.
+- Existing installations upgrade in place while preserving `/data/caliza/`.
+
 ## [0.4.0] - 2026-11-27
 
 > Alpha build tested on host only; on-console PS4 testing is pending.

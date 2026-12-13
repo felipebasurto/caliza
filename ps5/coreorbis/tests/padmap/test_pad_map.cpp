@@ -404,6 +404,26 @@ int main()
 		o = Apply(sw, drift);
 		CHECK(o.rx == 128 && o.lx == 150);
 		CHECK(Describe(From({{"DeadzoneLeft", "10"}})) == "left stick dead zone 10%");
+
+		// The right stick has its own radial dead zone, applied before any stick swap.
+		const Config right = From({{"DeadzoneRight", "20"}});
+		CHECK(right.deadzone_right == 20);
+		State rstick;
+		rstick.rx = 128 + 20;
+		rstick.ry = 128 - 10;
+		Out rout = Apply(right, rstick);
+		CHECK(rout.rx == 128 && rout.ry == 128);
+		rstick.rx = 128 + 76;
+		rstick.ry = 128;
+		rout = Apply(right, rstick);
+		CHECK(rout.rx >= 190 && rout.rx <= 193 && rout.ry == 128);
+
+		const Config rswap = From({{"DeadzoneRight", "30"}, {"SwapSticks", "1"}});
+		State rdrift;
+		rdrift.lx = 150;
+		rdrift.rx = 150;
+		rout = Apply(rswap, rdrift);
+		CHECK(rout.lx == 128 && rout.rx == 150);
 	}
 
 	// vk-285-118: the fast forward combo: off by default; set, it fires like the others.
@@ -559,6 +579,23 @@ int main()
 			CHECK(c.pause_trigger == expected);
 		}
 		CHECK(Describe(From({{"PauseTrigger", "touchpad_hold"}})) == "pause menu on Hold Touchpad (0.5 s)");
+
+		// Extra-player pause capture latches while the menu is open, keeps a press made inside the menu out of the
+		// resumed game until that button or trigger is released, then passes later input again.
+		bool extra_capture = false;
+		extra_capture = UpdateExtraPauseCapture(extra_capture, true, 0, 0, 0);
+		CHECK(extra_capture);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, false, 0x00004000u, 0, 0);
+		CHECK(extra_capture);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, false, 0x00004000u, 0, 0);
+		CHECK(extra_capture);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, false, 0, 0, 0);
+		CHECK(!extra_capture);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, true, 0, 0, 0);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, false, 0, 40, 0);
+		CHECK(extra_capture);
+		extra_capture = UpdateExtraPauseCapture(extra_capture, false, 0, 0, 0);
+		CHECK(!extra_capture);
 
 		// Legacy PauseButton1/2 migration in FromSettings.
 		{

@@ -429,9 +429,50 @@ UiModel::LogicalInput UiModel::EvaluateInput(const Input& input, double dt)
 	return out;
 }
 
+void UiModel::SetBackend(Backend* backend)
+{
+	if (m_backend != backend)
+	{
+		m_backend = backend;
+		m_snapshot.storage_revision = 0;
+		m_snapshot.projection_revision = 0;
+	}
+}
+
+static bool ShowHiddenGames(const Snapshot& snapshot)
+{
+	bool show = false;
+	for (const SettingCategory& category : snapshot.settings)
+		for (const SettingItem& item : category.items)
+			if (item.id == "shelf-global.show-hidden-games" || item.id == "Caliza/ShowHiddenGames")
+				show = item.value == "true";
+	return show;
+}
+
+bool UiModel::RefreshSnapshot()
+{
+	const Revision previous = m_snapshot.storage_revision;
+	if (!m_backend || !m_backend->RefreshSnapshot(m_snapshot))
+		return false;
+	// A projection can change even when the public revision is pinned by an event.
+	if (!previous || previous != m_snapshot.storage_revision || m_order.show_hidden != ShowHiddenGames(m_snapshot))
+		m_order.filter = -1;
+	if (m_screen == Screen::Library)
+		SyncLibraryFocus();
+	return true;
+}
+
 void UiModel::Tick(const Snapshot& snapshot, const std::vector<CommandEvent>& events, const Input& input, double dt)
 {
 	m_snapshot = snapshot;
+	m_order.filter = -1;
+	if (m_screen == Screen::Library)
+		SyncLibraryFocus(); // resolve the old id before a button can act on a reordered row
+	TickCurrent(events, input, dt);
+}
+
+void UiModel::TickCurrent(const std::vector<CommandEvent>& events, const Input& input, double dt)
+{
 	if (m_toast_seconds > 0.0)
 	{
 		m_toast_seconds = std::max(0.0, m_toast_seconds - dt);
@@ -510,20 +551,25 @@ void UiModel::Dispatch(const LogicalInput& in)
 
 void UiModel::SyncAfterSnapshot()
 {
-	const std::vector<HomeAction> home = HomeActions(m_snapshot);
-	m_home_index = ClampIndex(m_home_index, static_cast<int>(home.size()));
-	m_first_run_index = ClampIndex(m_first_run_index, static_cast<int>(FirstRunActions(m_snapshot).size()));
+	if (m_screen == Screen::Home)
+		m_home_index = ClampIndex(m_home_index, static_cast<int>(HomeActions(m_snapshot).size()));
+	if (m_screen == Screen::FirstRun)
+		m_first_run_index = ClampIndex(m_first_run_index, static_cast<int>(FirstRunActions(m_snapshot).size()));
 	m_filter_index = ClampIndex(m_filter_index, static_cast<int>(Filters().size()));
-	SyncLibraryFocus();
-	SyncDetailFocus();
+	if (m_screen == Screen::Library)
+		SyncLibraryFocus();
+	if (m_screen == Screen::GameDetail)
+		SyncDetailFocus();
 	m_pause_index = ClampIndex(m_pause_index, 5);
 	m_pause_setup_index = ClampIndex(m_pause_setup_index, static_cast<int>(kPausePresetCount));
 	m_memory_slot = std::max(0, std::min(1, m_memory_slot));
 	m_memory_index = std::max(0, m_memory_index);
-	SyncSettingsFocus();
+	if (m_screen == Screen::Settings)
+		SyncSettingsFocus();
 	m_patch_index = ClampIndex(m_patch_index, 1 + static_cast<int>(m_snapshot.game_patches.size()));
-	if (const GameEntry* detail_game = FindGame(m_detail_game_id))
-		m_texture_index = ClampIndex(m_texture_index, static_cast<int>(TextureActions(m_snapshot.texture_packs, !detail_game->serial.empty()).size()));
+	if (m_screen == Screen::TexturePacks)
+		if (const GameEntry* detail_game = FindGame(m_detail_game_id))
+			m_texture_index = ClampIndex(m_texture_index, static_cast<int>(TextureActions(m_snapshot.texture_packs, !detail_game->serial.empty()).size()));
 	m_controls_index = ClampIndex(m_controls_index, static_cast<int>(m_snapshot.controls.size()));
 	m_accessibility_index = ClampIndex(m_accessibility_index, 4);
 	m_diagnostics_index = ClampIndex(m_diagnostics_index, 1);
@@ -579,19 +625,14 @@ std::string UiModel::Lower(std::string text)
 	return text;
 }
 
-bool UiModel::ContainsCaseInsensitive(const std::string& haystack, const std::string& needle)
-{
-	return Lower(haystack).find(Lower(needle)) != std::string::npos;
-}
-
 bool UiModel::HasTag(const GameEntry& game, const char* tag)
 {
 	return std::find(game.badges.begin(), game.badges.end(), tag) != game.badges.end();
 }
 
-std::vector<UiModel::FilterOption> UiModel::Filters() const
+const std::vector<UiModel::FilterOption>& UiModel::Filters()
 {
-	return {
+	static const std::vector<FilterOption> filters = {
 		{"all", "All games", FilterKind::All, VolumeKind::Internal},
 		{"favorites", "Favorites", FilterKind::Favorites, VolumeKind::Internal},
 		{"recent", "Recent", FilterKind::Recent, VolumeKind::Internal},
@@ -601,21 +642,25 @@ std::vector<UiModel::FilterOption> UiModel::Filters() const
 		{"attention", "Needs attention", FilterKind::Damaged, VolumeKind::Internal},
 		{"add-folder", "Add folder", FilterKind::AddFolder, VolumeKind::Internal},
 	};
+	return filters;
 }
 
-std::vector<const GameEntry*> UiModel::VisibleGames() const
+const std::vector<size_t>& UiModel::VisibleGames() const
 {
-	std::vector<FilterOption> filters = Filters();
+	if (m_order.filter == m_filter_index && m_order.sort == m_library_sort && m_order.search == m_library_search)
+		return m_order.indices;
+	const auto& filters = Filters();
 	const FilterOption& filter = filters[static_cast<size_t>(ClampIndex(m_filter_index, static_cast<int>(filters.size())))];
-	bool show_hidden = false;
-	for (const SettingCategory& category : m_snapshot.settings)
-		for (const SettingItem& item : category.items)
-			if (item.id == "shelf-global.show-hidden-games" || item.id == "Caliza/ShowHiddenGames")
-				show_hidden = item.value == "true";
-	std::vector<const GameEntry*> out;
-	for (const GameEntry& game : m_snapshot.games)
+	m_order.show_hidden = ShowHiddenGames(m_snapshot);
+	const std::string needle = Lower(m_library_search);
+	auto& out = m_order.indices;
+	out.clear();
+	const auto& games = m_snapshot.games;
+	out.reserve(games.size());
+	for (size_t i = 0; i < games.size(); ++i)
 	{
-		if (game.hidden && !show_hidden)
+		const GameEntry& game = games[i];
+		if (game.hidden && !m_order.show_hidden)
 			continue;
 		bool include = true;
 		if (filter.kind == FilterKind::Favorites)
@@ -655,42 +700,28 @@ std::vector<const GameEntry*> UiModel::VisibleGames() const
 			include = volume ? volume->kind == filter.volume_kind : filter.volume_kind == VolumeKind::Internal;
 		}
 
-		if (include && !m_library_search.empty())
-			include = ContainsCaseInsensitive(game.title, m_library_search) ||
-				ContainsCaseInsensitive(game.serial, m_library_search) || ContainsCaseInsensitive(game.file, m_library_search);
+		if (include && !needle.empty())
+			include = Lower(game.title).find(needle) != std::string::npos ||
+				Lower(game.serial).find(needle) != std::string::npos || Lower(game.file).find(needle) != std::string::npos;
 		if (include)
-			out.push_back(&game);
+			out.push_back(i);
 	}
-	if (filter.kind == FilterKind::Recent || m_library_sort == LibrarySortMode::Recent)
-	{
-		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
-			if (a->last_played != b->last_played)
-				return a->last_played > b->last_played;
-			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
-		});
-	}
-	else if (m_library_sort == LibrarySortMode::SizeDesc)
-	{
-		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
-			if (a->bytes != b->bytes)
-				return a->bytes > b->bytes;
-			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
-		});
-	}
-	else if (m_library_sort == LibrarySortMode::Region)
-	{
-		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
-			if (a->region != b->region)
-				return a->region < b->region;
-			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
-		});
-	}
-	else
-	{
-		std::stable_sort(out.begin(), out.end(), [](const GameEntry* a, const GameEntry* b) {
-			return Lower(a->title.empty() ? a->file : a->title) < Lower(b->title.empty() ? b->file : b->title);
-		});
-	}
+	std::vector<std::string> titles(games.size());
+	for (size_t i : out)
+		titles[i] = Lower(games[i].title.empty() ? games[i].file : games[i].title);
+	const auto sort = filter.kind == FilterKind::Recent ? LibrarySortMode::Recent : m_library_sort;
+	std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) {
+		if (sort == LibrarySortMode::Recent && games[a].last_played != games[b].last_played)
+			return games[a].last_played > games[b].last_played;
+		if (sort == LibrarySortMode::SizeDesc && games[a].bytes != games[b].bytes)
+			return games[a].bytes > games[b].bytes;
+		if (sort == LibrarySortMode::Region && games[a].region != games[b].region)
+			return games[a].region < games[b].region;
+		return titles[a] < titles[b];
+	});
+	m_order.filter = m_filter_index;
+	m_order.sort = m_library_sort;
+	m_order.search = m_library_search;
 	return out;
 }
 
@@ -709,7 +740,7 @@ bool UiModel::GameLaunchable(const GameEntry& game) const
 
 void UiModel::SyncLibraryFocus()
 {
-	const std::vector<const GameEntry*> games = VisibleGames();
+	const auto& games = VisibleGames();
 	if (games.empty())
 	{
 		m_grid_index = 0;
@@ -718,15 +749,18 @@ void UiModel::SyncLibraryFocus()
 	}
 	if (!m_library_focus_game_id.empty())
 	{
+		if (static_cast<size_t>(m_grid_index) < games.size() &&
+			m_snapshot.games[games[m_grid_index]].id == m_library_focus_game_id)
+			return;
 		for (size_t i = 0; i < games.size(); i++)
-			if (games[i]->id == m_library_focus_game_id)
+			if (m_snapshot.games[games[i]].id == m_library_focus_game_id)
 			{
 				m_grid_index = static_cast<int>(i);
 				return;
 			}
 	}
 	m_grid_index = ClampIndex(m_grid_index, static_cast<int>(games.size()));
-	m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
+	m_library_focus_game_id = m_snapshot.games[games[m_grid_index]].id;
 }
 
 void UiModel::SyncDetailFocus()
@@ -751,7 +785,7 @@ void UiModel::SyncDetailFocus()
 	m_detail_focus_action_id = actions[static_cast<size_t>(m_detail_index)].id;
 }
 
-std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
+std::vector<UiModel::SettingRows> UiModel::VisibleSettingsCategories() const
 {
 	auto find_item = [this](const char* key) -> const SettingItem* {
 		for (const SettingCategory& category : m_snapshot.settings)
@@ -760,10 +794,7 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 					return &item;
 		return nullptr;
 	};
-	// Synthetic unit-test fixtures that do not project the full schema stay untouched.
-	if (!find_item("display.upscale-multiplier"))
-		return m_snapshot.settings;
-
+	const bool full_schema = find_item("display.upscale-multiplier") != nullptr;
 	const bool game_scope = !m_settings_game_id.empty();
 	auto schema_def = [](const SettingItem& item) -> const settings::SettingDef* {
 		if (const settings::SettingDef* def = settings::FindSetting(item.id))
@@ -771,75 +802,50 @@ std::vector<SettingCategory> UiModel::VisibleSettingsCategories() const
 		return settings::FindSettingByKey(item.id); // compatibility for older test fixtures/adapters
 	};
 
-	if (m_show_advanced_settings)
-	{
-		std::vector<SettingCategory> out;
+	// Borrow rows only for this input/view pass. Disc selectors may each have thousands of choices.
+	std::vector<SettingRows> out;
+	if (full_schema && m_show_advanced_settings)
 		out.push_back({"__simple", "Simple settings", {}});
-		for (const SettingCategory& category : m_snapshot.settings)
-		{
-			SettingCategory filtered;
-			filtered.id = category.id;
-			filtered.label = category.label;
-			for (const SettingItem& item : category.items)
-			{
-				if (const settings::SettingDef* def = schema_def(item))
-				{
-					if (def->ui_tier == settings::UiTier::Hidden || def->presentation == settings::Presentation::Hidden)
-						continue;
-				}
-				if (item.id == "patches.enabled" || item.id == "cheats.enabled" || item.id == "Patches/Enable" || item.id == "Cheats/Enable")
-					continue;
-				if (game_scope && !item.game_scoped)
-					continue;
-				filtered.items.push_back(item);
-			}
-			if (!filtered.items.empty())
-				out.push_back(std::move(filtered));
-		}
-		return out;
-	}
-
-	// The simple surface is schema-driven: projection has already removed rows inert for the effective renderer,
-	// and UiTier::Simple decides which of the remaining rows belong in the controller-first surface.
-	std::vector<SettingCategory> out;
 	for (const SettingCategory& category : m_snapshot.settings)
 	{
-		SettingCategory filtered;
-		filtered.id = category.id;
-		filtered.label = category.label;
+		SettingRows filtered{category.id, category.label, {}};
+		filtered.items.reserve(category.items.size());
 		for (const SettingItem& item : category.items)
 		{
-			const settings::SettingDef* def = schema_def(item);
-			const bool simple_row = def && def->ui_tier == settings::UiTier::Simple;
-			const bool simple_action = item.id == "library.download-covers";
-			if (!simple_row && !simple_action)
-				continue;
-			if (game_scope && !item.game_scoped)
-				continue;
-			filtered.items.push_back(item);
+			if (full_schema)
+			{
+				if (game_scope && !item.game_scoped)
+					continue;
+				const auto* def = schema_def(item);
+				if (m_show_advanced_settings)
+				{
+					if (def && (def->ui_tier == settings::UiTier::Hidden || def->presentation == settings::Presentation::Hidden))
+						continue;
+					if (item.id == "patches.enabled" || item.id == "cheats.enabled" || item.id == "Patches/Enable" || item.id == "Cheats/Enable")
+						continue;
+				}
+				else if ((!def || def->ui_tier != settings::UiTier::Simple) && item.id != "library.download-covers")
+					continue;
+			}
+			filtered.items.push_back(&item);
 		}
-		if (!filtered.items.empty())
+		if (!full_schema || !filtered.items.empty())
 			out.push_back(std::move(filtered));
 	}
+	if (!full_schema || m_show_advanced_settings)
+		return out;
 
 	if (!game_scope)
 	{
-		auto folders_it = std::find_if(out.begin(), out.end(), [](const SettingCategory& category) { return category.id == "folders"; });
+		auto folders_it = std::find_if(out.begin(), out.end(), [](const SettingRows& category) { return category.id == "folders"; });
 		if (folders_it == out.end())
 		{
-			SettingCategory folders;
-			folders.id = "folders";
-			folders.label = "Folders & BIOS";
-			out.push_back(std::move(folders));
+			out.push_back({"folders", "Folders & BIOS", {}});
 			folders_it = std::prev(out.end());
 		}
-		SettingItem add_folder;
-		add_folder.id = "folders.add-folder";
-		add_folder.label = "Add game folder";
-		add_folder.value = "Browse";
-		add_folder.description = "Pick a folder on internal storage or USB to add to your game library.";
-		add_folder.kind = SettingKind::Action;
-		folders_it->items.insert(folders_it->items.begin(), std::move(add_folder));
+		static const SettingItem add_folder{"folders.add-folder", "Add game folder", "Browse",
+			"Pick a folder on internal storage or USB to add to your game library.", SettingKind::Action, {}};
+		folders_it->items.insert(folders_it->items.begin(), &add_folder);
 	}
 	out.push_back({"__advanced", game_scope ? "Advanced (this game)" : "Advanced settings", {}});
 	return out;
@@ -851,7 +857,7 @@ void UiModel::SyncSettingsFocus()
 	m_settings_category = ClampIndex(m_settings_category, static_cast<int>(categories.size()));
 	if (!categories.empty())
 	{
-		const SettingCategory& category = categories[static_cast<size_t>(m_settings_category)];
+		const auto& category = categories[static_cast<size_t>(m_settings_category)];
 		int& item = m_settings_item_by_category[category.id];
 		item = ClampIndex(item, static_cast<int>(category.items.size()));
 		if (category.items.empty())
@@ -988,8 +994,8 @@ void UiModel::ActivateHome(int index)
 
 void UiModel::HandleLibrary(const LogicalInput& in)
 {
-	const std::vector<FilterOption> filters = Filters();
-	const std::vector<const GameEntry*> games = VisibleGames();
+	const auto& filters = Filters();
+	const auto& games = VisibleGames();
 	const bool empty = games.empty();
 	const int content_count = empty ? static_cast<int>(EmptyLibraryActions(m_library_search).size()) :
 		static_cast<int>(games.size());
@@ -1086,7 +1092,7 @@ void UiModel::HandleLibrary(const LogicalInput& in)
 	}
 
 	m_grid_index = ClampIndex(m_grid_index, content_count);
-	m_library_focus_game_id = games[static_cast<size_t>(m_grid_index)]->id;
+	m_library_focus_game_id = m_snapshot.games[games[m_grid_index]].id;
 	if (in.square)
 	{
 		OpenGameDetail(m_library_focus_game_id);
@@ -1098,10 +1104,10 @@ void UiModel::HandleLibrary(const LogicalInput& in)
 
 void UiModel::ActivateLibraryTile()
 {
-	const std::vector<const GameEntry*> games = VisibleGames();
+	const auto& games = VisibleGames();
 	if (games.empty())
 		return;
-	const GameEntry& game = *games[static_cast<size_t>(ClampIndex(m_grid_index, static_cast<int>(games.size())))];
+	const GameEntry& game = m_snapshot.games[games[ClampIndex(m_grid_index, static_cast<int>(games.size()))]];
 	m_library_focus_game_id = game.id;
 	if (GameLaunchable(game))
 		RequestLaunchGame(game.id);
@@ -1454,7 +1460,7 @@ void UiModel::ActivateMemoryCard()
 
 void UiModel::HandleSettings(const LogicalInput& in)
 {
-	const std::vector<SettingCategory> categories = VisibleSettingsCategories();
+	const auto categories = VisibleSettingsCategories();
 	if (categories.empty())
 	{
 		if (in.circle)
@@ -1463,7 +1469,7 @@ void UiModel::HandleSettings(const LogicalInput& in)
 	}
 	const int category_count = static_cast<int>(categories.size());
 	m_settings_category = ClampIndex(m_settings_category, category_count);
-	const SettingCategory& category = categories[static_cast<size_t>(m_settings_category)];
+	const auto& category = categories[static_cast<size_t>(m_settings_category)];
 	int& item_index = m_settings_item_by_category[category.id];
 	const int item_count = static_cast<int>(category.items.size());
 
@@ -1521,7 +1527,7 @@ void UiModel::HandleSettings(const LogicalInput& in)
 	}
 	if (item_count == 0)
 		return;
-	const SettingItem& item = category.items[static_cast<size_t>(ClampIndex(item_index, item_count))];
+	const SettingItem& item = *category.items[static_cast<size_t>(ClampIndex(item_index, item_count))];
 	if (in.square && item.modified)
 	{
 		OpenDialog(PendingAction::ResetSetting, "Reset setting?", item.label + " returns to its default value.",
@@ -1529,25 +1535,9 @@ void UiModel::HandleSettings(const LogicalInput& in)
 		return;
 	}
 	if (in.left)
-		ActivateSettingsItem(-1);
+		ChangeSetting(item, -1);
 	else if (in.right || in.cross)
-		ActivateSettingsItem(1);
-}
-
-void UiModel::ActivateSettingsItem(int direction)
-{
-	const std::vector<SettingCategory> categories = VisibleSettingsCategories();
-	if (categories.empty())
-		return;
-	const SettingCategory& category = categories[static_cast<size_t>(ClampIndex(m_settings_category,
-		static_cast<int>(categories.size())))];
-	if (category.items.empty())
-		return;
-	int item_index = 0;
-	if (const auto it = m_settings_item_by_category.find(category.id); it != m_settings_item_by_category.end())
-		item_index = it->second;
-	const SettingItem& item = category.items[static_cast<size_t>(ClampIndex(item_index, static_cast<int>(category.items.size())))];
-	ChangeSetting(item, direction);
+		ChangeSetting(item, 1);
 }
 
 void UiModel::ChangeSetting(const SettingItem& item, int direction)
@@ -2318,13 +2308,22 @@ UiView UiModel::BuildView() const
 			view.title = "Library";
 			view.library_view = m_library_view;
 			view.library_sort = m_library_sort;
-			const std::vector<FilterOption> filters = Filters();
+			const auto& filters = Filters();
 			const FilterOption& active_filter = filters[static_cast<size_t>(ClampIndex(m_filter_index, static_cast<int>(filters.size())))];
 			view.library_filter_label = active_filter.label;
-			const std::vector<const GameEntry*> games = VisibleGames();
-			for (size_t i = 0; i < games.size(); i++)
+			const auto& games = VisibleGames();
+			view.tile_count = games.size();
+			// Even at 50% text, a 1080-unit layout fits at most 25 list rows (42 units each).
+			// Keep an extra row above focus for scroll cues and align grid windows to columns.
+			const bool grid = m_library_view == LibraryViewMode::Grid;
+			const int span = m_library_view == LibraryViewMode::Fan ? kFanSpan : (grid ? 4 * kLibraryColumns : 26);
+			const int anchor = grid ? m_grid_index - m_grid_index % kLibraryColumns : m_grid_index;
+			view.first_tile = static_cast<size_t>(std::max(0, anchor - span));
+			const size_t end = std::min(games.size(), static_cast<size_t>(anchor + (grid ? 2 * kLibraryColumns : span + 1)));
+			view.tiles.reserve(end - view.first_tile);
+			for (size_t i = view.first_tile; i < end; i++)
 			{
-				const GameEntry& game = *games[i];
+				const GameEntry& game = m_snapshot.games[games[i]];
 				UiTile tile;
 				tile.id = game.id;
 				tile.title = game.title.empty() ? game.file : game.title;
@@ -2346,7 +2345,7 @@ UiView UiModel::BuildView() const
 				if (game.save_state_count > 0)
 					meta += (meta.empty() ? "" : " · ") + std::to_string(game.save_state_count) +
 						(game.save_state_count == 1 ? " save" : " saves");
-				tile.meta = meta;
+				tile.meta = std::move(meta);
 				tile.cover_key = game.cover_path.empty() ? "proc:" + game.id : game.cover_path;
 				tile.badges = game.badges;
 				if (game.favorite)
@@ -2359,7 +2358,7 @@ UiView UiModel::BuildView() const
 				tile.focused = static_cast<int>(i) == m_grid_index;
 				if (tile.focused)
 					view.focus_id = "game:" + tile.id;
-				view.tiles.push_back(tile);
+				view.tiles.push_back(std::move(tile));
 			}
 			if (games.empty())
 			{
@@ -2581,7 +2580,7 @@ UiView UiModel::BuildView() const
 		}
 		case Screen::Settings:
 		{
-			const std::vector<SettingCategory> categories = VisibleSettingsCategories();
+			const auto categories = VisibleSettingsCategories();
 			if (!m_settings_game_id.empty())
 			{
 				const GameEntry* game = FindGame(m_settings_game_id);
@@ -2595,7 +2594,7 @@ UiView UiModel::BuildView() const
 			}
 			for (size_t i = 0; i < categories.size(); i++)
 			{
-				const SettingCategory& category = categories[i];
+				const auto& category = categories[i];
 				UiEntry entry;
 				entry.id = category.id;
 				entry.label = category.label;
@@ -2608,25 +2607,29 @@ UiView UiModel::BuildView() const
 			}
 			if (!categories.empty())
 			{
-				const SettingCategory& category = categories[static_cast<size_t>(ClampIndex(m_settings_category,
+				const auto& category = categories[static_cast<size_t>(ClampIndex(m_settings_category,
 					static_cast<int>(categories.size())))];
 				int item_index = 0;
 				if (const auto it = m_settings_item_by_category.find(category.id); it != m_settings_item_by_category.end())
 					item_index = it->second;
 				for (size_t i = 0; i < category.items.size(); i++)
 				{
-					const SettingItem& setting = category.items[i];
+					const SettingItem& setting = *category.items[i];
 					UiEntry entry;
 					entry.id = setting.id;
 					entry.label = setting.label;
 					entry.value = setting.value;
-					for (size_t c = 0; c < setting.choices.size(); c++)
+					entry.option_count = setting.choices.size();
+					if (entry.option_count <= UiEntry::kMaxOptionChips)
+						for (const auto& choice : setting.choices)
+							entry.options.push_back(choice.label);
+					for (size_t c = entry.option_count; c > 0; --c)
 					{
-						entry.options.push_back(setting.choices[c].label);
-						if (setting.choices[c].value == setting.value)
+						if (setting.choices[c - 1].value == setting.value)
 						{
-							entry.value = setting.choices[c].label;
-							entry.option_index = static_cast<int>(c);
+							entry.value = setting.choices[c - 1].label;
+							entry.option_index = static_cast<int>(c - 1);
+							break;
 						}
 					}
 					entry.detail = setting.description;
@@ -2637,7 +2640,7 @@ UiView UiModel::BuildView() const
 					entry.focused = m_settings_zone == 1 && static_cast<int>(i) == item_index;
 					if (entry.focused)
 						view.focus_id = "setting:" + entry.id;
-					view.items.push_back(entry);
+					view.items.push_back(std::move(entry));
 				}
 				if (category.id == "__advanced")
 					view.status = "Press Cross for expert graphics, hardware fixes, CPU, controls and network options";

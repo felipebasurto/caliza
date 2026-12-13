@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CDVD/CDVD.h"
+#include "CDVD/DiscLayout.h"
 #include "CDVD/ThreadedFileReader.h"
 #include <memory>
 #include <string>
@@ -37,11 +38,7 @@ protected:
 	u32 m_current_lsn;
 
 	isoType m_type;
-	u32 m_flags;
-
-	s32 m_offset;
-	s32 m_blockofs;
-	u32 m_blocksize;
+	DiscLayout::Layout m_layout;
 
 	// total number of blocks in the ISO image (including all parts)
 	u32 m_blocks;
@@ -58,7 +55,8 @@ public:
 
 	isoType GetType() const noexcept { return m_type; }
 	uint GetBlockCount() const noexcept { return m_blocks; }
-	int GetBlockOffset() const  noexcept { return m_blockofs; }
+	uint GetPrimarySector() const noexcept { return m_layout.primary; }
+	u8 GetTrackType() const noexcept;
 
 	const std::string& GetFilename() const
 	{
@@ -68,21 +66,18 @@ public:
 	bool Open(std::string srcfile, Error* error);
 	bool Precache(ProgressCallback* progress, Error* error);
 	void Close();
-	bool Detect(bool readType = true);
-
-	int ReadSync(u8* dst, uint lsn);
+	int ReadSector(u8* dst, uint lsn, uint mode);
 
 	void FormatSubQ(u32 lsn, cdvdSubQ* subq) const noexcept;
-	bool HasSubchannelData() const noexcept { return m_blocksize == 2448 && m_blockofs == 0; }
 
 	void BeginRead2(uint lsn);
 	int FinishRead3(u8* dest, uint mode);
 
-protected:
+private:
 	void _init();
-
-	bool tryIsoType(u32 size, u32 offset, u32 blockofs);
-	void FindParts();
+	bool Detect();
+	bool FinishPendingRead();
+	int FormatSector(u8* dst, const u8* src, uint lsn, uint mode) const;
 };
 
 class OutputIsoFile final

@@ -137,6 +137,7 @@ namespace Patch
 	static std::vector<std::string> s_enabled_patches;
 	static std::vector<std::string> s_just_enabled_cheats;
 	static std::vector<std::string> s_just_enabled_patches;
+	static std::string s_patches_serial;
 	static u32 s_patches_crc;
 	static std::optional<float> s_override_aspect_ratio;
 	static std::optional<GSInterlaceMode> s_override_interlace_mode;
@@ -717,12 +718,15 @@ u32 Patch::EnablePatches(const std::vector<PatchGroup>* patches, const std::vect
 void Patch::ReloadPatches(const std::string& serial, u32 crc, bool reload_files, bool reload_enabled_list, bool verbose,
 	bool verbose_if_changed)
 {
-	reload_files |= (s_patches_crc != crc);
-	s_patches_crc = crc;
-
+	// Multi-disc games can share an executable CRC. A database reload
+	// replaces that disc's dynamic patterns, including when it has none.
+	reload_files |= (s_patches_crc != crc || s_patches_serial != serial);
 	if (reload_files)
 	{
+		s_patches_serial = serial;
+		s_patches_crc = crc;
 		s_gamedb_patches.clear();
+		s_active_gamedb_dynamic_patches.clear();
 
 		const GameDatabaseSchema::GameEntry* game = GameDatabase::findGame(serial);
 		if (game)
@@ -774,10 +778,10 @@ void Patch::UpdateActivePatches(bool reload_enabled_list, bool verbose, bool ver
 	if (EmuConfig.EnablePatches)
 	{
 		gp_count = EnablePatches(&s_gamedb_patches, std::vector<std::string>(), nullptr);
-		s_gamedb_counts = gp_count;
 		if (gp_count > 0)
 			message.append(TRANSLATE_PLURAL_STR("Patch", "%n GameDB patches are active.", "OSD Message", gp_count));
 	}
+	s_gamedb_counts = gp_count;
 
 	const u32 p_count = EnablePatches(
 		&s_game_patches, s_enabled_patches, apply_new_patches ? &s_just_enabled_patches : nullptr);
@@ -872,7 +876,9 @@ void Patch::UnloadPatches()
 {
 	s_override_interlace_mode = {};
 	s_override_aspect_ratio = {};
+	s_patches_serial.clear();
 	s_patches_crc = 0;
+	s_gamedb_counts = s_patches_counts = s_cheats_counts = 0;
 	s_active_patches = {};
 	s_active_pnach_dynamic_patches = {};
 	s_active_gamedb_dynamic_patches = {};
@@ -1190,8 +1196,11 @@ void Patch::ApplyDynamicPatches(u32 pc)
 {
 	for (const auto& dynpatch : s_active_pnach_dynamic_patches)
 		ApplyDynaPatch(dynpatch, pc);
-	for (const auto& dynpatch : s_active_gamedb_dynamic_patches)
-		ApplyDynaPatch(dynpatch, pc);
+	if (EmuConfig.EnablePatches)
+	{
+		for (const auto& dynpatch : s_active_gamedb_dynamic_patches)
+			ApplyDynaPatch(dynpatch, pc);
+	}
 }
 
 void Patch::LoadDynamicPatches(const std::vector<DynamicPatch>& patches)

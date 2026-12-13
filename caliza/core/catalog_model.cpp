@@ -325,7 +325,7 @@ bool ParseJsonStringArrayAt(const std::string& json, size_t& pos, std::vector<st
 bool IsDiscImageName(const std::string& name)
 {
 	return HasExtension(name, ".iso") || HasExtension(name, ".chd") || HasExtension(name, ".cso") || HasExtension(name, ".zso") ||
-	       HasExtension(name, ".bin") || HasExtension(name, ".img") || IsElfName(name);
+	       IsRawImageCandidateName(name) || IsElfName(name);
 }
 
 bool IsElfName(const std::string& name)
@@ -340,7 +340,7 @@ bool IsCatalogMediaName(const std::string& name)
 
 bool IsRawImageCandidateName(const std::string& name)
 {
-	return HasExtension(name, ".bin") || HasExtension(name, ".img");
+	return HasExtension(name, ".bin") || HasExtension(name, ".img") || HasExtension(name, ".mdf");
 }
 
 bool ShouldSkipScanSubfolder(const std::string& name)

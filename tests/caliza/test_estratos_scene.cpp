@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -93,6 +94,53 @@ void TestDrawListBatching()
 	CHECK(!dl.HasOpaqueFullscreenBackdrop());
 }
 
+void CheckWindowGeometry(caliza::EstratosScene& scene)
+{
+	using namespace caliza;
+	UiView full;
+	full.screen = Screen::Library;
+	full.title = "Library";
+	full.tile_count = 123;
+	for (size_t i = 0; i < full.tile_count; ++i)
+	{
+		auto& tile = full.tiles.emplace_back();
+		tile.id = tile.title = std::to_string(i);
+		tile.cover_key = "proc:" + tile.id;
+	}
+	for (auto mode : {LibraryViewMode::Grid, LibraryViewMode::Fan, LibraryViewMode::List})
+	{
+		full.library_view = mode;
+		for (unsigned scale : {50u, 100u, 200u})
+		{
+			full.accessibility.text_scale_percent = scale;
+			scene.Motion() = {};
+			double now = 1.0;
+			for (size_t focus : {64u, 65u, 66u, 122u})
+			{
+				for (size_t i = 0; i < full.tiles.size(); ++i)
+					full.tiles[i].focused = i == focus;
+				full.focus_id = "game:" + full.tiles[focus].id;
+				const size_t anchor = mode == LibraryViewMode::Grid ? focus - focus % 5 : focus;
+				const size_t span = mode == LibraryViewMode::Grid ? 20 : mode == LibraryViewMode::Fan ? 4 : 26;
+				UiView window = full;
+				window.first_tile = anchor - span;
+				const size_t end = std::min(full.tiles.size(), anchor + (mode == LibraryViewMode::Grid ? 10 : span + 1));
+				window.tiles.assign(full.tiles.begin() + window.first_tile, full.tiles.begin() + end);
+				const auto before = scene.Motion();
+				const auto expected = scene.Build(full, 1920, 1080, now);
+				scene.Motion() = before;
+				const auto actual = scene.Build(window, 1920, 1080, now);
+				CHECK(expected.VertexCount() == actual.VertexCount() &&
+					std::memcmp(expected.Vertices().data(), actual.Vertices().data(), actual.VertexCount() * sizeof(DrawVertex)) == 0);
+				CHECK(expected.Batches().size() == actual.Batches().size());
+				for (size_t i = 0; i < std::min(expected.Batches().size(), actual.Batches().size()); ++i)
+					CHECK(expected.Batches()[i].texture == actual.Batches()[i].texture);
+				now += 0.08;
+			}
+		}
+	}
+}
+
 void TestSceneBuildIntoAndAtmosphere()
 {
 	using namespace caliza;
@@ -176,6 +224,7 @@ void TestSceneBuildIntoAndAtmosphere()
 	const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	std::printf("estratos scene test passed (1080p home: %.3f ms/frame avg, %zu verts, %zu batches)\n",
 		elapsed_ms / kFrames, reused.VertexCount(), reused.Batches().size());
+	CheckWindowGeometry(scene);
 }
 
 // EstratosScene::CoverFor must draw a resolved cover_path's actual file (what ui_model.cpp sets GameEntry::cover_path

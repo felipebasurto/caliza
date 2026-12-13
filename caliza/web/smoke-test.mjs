@@ -39,6 +39,7 @@ check(js.includes("CALIZA_TEST_MODE"), "app lacks explicit test-mode isolation")
 check(js.includes('"Caliza/"'), "canonical settings key prefix construction missing");
 check(js.includes("settingVisibleForRenderer") && js.includes("data.resolution"), "app does not consume renderer/schema settings metadata");
 check(!js.includes("OrbisMTVURingKB"), "internal MTVU ring control is exposed by the web table");
+check(js.includes('"Pad1/Type"') && js.includes('"NeGcon"') && js.includes('"Popn"'), "specialty controller type row missing from the web table");
 
 const syntax = spawnSync(process.execPath, ["--check", join(root, "app.js")], { encoding: "utf8" });
 check(syntax.status === 0, "app.js syntax check failed: " + syntax.stderr);

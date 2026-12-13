@@ -193,6 +193,23 @@ struct alignas(16) VURegs
 	bool IsVU1() const;
 	bool IsVU0() const;
 
+	// PCSX2 d015b27b91: only arithmetic instructions contribute new sticky
+	// flags. Apply the same rule on a normal retirement and a forced drain.
+	void CommitFMACFlags(const fmacPipe& result)
+	{
+		if (result.flagreg & (1 << REG_CLIP_FLAG))
+			VI[REG_CLIP_FLAG].UL = result.clipflag;
+		u32& status = VI[REG_STATUS_FLAG].UL;
+		if (result.flagreg & (1 << REG_STATUS_FLAG))
+			status = (status & 0x30) | (result.statusflag & 0xFCF);
+		else if (result.flagreg & (1 << REG_MAC_FLAG))
+		{
+			const u32 flags = result.statusflag & 0xF;
+			status = (status & 0xFF0) | flags | (flags << 6);
+		}
+		VI[REG_MAC_FLAG].UL = result.macflag;
+	}
+
 	VIFregisters& GetVifRegs() const
 	{
 		return IsVU1() ? vif1Regs : vif0Regs;

@@ -355,22 +355,11 @@ void MTGS::MainLoop()
 
 	std::unique_lock mtvu_lock(s_mtx_RingBufferBusy2);
 
-	// PS5 port (vk-285-85): see Command::MTVUGSPacket. XGKICK posts claimed ahead, and PATH1 bytes read
-	// but not yet given back to readAmount (the VU thread's room check); given back before this thread
-	// waits on anything, so the VU thread never waits on bytes this thread already read.
+	// XGKICK posts claimed ahead. PATH1 bytes are retired by the queue's Pop.
 	s32 orbis_xgkick_credits = 0;
-	u32 orbis_path1_read = 0;
-	const auto orbis_flush_path1_read = [&orbis_path1_read]() {
-		if (orbis_path1_read)
-		{
-			gifUnit.gifPath[GIF_PATH_1].readAmount.fetch_sub(orbis_path1_read, std::memory_order_acq_rel);
-			orbis_path1_read = 0;
-		}
-	};
 
 	while (true)
 	{
-		orbis_flush_path1_read(); // vk-285-85: before an idle present or a wait for work
 		if (s_run_idle_flag.load(std::memory_order_acquire) && VMManager::GetState() != VMState::Running && GSHasDisplayWindow())
 		{
 			if (!s_sem_event.CheckForWork())
@@ -535,8 +524,7 @@ void MTGS::MainLoop()
 					// atomics on lines the VU thread writes per program). Only this thread takes XGKICK
 					// posts, so it claims every post there is at once and counts them down itself; a post
 					// means the VU thread pushed its packet first, so the queue needs no empty check then.
-					// PATH1's readAmount is given back in batches (orbis_flush_path1_read, before any
-					// wait). Before sleeping on a post it spins ~20 us with the lock released.
+					// Before sleeping on a post it spins ~20 us with the lock released.
 					// Needs proper testing.
 					if (orbis_xgkick_credits > 0)
 						orbis_xgkick_credits--;
@@ -545,7 +533,9 @@ void MTGS::MainLoop()
 						s32 got = vu1Thread.semaXGkick.TryWaitAll();
 						if (got == 0)
 						{
-							orbis_flush_path1_read();
+							// A producer waiting for PATH1 byte room must not depend on
+							// retirement bytes still staged in this thread while it sleeps.
+							g_mtvu_path1.Flush();
 							mtvu_lock.unlock();
 							for (u32 waited = 0; waited < 20000 && got == 0;)
 							{
@@ -563,7 +553,7 @@ void MTGS::MainLoop()
 						orbis_xgkick_credits = got - 1;
 					}
 					Gif_Path& path = gifUnit.gifPath[GIF_PATH_1];
-					GS_Packet gsPack = path.mtvu.gsPackQueue.front(); // vu1 program's xgkick packet(s)
+					const auto gsPack = g_mtvu_path1.Peek();
 					// PS5 port (vk-285-92): with another XGKICK already claimed, the next program's packet is
 					// complete (the VU thread pushes before it posts): start pulling its first lines over from
 					// the VU thread's cache while this one is parsed. Reading VU1's vertices as they arrived
@@ -571,7 +561,7 @@ void MTGS::MainLoop()
 					// handlers). Needs proper testing.
 					if (orbis_xgkick_credits > 0)
 					{
-						const GS_Packet& next = path.mtvu.gsPackQueue.peek(1);
+						const auto& next = g_mtvu_path1.Peek(1);
 						if (next.size)
 						{
 							const char* p = reinterpret_cast<const char*>(&path.buffer[next.offset]);
@@ -584,10 +574,7 @@ void MTGS::MainLoop()
 					}
 					if (gsPack.size)
 						GSgifTransfer((u8*)&path.buffer[gsPack.offset], gsPack.size / 16);
-					orbis_path1_read += gsPack.size + gsPack.readAmount;
-					if (orbis_path1_read >= (64u << 10))
-						orbis_flush_path1_read();
-					path.PopGSPacketMTVU(); // Should be done last, for proper Gif_MTGS_Wait()
+					g_mtvu_path1.Pop(); // Must be last, including for Gif_MTGS_Wait().
 					break;
 				}
 
@@ -682,6 +669,11 @@ void MTGS::MainLoop()
 				pxAssert(s_WritePos == newringpos);
 			}
 
+			// Do not let another thread observe an empty ring before byte retirement
+			// staged by the packet(s) that emptied it is visible. The cached write
+			// position can be stale here; a false positive merely flushes early.
+			if (newringpos == orbis_write_pos)
+				g_mtvu_path1.Flush();
 			s_ReadPos.store(newringpos, std::memory_order_release);
 
 			if (s_SignalRingEnable.load(std::memory_order_acquire))
@@ -696,6 +688,11 @@ void MTGS::MainLoop()
 				}
 			}
 		}
+
+		// Publish staged PATH1 byte retirement before reporting or entering idle.
+		// WaitGS can otherwise observe an empty ring and proceed while PendingBytes
+		// still reflects bytes this thread has already retired.
+		g_mtvu_path1.Flush();
 
 		// TODO: With the new race-free WorkSema do we still need these?
 

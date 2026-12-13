@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0+
 
 #include "GSRendererPGS.h"
+#include "PGSCacheCheckpoint.h"
 #include "GS/GSState.h"
 #include "GS.h"
 #include "math.hpp"
@@ -247,11 +248,13 @@ static bool pgs_pipeline_cache_enabled()
 // Size of the last blob written (or loaded), so the periodic check only writes when this
 // session compiled something new. The writer thread updates it only after the rename succeeds.
 static std::atomic<size_t> s_pgs_cache_saved_size{0};
+static PGSCacheCheckpoint s_pgs_checkpoint;
 
 static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 {
 	if (!pgs_pipeline_cache_enabled())
 		return;
+	s_pgs_checkpoint = {};
 	const std::string path = pgs_pipeline_cache_path();
 	std::vector<u8> data;
 	if (FILE *f = std::fopen(path.c_str(), "rb"))
@@ -283,12 +286,13 @@ static void pgs_load_pipeline_cache(Vulkan::Device &dev)
 // vkGetPipelineCacheData is inherently racy while compile threads add variants: the size can
 // grow between the size query and the data query. Retry a few times with a fresh size instead
 // of dropping the whole save ("Failed to get pipeline cache data" in Granite otherwise).
-static bool pgs_snapshot_pipeline_cache(Vulkan::Device &dev, std::vector<u8> &data, size_t &size)
+static bool pgs_snapshot_pipeline_cache(Vulkan::Device &dev, std::vector<u8> &data, size_t &size, bool periodic)
 {
 	for (unsigned attempt = 0; attempt < 4; attempt++)
 	{
 		size = dev.get_pipeline_cache_size();
-		if (size == 0 || size > 64 * 1024 * 1024 || size == s_pgs_cache_saved_size.load(std::memory_order_relaxed))
+		if (!s_pgs_checkpoint.ShouldSnapshot(size, s_pgs_cache_saved_size.load(std::memory_order_relaxed),
+				periodic && attempt == 0))
 			return false;
 
 		data.assign(size, 0);
@@ -388,28 +392,31 @@ struct PGSPipelineCacheWriter
 	bool active = false;
 };
 
-static PGSPipelineCacheWriter &pgs_cache_writer()
-{
-	static PGSPipelineCacheWriter *writer = new PGSPipelineCacheWriter();
-	return *writer;
-}
+// Only the GS thread creates/submits/waits. A clean cache needs no detached
+// helper or stack allocation, including on the renderer shutdown path.
+static PGSPipelineCacheWriter *s_pgs_writer = nullptr;
 
-static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why)
+static void pgs_save_pipeline_cache(Vulkan::Device &dev, const char *why, bool periodic = false)
 {
 	if (!pgs_pipeline_cache_enabled())
 		return;
+	// A periodic write may already contain the final version. Wait for its
+	// rename before deciding whether a forced save needs another full copy.
+	if (!periodic && s_pgs_writer)
+		s_pgs_writer->WaitIdle();
 	std::vector<u8> data;
 	size_t size = 0;
-	if (!pgs_snapshot_pipeline_cache(dev, data, size) || size == s_pgs_cache_saved_size.load(std::memory_order_relaxed))
+	if (!pgs_snapshot_pipeline_cache(dev, data, size, periodic) || size == s_pgs_cache_saved_size.load(std::memory_order_relaxed))
 		return;
-	pgs_cache_writer().Submit(std::move(data), why);
+	if (!s_pgs_writer)
+		s_pgs_writer = new PGSPipelineCacheWriter();
+	s_pgs_writer->Submit(std::move(data), why);
 }
 
 static void pgs_wait_pipeline_cache_writes()
 {
-	if (!pgs_pipeline_cache_enabled())
-		return;
-	pgs_cache_writer().WaitIdle();
+	if (s_pgs_writer)
+		s_pgs_writer->WaitIdle();
 }
 #endif
 
@@ -1009,7 +1016,7 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	if (s_pgs_cache_vs >= 1500)
 	{
 		s_pgs_cache_vs = 0;
-		pgs_save_pipeline_cache(wsi.get_device(), "new pipelines");
+		pgs_save_pipeline_cache(wsi.get_device(), "new pipelines", true);
 	}
 	if (s_pgs_vs >= 50)
 	{

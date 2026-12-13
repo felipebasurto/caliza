@@ -339,7 +339,8 @@ void TestBackendSavedSourceRestartPersistence()
 	const std::string usb0 = temp.path + "/usb0";
 	std::string error;
 	CHECK_TRUE(storage::fs::MakeDirs(usb0 + "/custom", &error));
-	MakeMinimalIso(usb0 + "/custom/Persistent Game (USA).iso");
+	MakeMinimalIso(usb0 + "/custom/Persistent Game (USA).iso", 20,
+		"# BOOT2=cdrom0:\\SLUS_999.99;1\r\nboot2 = CDROM0:/DATA/slus_200.10;2\r\n");
 
 	std::string saved_id;
 	{
@@ -548,6 +549,42 @@ void TestMultiDiscAndM3uGrouping()
 	}
 }
 
+void TestPlaylistAcrossFolders()
+{
+	TempDir root;
+	const std::string dir = root.path + "/games";
+	const std::string first = dir + "/Side A/Opening.iso";
+	const std::string second = dir + "/Side B/Ending.iso";
+	MakeMinimalIso(first, 20, "BOOT2=cdrom0:\\SLUS_213.89;1\n");
+	MakeMinimalIso(second, 20, "BOOT2=cdrom0:\\SLUS_214.17;1\n");
+	CHECK_TRUE(WriteFile(dir + "/Episode.m3u",
+		"\xef\xbb\xbf" "Side A\\Opening.iso\r\n# Disc 2\r\nSide B/Ending.iso\r\n./Side B/Ending.iso\r\n"
+		"Missing.iso\r\n../Outside.iso\r\nSmall.bin\r\n"));
+	MakeMinimalIso(root.path + "/Outside.iso");
+	MakeMinimalIso(dir + "/Small.bin");
+	BackendOptions options;
+	options.data_root = root.path;
+	options.discovery.internal_root = root.path;
+	options.discovery.usb_roots.clear();
+	options.discovery.extended_roots.clear();
+	options.discovery.network_roots.clear();
+	StorageBackend backend(options);
+	EventLog log;
+	Command scan;
+	scan.type = CommandType::RescanAll;
+	const CommandEvent* ev = log.WaitTerminal(backend, backend.Post(scan));
+	CHECK_TRUE(ev && ev->status == CommandStatus::Succeeded);
+	const auto snapshot = backend.GetSnapshot();
+	CHECK_EQ(snapshot.games.size(), 1u);
+	if (!snapshot.games.empty())
+	{
+		const auto& game = snapshot.games.front();
+		CHECK_EQ(game.path, first);
+		CHECK_EQ(game.serial, std::string("SLUS-21389"));
+		CHECK_TRUE(game.disc_paths == std::vector<std::string>({first, second}));
+	}
+}
+
 void TestNetworkSourcesAndScanAlignment()
 {
 	TempDir env;
@@ -565,12 +602,26 @@ void TestNetworkSourcesAndScanAlignment()
 	MakeMinimalIso(net0 + "/PS2/Action/Depth2 (USA).iso");
 	MakeMinimalIso(net0 + "/PS2/Action/TooDeep/Depth3 (USA).iso");
 	MakeMinimalIso(net0 + "/PS2/Action/TooDeep/More/Depth4 (USA).iso");
+	// A raw Mode 1 track with a stored pregap. Keep the uninteresting tail sparse.
+	const std::string reference = ReadFile(net0 + "/PS2/Depth1 (USA).iso");
+	{
+		std::ofstream raw(net0 + "/PS2/Track.MDF", std::ios::binary);
+		for (size_t i = 0; i < reference.size() / 2048; ++i)
+		{
+			raw.seekp((150 + i) * 2448 + 16);
+			raw.write(reference.data() + i * 2048, 2048);
+		}
+		raw.seekp(7000 * 2448 - 1);
+		raw.put('\0');
+		CHECK_TRUE(raw.good());
+	}
 
 	// Skipped emulator folders and <16 MiB .bin/.img must stay excluded.
 	MakeMinimalIso(net0 + "/bios/BiosDir (USA).iso");
 	MakeMinimalIso(net0 + "/covers/CoversDir (USA).iso");
 	CHECK_TRUE(WriteFile(net0 + "/SmallBios.bin", std::string(1024, '\0')));
 	CHECK_TRUE(WriteFile(net0 + "/SmallCard.img", std::string(2048, '\0')));
+	CHECK_TRUE(WriteFile(net0 + "/SmallTrack.mdf", reference));
 
 	BackendOptions options;
 	options.data_root = data_root;
@@ -600,7 +651,10 @@ void TestNetworkSourcesAndScanAlignment()
 	CHECK_TRUE(scan != nullptr && scan->status == CommandStatus::Succeeded);
 
 	const Snapshot snap = backend.GetSnapshot();
-	CHECK_EQ(snap.games.size(), 5u);
+	CHECK_EQ(snap.games.size(), 6u);
+	CHECK_TRUE(std::any_of(snap.games.begin(), snap.games.end(), [](const GameEntry& g) {
+		return g.file == "Track.MDF" && g.can_launch && g.serial == "SLUS-20010";
+	}));
 	auto has_file = [&](const std::string& file) {
 		for (const GameEntry& g : snap.games)
 			if (g.file == file)
@@ -616,6 +670,7 @@ void TestNetworkSourcesAndScanAlignment()
 	CHECK_FALSE(has_file("CoversDir (USA).iso"));
 	CHECK_FALSE(has_file("SmallBios.bin"));
 	CHECK_FALSE(has_file("SmallCard.img"));
+	CHECK_FALSE(has_file("SmallTrack.mdf"));
 }
 
 } // namespace
@@ -629,6 +684,7 @@ int main()
 	TestBackendSavedSourceRestartPersistence();
 	TestCompressedImageHeaderValidation();
 	TestMultiDiscAndM3uGrouping();
+	TestPlaylistAcrossFolders();
 	TestNetworkSourcesAndScanAlignment();
 	if (Failures() == 0)
 	{

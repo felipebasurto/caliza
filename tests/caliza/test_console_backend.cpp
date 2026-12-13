@@ -3,12 +3,15 @@
 
 #include "test_contract_common.h"
 #include "../../caliza/core/console_backend.h"
+#include "../../caliza/core/disc_set.h"
+#include "../../caliza/native/save_state_index.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <set>
 #include <thread>
+#include <utime.h>
 
 using namespace caliza;
 using namespace caliza_test;
@@ -154,6 +157,49 @@ void TestCompleteSchemaProjection()
 	CHECK_TRUE(projected.count("hardware-fixes.user-hacks-half-pixel-offset") != 0);
 	CHECK_TRUE(projected.count("keyboard-and-mouse.mouse-buttons") != 0);
 	CHECK_TRUE(snapshot.settings.size() >= settings::Groups().size());
+}
+
+void TestIncrementalSnapshot()
+{
+	TempDir root;
+	auto options = TestOptions(root);
+	options.projection_refresh_ms = 60000;
+	options.hooks.web_panel_url = [] { return std::string("https://console.local"); };
+	std::atomic<size_t> completed_games{0};
+	options.hooks.scan_completed = [&](const auto& games) { completed_games += games.size(); };
+	ConsoleBackend backend(options);
+	EventLog log;
+	Snapshot current;
+	CHECK_TRUE(backend.RefreshSnapshot(current));
+	CHECK_FALSE(backend.RefreshSnapshot(current));
+	MakeMinimalIso(root.path + "/games/First.iso");
+	const auto scan = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	CHECK_EQ(completed_games.load(), 1u);
+	CHECK_TRUE(backend.RefreshSnapshot(current));
+	CHECK_TRUE(current.revision >= scan.revision);
+	CHECK_EQ(current.games.size(), 1u);
+	if (current.games.empty())
+		return;
+	const auto storage = current.storage_revision;
+	const auto projection = current.projection_revision;
+	const auto* data = current.games.data();
+	const auto selected = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SelectGame, current.games.front().id)));
+	CHECK_TRUE(backend.RefreshSnapshot(current));
+	CHECK_TRUE(current.revision >= selected.revision);
+	CHECK_EQ(current.selected_game_id, current.games.front().id);
+	CHECK_EQ(current.storage_revision, storage);
+	CHECK_TRUE(current.projection_revision > projection);
+	CHECK_TRUE(current.games.data() == data);
+	CHECK_FALSE(backend.RefreshSnapshot(current));
+	MakeMinimalIso(root.path + "/games/Second.iso");
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	CHECK_EQ(completed_games.load(), 3u);
+	CHECK_TRUE(backend.RefreshSnapshot(current));
+	CHECK_EQ(current.games.size(), 2u);
+	CHECK_TRUE(current.storage_revision > storage);
+	CHECK_FALSE(current.settings.empty());
+	CHECK_EQ(current.revision, backend.GetSnapshot().revision);
 }
 
 void TestSerializedSettingsAndAccessibilityMutation()
@@ -317,6 +363,113 @@ void TestLaunchHandoffAndRuntimeHonesty()
 	const CommandEvent pause = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::PauseVm)));
 	CHECK_EQ(static_cast<int>(pause.status), static_cast<int>(CommandStatus::Failed));
 	CHECK_TRUE(pause.message.find("not supported") != std::string::npos);
+}
+
+void TestMultiDiscLaunchAndResume()
+{
+	TempDir root;
+	const std::string dir = root.path + "/games";
+	const std::string first = dir + "/Chapter A/Opening.iso";
+	const std::string second = dir + "/Chapter B/Ending.iso";
+	const std::string startup = dir + "/Tools/Extra/Startup.iso";
+	const std::string elf = dir + "/Loader.elf";
+	MakeMinimalIso(first, 20, "BOOT2=cdrom0:\\SLUS_213.89;1\r\n");
+	MakeMinimalIso(second, 20, "BOOT2=cdrom0:\\SLUS_214.17;1\r\n");
+	MakeMinimalIso(startup);
+	CHECK_TRUE(WriteFile(elf, "\x7f" "ELF"));
+	CHECK_TRUE(WriteFile(dir + "/Episode.m3u", "Chapter A/Opening.iso\nChapter B/Ending.iso\n"));
+	const std::string states = root.path + "/savestates";
+	const std::string save1 = states + "/SLUS-21389 (10000001).resume.p2s";
+	const std::string save2 = states + "/SLUS-21417 (20000002).resume.p2s";
+	CHECK_TRUE(WriteFile(save1, "older"));
+	struct utimbuf old = {1000, 1000};
+	CHECK_EQ(utime(save1.c_str(), &old), 0);
+	CHECK_TRUE(WriteFile(save2, "newest"));
+	CHECK_TRUE(WriteFile(save2 + ".backup", "backup"));
+	CHECK_TRUE(WriteFile(states + "/SLUS-21417 (20000002).03.p2s", "slot"));
+	CHECK_TRUE(WriteFile(states + "/SLUS-21417 (bad).resume.p2s", "unrelated"));
+
+	struct Inspector final : ImageInspector
+	{
+		SaveStateIndex states;
+		bool Inspect(GameEntry& game) override
+		{
+			PosixImageInspector images;
+			if (!images.Inspect(game))
+				return false;
+			states.Project(game, [&](const std::string& path) {
+				GameEntry disc;
+				disc.file = storage::fs::BaseName(path);
+				disc.path = path;
+				disc.bytes = storage::fs::FileSize(path);
+				images.Inspect(disc);
+				return disc.serial;
+			});
+			return true;
+		}
+	};
+	auto options = TestOptions(root);
+	auto inspector = std::make_shared<Inspector>();
+	inspector->states.Scan(states);
+	options.storage.image_inspector = inspector;
+	CHECK_TRUE(WriteFile(options.global_settings_path, "Caliza/CheatDisc=Startup\nCaliza/CheatDiscStart=true\n"));
+	CHECK_TRUE(WriteFile(options.game_settings_dir + "/Loader.ini", "Caliza/ElfDisc=Opening.iso\n"));
+	ConsoleBackend backend(options);
+	EventLog log;
+	auto run = [&](Command cmd) { return WaitTerminal(backend, log, backend.Post(cmd)).status; };
+	CHECK_TRUE(run(MakeCommand(CommandType::RescanAll)) == CommandStatus::Succeeded);
+	const auto snapshot = backend.GetSnapshot();
+	const auto it = std::find_if(snapshot.games.begin(), snapshot.games.end(), [&](const auto& g) { return g.path == first; });
+	CHECK_TRUE(it != snapshot.games.end());
+	if (it == snapshot.games.end())
+		return;
+	CHECK_EQ(it->save_state_count, 3u);
+	CHECK_EQ(it->autosave_path, save2);
+	CHECK_EQ(it->autosave_disc_path, second);
+	const auto* choices = FindSettingItem(snapshot, "discs.cheat-disc-image");
+	CHECK_TRUE(choices && choices->choices.size() == 3);
+	if (choices)
+		CHECK_TRUE(std::any_of(choices->choices.begin(), choices->choices.end(), [](const auto& choice) {
+			return choice.value == "Opening.iso";
+		}));
+
+	const std::vector<std::string> images{first, second};
+	ConsoleLaunchRequest request;
+	CHECK_TRUE(run(MakeCommand(CommandType::LaunchGame, first, {}, "state=" + save1)) == CommandStatus::Failed);
+	CHECK_FALSE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(run(MakeCommand(CommandType::LaunchGame, first, {}, "state=" + save2)) == CommandStatus::Succeeded);
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(request.disc_paths == images);
+	CHECK_EQ(request.path, first);
+	CHECK_EQ(request.bound_disc_path, startup);
+	CHECK_EQ(request.resume_disc_path, second);
+	const auto resumed = DiscSet::Prepare(request.disc_paths, request.path, request.bound_disc_path,
+		!request.save_state_path.empty(), request.resume_disc_path);
+	CHECK_EQ(resumed.current, second);
+	CHECK_EQ(resumed.IndexOf(second), 3);
+	CHECK_EQ(resumed.Next(), startup);
+	CHECK_TRUE(run(MakeCommand(CommandType::LaunchSmartTune, first)) == CommandStatus::Succeeded);
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(request.smart_tune && request.save_state_path.empty() && request.resume_disc_path.empty());
+	const auto boot = DiscSet::Prepare(request.disc_paths, request.path, request.bound_disc_path, false, {});
+	CHECK_EQ(boot.current, startup);
+	CHECK_EQ(boot.Next(), first);
+	CHECK_TRUE(run(MakeCommand(CommandType::LaunchGame, elf)) == CommandStatus::Succeeded);
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_EQ(request.bound_disc_path, first);
+	CHECK_TRUE(request.disc_paths == images && !request.smart_tune);
+	CHECK_TRUE(run(MakeCommand(CommandType::LaunchSystemMenu)) == CommandStatus::Succeeded);
+	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_TRUE(request.disc_paths.empty() && request.save_state_path.empty() && !request.smart_tune);
+
+	SaveStateIndex backups;
+	CHECK_EQ(unlink(save2.c_str()), 0);
+	backups.Scan(states);
+	GameEntry fallback = *it;
+	backups.Project(fallback, [](const auto&) { return "SLUS-21417"; });
+	CHECK_EQ(fallback.autosave_path, save2 + ".backup");
+	CHECK_EQ(fallback.autosave_disc_path, second);
+	CHECK_EQ(fallback.save_state_count, 3u);
 }
 
 void TestProductionServiceCommandHooks()
@@ -791,6 +944,56 @@ void TestPerGameSettingsSerialAndMigration()
 	}
 }
 
+void TestManualHardwareFixes()
+{
+	TempDir root;
+	auto options = TestOptions(root);
+	options.hooks.manual_fix_settings = [](const std::string& serial) -> settings::SettingValues {
+		if (serial != "SLUS-21389")
+			return {};
+		return {{"UserHacks_AutoFlushLevel", "1"}, {"UserHacks_HalfPixelOffset", "4"},
+			{"UserHacks_TextureInsideRt", "1"}, {"UserHacks_TargetPageRearranging", "true"}};
+	};
+	int writes = 0;
+	options.hooks.edit_settings_file = [&](const auto& path, const auto& mutations, auto* summary, auto* error) {
+		++writes;
+		return TestEditSettings(path, mutations, summary, error);
+	};
+	MakeMinimalIso(root.path + "/games/Episode.iso", 20, "BOOT2 = cdrom0:\\SLUS_213.89;1\r\n");
+	const std::string ini = options.game_settings_dir + "/SLUS-21389.ini";
+	CHECK_TRUE(WriteFile(ini, "UserHacks=false\nUserHacks_AutoFlushLevel=2\n"));
+	ConsoleBackend backend(options);
+	EventLog log;
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll)));
+	const auto catalog = backend.GetSnapshot();
+	CHECK_EQ(catalog.games.size(), 1u);
+	if (catalog.games.empty())
+		return;
+	const std::string game = catalog.games.front().id;
+	WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, game)));
+	const auto automatic = backend.GetSnapshot();
+	const auto* half_pixel = FindSettingItem(automatic, "hardware-fixes.user-hacks-half-pixel-offset");
+	CHECK_TRUE(half_pixel && half_pixel->value == "4" && !half_pixel->modified);
+	CHECK_EQ(writes, 0);
+	const auto change = [&](const std::string& key, const std::string& value) {
+		const auto id = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, key, game);
+		CHECK_TRUE(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, id, {}, value))).status ==
+			CommandStatus::Succeeded);
+	};
+	change("UserHacks_HalfPixelOffset", "2");
+	CHECK_EQ(writes, 1);
+	const auto saved = ReadFile(ini);
+	CHECK_TRUE(saved.find("UserHacks=true\n") != std::string::npos);
+	CHECK_TRUE(saved.find("UserHacks_TargetPageRearranging=true\n") != std::string::npos);
+	CHECK_TRUE(saved.find("UserHacks_TextureInsideRt=1\n") != std::string::npos);
+	CHECK_TRUE(saved.find("UserHacks_HalfPixelOffset=2\n") != std::string::npos);
+	CHECK_TRUE(saved.find("UserHacks_AutoFlushLevel=2\n") != std::string::npos);
+	change("UserHacks", "false");
+	change("UserHacks", "true");
+	CHECK_TRUE(ReadFile(ini).find("UserHacks_HalfPixelOffset=2\n") != std::string::npos);
+	CHECK_FALSE(storage::fs::Exists(options.global_settings_path));
+}
+
 void TestGameCheatNamesNormalizeAndMasterCheatsCoordination()
 {
 	TempDir root;
@@ -858,6 +1061,59 @@ void TestTextureReplacementEnabledProjectionLayers()
 	const CommandEvent reset = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::ResetSetting, scoped)));
 	CHECK_EQ(static_cast<int>(reset.status), static_cast<int>(CommandStatus::Succeeded));
 	CHECK_TRUE(backend.GetSnapshot().texture_packs.enabled);
+}
+
+void TestSpecialtyControllerTypeMutation()
+{
+	TempDir root;
+	ConsoleBackendOptions options = TestOptions(root);
+	ConsoleBackend backend(options);
+	EventLog log;
+
+	const Snapshot initial_snapshot = backend.GetSnapshot();
+	const SettingItem* initial = FindSettingItem(initial_snapshot, "controller.player1-type");
+	CHECK_TRUE(initial != nullptr && initial->value == "DualShock2" && initial->choices.size() == 5);
+	if (initial)
+	{
+		CHECK_EQ(initial->choices[0].value, std::string("DualShock2"));
+		CHECK_TRUE(initial->choices[4].label.find("Pop'n") != std::string::npos);
+	}
+
+	const CommandEvent global = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SetSetting, "controller.player1-type", {}, "negcon")));
+	CHECK_EQ(static_cast<int>(global.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(ReadFile(options.global_settings_path).find("Pad1/Type=NeGcon\n") != std::string::npos);
+	const Snapshot projected_snapshot = backend.GetSnapshot();
+	const SettingItem* projected = FindSettingItem(projected_snapshot, "controller.player1-type");
+	CHECK_TRUE(projected != nullptr && projected->value == "NeGcon");
+
+	const CommandEvent invalid = WaitTerminal(backend, log,
+		backend.Post(MakeCommand(CommandType::SetSetting, "controller.player1-type", {}, "namco")));
+	CHECK_EQ(static_cast<int>(invalid.status), static_cast<int>(CommandStatus::Failed));
+	CHECK_TRUE(ReadFile(options.global_settings_path).find("Pad1/Type=namco") == std::string::npos);
+
+	MakeMinimalIso(root.path + "/games/Valid Game (USA).iso");
+	CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::RescanAll))).status),
+		static_cast<int>(CommandStatus::Succeeded));
+	const Snapshot scanned = backend.GetSnapshot();
+	CHECK_EQ(scanned.games.size(), 1u);
+	if (scanned.games.empty())
+		return;
+	const std::string scoped = ConsoleBackend::EncodeSettingId(ConsoleSettingScope::Game, "controller.player1-type", scanned.games.front().id);
+	const CommandEvent game = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SetSetting, scoped, {}, "Popn")));
+	CHECK_EQ(static_cast<int>(game.status), static_cast<int>(CommandStatus::Succeeded));
+	CHECK_TRUE(ReadFile(root.path + "/settings/SLUS-20010.ini").find("Pad1/Type=Popn\n") != std::string::npos);
+	CHECK_TRUE(ReadFile(options.global_settings_path).find("Pad1/Type=NeGcon\n") != std::string::npos);
+	CHECK_EQ(static_cast<int>(WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::SelectGame, scanned.games.front().id))).status),
+		static_cast<int>(CommandStatus::Succeeded));
+	const Snapshot game_snapshot = backend.GetSnapshot();
+	const SettingItem* game_row = FindSettingItem(game_snapshot, "controller.player1-type");
+	CHECK_TRUE(game_row != nullptr && game_row->value == "Popn");
+	const CommandEvent reset = WaitTerminal(backend, log, backend.Post(MakeCommand(CommandType::ResetSetting, scoped)));
+	CHECK_EQ(static_cast<int>(reset.status), static_cast<int>(CommandStatus::Succeeded));
+	const Snapshot inherited_snapshot = backend.GetSnapshot();
+	const SettingItem* inherited = FindSettingItem(inherited_snapshot, "controller.player1-type");
+	CHECK_TRUE(inherited != nullptr && inherited->value == "NeGcon");
 }
 
 void TestWebPanelSettingsScopeRegression()
@@ -1068,12 +1324,15 @@ void TestRendererAwareSettingsAndPgsCompositeMutation()
 int main()
 {
 	TestCompleteSchemaProjection();
+	TestIncrementalSnapshot();
 	TestSerializedSettingsAndAccessibilityMutation();
 	TestLibraryFolderCommandUsesSettingsOwner();
 	TestLibraryFolderRejectsDataRootAndRestoresSettings();
 	TestExternalPs2FolderDiscoveredAfterStartup();
 	TestLaunchHandoffAndRuntimeHonesty();
+	TestMultiDiscLaunchAndResume();
 	TestProductionServiceCommandHooks();
+	TestManualHardwareFixes();
 	TestGameCheatNamesNormalizeAndMasterCheatsCoordination();
 	TestTextureReplacementEnabledProjectionLayers();
 	TestAsyncProjectionRefreshOffRenderThread();
@@ -1081,6 +1340,7 @@ int main()
 	TestModernControlsCategoryAndBootLog();
 	TestLegacyPauseComboMigration();
 	TestPerGameSettingsSerialAndMigration();
+	TestSpecialtyControllerTypeMutation();
 	TestWebPanelSettingsScopeRegression();
 	TestRendererAwareSettingsAndPgsCompositeMutation();
 	if (Failures() == 0)

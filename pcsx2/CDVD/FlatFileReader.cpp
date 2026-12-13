@@ -67,8 +67,8 @@ ThreadedFileReader::Chunk FlatFileReader::ChunkForOffset(u64 offset)
 	else
 	{
 		chunk.chunkID = offset / CHUNK_SIZE;
-		chunk.length = static_cast<u32>(std::min<u64>(m_file_size - offset, CHUNK_SIZE));
 		chunk.offset = static_cast<u64>(chunk.chunkID) * CHUNK_SIZE;
+		chunk.length = static_cast<u32>(std::min<u64>(m_file_size - chunk.offset, CHUNK_SIZE));
 	}
 
 	return chunk;
@@ -110,5 +110,5 @@ void FlatFileReader::Close2()
 
 u32 FlatFileReader::GetBlockCount() const
 {
-	return static_cast<u32>(m_file_size / m_blocksize);
+	return m_file_size > m_dataoffset ? static_cast<u32>((m_file_size - m_dataoffset) / m_blocksize) : 0;
 }

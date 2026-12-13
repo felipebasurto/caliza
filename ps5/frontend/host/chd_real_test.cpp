@@ -226,6 +226,16 @@ void TestParentChildAndErrorSentences(const std::string& parent_chd, const std::
 	Check(!orphan_launchable && orphan_problem == "This CHD needs its parent file in the same folder.",
 		"parent-less child CHD gets clear missing-parent sentence: " + orphan_problem);
 
+	// A rescan must repair the same child without touching it or clearing the cache.
+	const std::string restored = child_orphan.substr(0, child_orphan.rfind('/')) + "/restored-parent.chd";
+	{
+		std::ifstream src(parent_chd, std::ios::binary);
+		std::ofstream dst(restored, std::ios::binary);
+		dst << src.rdbuf();
+		Check(dst.good(), "added the missing parent alongside the unchanged child");
+	}
+	Check(fe::ReadSerial(child_orphan, &reason) == parent_serial, "rescan resolves a previously missing CHD parent");
+
 	reason.clear();
 	bool bad_codec_launchable = true;
 	(void)fe::ReadSerial(work_dir + "/bad-codec.chd", &reason);

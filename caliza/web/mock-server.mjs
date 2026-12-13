@@ -42,6 +42,7 @@ const harnessSchema = {
     { key: "accurate_blending_unit", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
     { key: "HWDownloadMode", presentation: "segmented", ui_tier: "advanced", renderers: ["vulkan"] },
     { key: "fxaa", presentation: "toggle", ui_tier: "advanced", renderers: ["vulkan"] },
+    { key: "Pad1/Type", presentation: "choice-list", ui_tier: "advanced", renderers: ["vulkan", "parallel-gs", "software"] },
     { key: "EmuCore/Speedhacks/OrbisMTVURingKB", presentation: "hidden", ui_tier: "hidden", renderers: ["vulkan", "parallel-gs", "software"] },
   ],
 };

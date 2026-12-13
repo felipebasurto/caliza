@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "pcsx2/GS/Renderers/Vulkan/VKPipelineCacheStore.h"
+#include "pcsx2/GS/Renderers/parallel-gs/PGSCacheCheckpoint.h"
 
 #include <cstdio>
 
@@ -21,6 +22,22 @@ static int s_failures = 0;
 
 int main()
 {
+	// Replay the two periodic cache sizes from the Burnout 3 PS4 trace.
+	// A few KiB of new pipelines should not force two 34 MiB snapshots.
+	PGSCacheCheckpoint pgs;
+	constexpr size_t warm = 36086504, first = 36093704, last = 36109928;
+	CHECK(!pgs.ShouldSnapshot(first, warm, true));
+	CHECK(pgs.ShouldSnapshot(last, warm, true));
+	CHECK(pgs.ShouldSnapshot(last, warm, true)); // failed rename, old durable size
+	CHECK(!pgs.ShouldSnapshot(last, last, true));
+	CHECK(!pgs.ShouldSnapshot(last + 128, last, true));
+	CHECK(pgs.ShouldSnapshot(last + 128, last, false)); // exit before next checkpoint
+	CHECK(pgs.ShouldSnapshot(7170104, 0, true));
+	CHECK(pgs.ShouldSnapshot(13832984, 7170104, true));
+	CHECK(pgs.ShouldSnapshot(warm, last, true));
+	CHECK(!pgs.ShouldSnapshot(0, last, false));
+	CHECK(!pgs.ShouldSnapshot(64 * 1024 * 1024 + 1, last, false));
+
 	// The boot burst is saved once it goes quiet, without waiting for the interval.
 	Store::Clock clock;
 	CHECK(!clock.ShouldSave(100.0, true));

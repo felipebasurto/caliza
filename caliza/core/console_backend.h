@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +65,10 @@ struct ConsoleSettingsHooks
 	using VmCommand = std::function<bool(const Command& command, std::string* error)>;
 
 	EditSettingsFile edit_settings_file;
+	// The companion and native writers must serialize the entire read/seed/write
+	// sequence, including an edit of an already customized per-game file.
+	std::recursive_mutex* settings_mutex = nullptr;
+	std::function<settings::SettingValues(const std::string& serial)> manual_fix_settings;
 	ApplyRecommended apply_recommended;
 	CreateMemoryCard create_memory_card;
 	ListMemoryCardFiles list_memory_card_files;
@@ -74,6 +79,8 @@ struct ConsoleSettingsHooks
 	BootLog boot_log;
 	ListPatchGroups list_patch_groups;
 	FetchOnlinePatches fetch_online_patches;
+	// Once per successful scan command on the command worker, including scans too fast for UI polling.
+	std::function<void(const std::vector<GameEntry>&)> scan_completed;
 	DownloadCovers download_covers;
 	DownloadTexturePack download_texture_pack;
 	std::function<bool(const GameEntry&, const std::string&, std::string*)> import_texture_pack;
@@ -113,24 +120,6 @@ enum class ConsoleSettingScope
 	Game,
 };
 
-struct ConsoleLaunchRequest
-{
-	enum class Kind
-	{
-		None,
-		Game,
-		SystemMenu,
-	};
-	Kind kind = Kind::None;
-	CommandId command = 0;
-	std::string game_id;
-	std::string path;
-	std::string title;
-	std::string serial;
-	std::string save_state_path;
-	bool smart_tune = false;
-};
-
 // Console adapter boundary. It owns one serialized command queue. Storage commands are delegated to the
 // storage backend and re-published under the outer command id; settings/card/control/accessibility commands
 // go through the injected production mutation hooks. This preserves the contract's post-order mutation rule
@@ -145,6 +134,7 @@ public:
 	ConsoleBackend& operator=(const ConsoleBackend&) = delete;
 
 	Snapshot GetSnapshot() override;
+	bool RefreshSnapshot(Snapshot& current) override;
 	CommandId Post(const Command& command) override;
 	std::vector<CommandEvent> PollEvents() override;
 	FolderListing BrowseFolder(const std::string& path, const std::string& filter, uint32_t offset, uint32_t limit) override;

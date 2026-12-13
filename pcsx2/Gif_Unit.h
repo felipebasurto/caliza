@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #pragma once
+#include <chrono>
 #include <deque>
+#include <thread>
 #include "OrbisCopy.h" // vk-285-98
 #include "OrbisEEDiag.h" // vk-285-100: g_orbis_pfw
 #include "Gif.h"
@@ -11,8 +13,8 @@
 #include "GS/GSRegs.h"
 #include "MTGS.h"
 
-// FIXME common path ?
-#include "common/boost_spsc_queue.hpp"
+#include "common/AlignedMalloc.h"
+#include "MTVUPathQueue.h"
 
 struct GS_Packet;
 extern void Gif_MTGS_Wait(bool isMTVU);
@@ -209,19 +211,19 @@ struct alignas(64) OrbisGifFakeCounts
 };
 extern OrbisGifFakeCounts g_orbis_gif_fake;
 
-struct Gif_Path_MTVU
+// A single PATH1 queue instead of allocating the same queue for PATH2 and PATH3.
+using GifPath1Queue = MTVUPathQueue<MTGS::RingBufferSize / 2>;
+extern GifPath1Queue g_mtvu_path1;
+
+// Preserve the original queue's alignment: the prefix before mtvu is serialized.
+struct alignas(8) Gif_Path_MTVU
 {
 	u32 fakePackets; // PS5 port (vk-285-90): unused, see g_orbis_gif_fake (kept for the layout)
 	GS_Packet fakePacket;
-	// Set a size based on MTGS but keep a factor 2 to avoid too waste to much
-	// memory overhead. Note the struct is instantied 3 times (for each gif
-	// path)
-	ringbuffer_base<GS_Packet, MTGS::RingBufferSize / 2> gsPackQueue;
 	Gif_Path_MTVU() { Reset(); }
 	void Reset()
 	{
 		fakePackets = 0;
-		gsPackQueue.reset();
 		fakePacket.Reset();
 		fakePacket.size = ~0u; // Used to indicate that its a fake packet
 	}
@@ -270,6 +272,8 @@ struct Gif_Path
 			return;
 		}
 		mtvu.Reset();
+		if (idx == GIF_PATH_1)
+			g_mtvu_path1.Reset();
 		if (static_cast<u32>(idx) < 3) // vk-285-90 (idx is 0 when the constructor runs, before Init)
 			g_orbis_gif_fake.count[idx] = 0;
 		curSize = 0;
@@ -280,7 +284,11 @@ struct Gif_Path
 	}
 
 	bool isMTVU() const { return !idx && THREAD_VU1; }
-	s32 getReadAmount() { return readAmount.load(std::memory_order_acquire) + gsPack.readAmount; }
+	s32 getReadAmount()
+	{
+		const s32 pending = isMTVU() ? static_cast<s32>(g_mtvu_path1.PendingBytes()) : readAmount.load(std::memory_order_acquire);
+		return pending + gsPack.readAmount;
+	}
 	bool hasDataRemaining() const { return curOffset < curSize; }
 	bool isDone() const { return isMTVU() ? !g_orbis_gif_fake.count[GIF_PATH_1] : (!hasDataRemaining() && (state == GIF_PATH_IDLE || state == GIF_PATH_WAIT)); }
 
@@ -344,17 +352,19 @@ struct Gif_Path
 			GUNIT_LOG("CopyGSPacketData: Realigning packet!");
 			RealignPacket();
 		}
-		for (;;)
+		// MTGS is behind the packet start, or there is strictly more than
+		// `size` free before its cursor in the previous lap.
+		const s32 offset = curOffset - gsPack.size;
+		const s32 limit = std::max(offset, (s32)buffLimit + offset - (s32)curSize - (s32)size - 1);
+		if (isMTVU())
 		{
-			s32 offset = curOffset - gsPack.size;
-			s32 readPos = offset - getReadAmount();
-			if (readPos >= 0)
-				break; // MTGS is reading in back of curOffset
-			if ((s32)buffLimit + readPos > (s32)curSize + (s32)size)
-				break;      // Enough free front space
-			// Let MTGS run to free up buffer space. vk-285-124: either check above passes once getReadAmount() is at
-			// most offset (readPos >= 0) or below buffLimit + offset - curSize - size.
-			mtgsReadWait(std::max<s32>(offset, (s32)buffLimit + offset - (s32)curSize - (s32)size - 1));
+			while (!g_mtvu_path1.Fits(limit - gsPack.readAmount))
+				mtgsReadWait(limit);
+		}
+		else
+		{
+			while (getReadAmount() > limit)
+				mtgsReadWait(limit);
 		}
 		pxAssertMsg(curSize + size <= buffSize, "Gif Path Buffer Overflow!");
 		// PS5 port (vk-285-99): the next copy's lines, 1 KB on, asked for with write intent (see
@@ -531,43 +541,33 @@ struct Gif_Path
 	// MTVU: Gets called after VU1 execution on MTVU thread
 	void FinishGSPacketMTVU()
 	{
-		// Performance note: fetch_add atomic operation might create some stall for atomic
-		// operation in gsPack.push
-		readAmount.fetch_add(gsPack.size + gsPack.readAmount, std::memory_order_acq_rel);
-		while (!mtvu.gsPackQueue.push(gsPack))
-			;
+		// Match the PS4 runtime's bounded spin policy: at descriptor exhaustion
+		// a permanently runnable producer can starve the thread freeing slots.
+		unsigned spins = 0;
+		while (!g_mtvu_path1.Push(gsPack.offset, gsPack.size, gsPack.readAmount)) [[unlikely]]
+		{
+			if (spins < 64)
+			{
+				++spins;
+				_mm_pause();
+			}
+			else
+				std::this_thread::sleep_for(std::chrono::microseconds(50));
+		}
 
 		gsPack.Reset();
 		gsPack.offset = curOffset;
-	}
-
-	// MTVU: Gets called by MTGS thread
-	GS_Packet GetGSPacketMTVU()
-	{
-		// FIXME is the error path useful ?
-		if (!mtvu.gsPackQueue.empty())
-		{
-			return mtvu.gsPackQueue.front();
-		}
-
-		Console.Error("MTVU: Expected gsPackQueue to have elements!");
-		pxAssert(0);
-		return GS_Packet(); // gsPack.size will be 0
-	}
-
-	// MTVU: Gets called by MTGS thread
-	void PopGSPacketMTVU()
-	{
-		mtvu.gsPackQueue.pop();
 	}
 
 	// MTVU: Returns the amount of pending
 	// GS Packets that MTGS hasn't yet processed
 	u32 GetPendingGSPackets()
 	{
-		return (u32)mtvu.gsPackQueue.size();
+		return idx == GIF_PATH_1 ? g_mtvu_path1.PendingPackets() : 0;
 	}
 };
+
+static_assert(sizeof(Gif_Path) - sizeof(Gif_Path_MTVU) == 120, "Keep the GIF savestate prefix unchanged");
 
 struct Gif_Unit
 {
@@ -632,14 +632,16 @@ struct Gif_Unit
 	}
 
 	// Returns GS Packet Size in bytes
-	u32 GetGSPacketSize(GIF_PATH pathIdx, u8* pMem, u32 offset = 0, u32 size = ~0u, bool flush = false, bool* out_has_ad = nullptr)
+	// All current callers fix PATH1 and the size limit; only the threaded JIT
+	// asks for A+D. Specialize the walk at the call site in non-LTO builds.
+	__fi u32 GetGSPacketSize(GIF_PATH pathIdx, u8* pMem, u32 offset = 0, u32 size = ~0u, bool flush = false, bool* out_has_ad = nullptr)
 	{
 		u32 memMask = pathIdx ? ~0u : 0x3fffu;
 		u32 curSize = 0;
 		bool any_ad = false;
 		for (;;)
 		{
-			Gif_Tag gifTag(&pMem[offset & memMask], out_has_ad != nullptr);
+			Gif_Tag gifTag(&pMem[offset & memMask], out_has_ad && !any_ad);
 			if (out_has_ad)
 				any_ad |= gifTag.hasAD;
 			incTag(offset, curSize, 16 + gifTag.len); // Tag + Data length

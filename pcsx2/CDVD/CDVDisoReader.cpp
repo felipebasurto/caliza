@@ -84,18 +84,11 @@ static s32 ISOgetTD(u8 Track, cdvdTD* Buffer)
 	}
 	else
 	{
-		Buffer->type = CDVD_MODE1_TRACK;
+		Buffer->type = iso.GetTrackType();
 		Buffer->lsn = 0;
 	}
 
 	return 0;
-}
-
-static bool testForPrimaryVolumeDescriptor(const std::array<u8, CD_FRAMESIZE_RAW>& buffer)
-{
-	const std::array<u8, 6> identifier = {1, 'C', 'D', '0', '0', '1'};
-
-	return std::equal(identifier.begin(), identifier.end(), buffer.begin() + iso.GetBlockOffset());
 }
 
 static void FindLayer1Start()
@@ -105,11 +98,12 @@ static void FindLayer1Start()
 
 	layer1searched = true;
 
-	std::array<u8, CD_FRAMESIZE_RAW> buffer;
-
-	// The ISO9660 primary volume descriptor for layer 0 is located at sector 16
-	iso.ReadSync(buffer.data(), 16);
-	if (!testForPrimaryVolumeDescriptor(buffer))
+	std::array<u8, 2048> buffer;
+	const auto readPrimary = [&](u32 sector) {
+		return iso.ReadSector(buffer.data(), sector, CDVD_MODE_2048) == 0 &&
+			buffer[0] == 1 && DiscLayout::IsDescriptor(buffer.data());
+	};
+	if (!readPrimary(iso.GetPrimarySector()))
 	{
 		Console.Error("isoFile: Invalid layer0 Primary Volume Descriptor");
 		return;
@@ -117,19 +111,14 @@ static void FindLayer1Start()
 
 	// The volume space size (sector count) is located at bytes 80-87 - 80-83
 	// is the little endian size, 84-87 is the big endian size.
-	const int offset = iso.GetBlockOffset();
-	uint blockresult = buffer[offset + 80] + (buffer[offset + 81] << 8) + (buffer[offset + 82] << 16) + (buffer[offset + 83] << 24);
+	const u32 blockresult = buffer[80] | (buffer[81] << 8) | (buffer[82] << 16) | (static_cast<u32>(buffer[83]) << 24);
 
 	// If the ISO sector count is larger than the volume size, then we should
 	// have a dual layer DVD. Layer 1 is on a different volume.
-	if (blockresult < iso.GetBlockCount())
+	if (blockresult > iso.GetPrimarySector() && blockresult < iso.GetBlockCount())
 	{
 		// The layer 1 start LSN contains the primary volume descriptor for layer 1.
-		// The check might be a bit unnecessary though.
-		if (iso.ReadSync(buffer.data(), blockresult) == -1)
-			return;
-
-		if (!testForPrimaryVolumeDescriptor(buffer))
+		if (!readPrimary(blockresult))
 		{
 			Console.Error("isoFile: Invalid layer1 Primary Volume Descriptor");
 			return;
@@ -298,80 +287,11 @@ static s32 ISOgetTOC(void* toc)
 
 static s32 ISOreadSector(u8* tempbuffer, u32 lsn, int mode)
 {
-	static u8 cdbuffer[CD_FRAMESIZE_RAW] = {0};
-
 	int _lsn = lsn;
 
 	if (_lsn < 0)
 		lsn = iso.GetBlockCount() + _lsn;
-	if (lsn >= iso.GetBlockCount())
-		return -1;
-
-	// Keep bytes that cooked images cannot supply deterministic. This also lets raw-size
-	// modes copy a bounded main channel instead of letting a 2448-byte RAWQ backend write
-	// past a caller's 2352-byte mode-2352 buffer.
-	std::memset(cdbuffer, 0, sizeof(cdbuffer));
-	if (iso.ReadSync(cdbuffer, lsn) < 0)
-		return -1;
-
-	if (mode == CDVD_MODE_2352)
-	{
-		std::memcpy(tempbuffer, cdbuffer, 2352);
-		return 0;
-	}
-
-	u8* pbuffer = cdbuffer;
-	int psize = 0;
-
-	if (mode == CDVD_MODE_2368 || mode == CDVD_MODE_2448)
-	{
-		// Direct reads use the same main-channel-plus-suffix contract as the DMA path.
-		// RAWQ images keep their trailing subchannel bytes; other images get a suffix
-		// synthesized from the same formatted SubQ source exposed to sceCdReadSUBQ.
-		std::memcpy(tempbuffer, cdbuffer, 2352);
-		cdvdSubQ subq = {};
-		ISOreadSubQ(lsn, &subq);
-		if (mode == CDVD_MODE_2368)
-		{
-			cdvdWriteSubQ16(tempbuffer + 2352, subq);
-		}
-		else if (iso.HasSubchannelData())
-		{
-			std::memcpy(tempbuffer + 2352, cdbuffer + 2352, 96);
-		}
-		else
-		{
-			cdvdWriteSubQ96(tempbuffer + 2352, subq);
-		}
-		return 0;
-	}
-
-	switch (mode)
-	{
-			//case CDVD_MODE_2352:
-			// Unreachable due to shortcut above.
-			//	pxAssume(false);
-			//	break;
-
-		case CDVD_MODE_2340:
-			pbuffer += 12;
-			psize = 2340;
-			break;
-		case CDVD_MODE_2328:
-			pbuffer += 24;
-			psize = 2328;
-			break;
-		case CDVD_MODE_2048:
-			pbuffer += 24;
-			psize = 2048;
-			break;
-
-			jNO_DEFAULT
-	}
-
-	memcpy(tempbuffer, pbuffer, psize);
-
-	return 0;
+	return iso.ReadSector(tempbuffer, lsn, mode);
 }
 
 static s32 ISOreadTrack(u32 lsn, int mode)

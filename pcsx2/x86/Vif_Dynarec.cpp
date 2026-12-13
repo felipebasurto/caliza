@@ -3,6 +3,7 @@
 
 #include "Vif_UnpackSSE.h"
 #include "MTVU.h"
+#include "MTVUUnpack.h"
 #include "OrbisEEDiag.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
@@ -269,7 +270,9 @@ void VifUnpackSSE_Dynarec::CompileRoutine()
 	VIF_LOG("Compiling new block, unpack number %x, mode %x, masking %x, vNum %x", upkNum, doMode, doMask, vNum);
 
 	pxAssume(vCL == 0);
-	xLoadFarAddr(vifPtr, &MTVU_VifX);
+	// Only masked or mode-modified blocks can access MaskRow/MaskCol.
+	if (doMask || doMode)
+		xLoadFarAddr(vifPtr, &MTVU_VifX);
 
 	// Need a zero register for V2_32/V3 unpacks.
 	const bool needXmmZero = (upkNum >= 8 && upkNum <= 10) || upkNum == 4;
@@ -512,15 +515,14 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	const u32 hash_key = static_cast<u32>(upkType & 0xFF) << 8 | (vifRegs.num & 0xFF);
 
 	u32 key1 = (static_cast<u32>(vifRegs.cycle.wl) << 24) | (static_cast<u32>(vifRegs.cycle.cl) << 16) | (static_cast<u32>(vif.start_aligned & 0xFF) << 8) | (static_cast<u32>(vifRegs.mode) & 0xFF);
-	if ((upkType & 0xf) != 9)
-		key1 &= 0xFFFF01FF;
+	key1 = MTVUUnpack::ControlKey(hash_key, key1);
 
 	// Zero out the mask parameter if it's unused -- games leave random junk
 	// values here which cause false recblock cache misses.
 	const u32 key0 = doMask ? vifRegs.mask : 0;
 
 	const u64 keys01 = static_cast<u64>(key0) | (static_cast<u64>(key1) << 32);
-	const u32 hot_idx = (hash_key ^ (hash_key >> 4) ^ (hash_key >> 8)) & 15u;
+	const u32 hot_idx = MTVUUnpack::HotIndex(hash_key);
 	nVifHotEntry& hot = v.hotCache[hot_idx];
 	uptr startPtr;
 	u16 length;

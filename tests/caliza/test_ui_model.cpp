@@ -428,6 +428,56 @@ void TestContinueOnlyWhenValid()
 	CHECK(ctx.backend.posted.back().id == "g0");
 }
 
+void TestLargeLibraryWindows()
+{
+	Ctx ctx;
+	auto& snap = ctx.backend.snap;
+	snap = MakeSnapshot(0);
+	for (int i = 0; i < 2048; ++i)
+	{
+		const auto id = std::to_string(10000 + i);
+		snap.games.push_back(MakeGame(id, id.c_str(), "internal"));
+	}
+	CHECK(ctx.model.RefreshSnapshot());
+	auto tap = [&](bool Input::*button) {
+		Input input;
+		input.*button = true;
+		ctx.model.TickCurrent({}, input, 1.0 / 60);
+		ctx.model.TickCurrent({}, {}, 1.0 / 60);
+	};
+	tap(&Input::cross);
+	tap(&Input::cross);
+	for (int i = 0; i < 30; ++i)
+		tap(&Input::down);
+	auto check = [&](size_t index, size_t limit) {
+		const UiView view = ctx.model.BuildView();
+		CHECK(view.tile_count == snap.games.size());
+		CHECK(view.tiles.size() <= limit);
+		CHECK(view.first_tile <= index && index < view.first_tile + view.tiles.size());
+		CHECK(view.focus_id == "game:" + std::to_string(10000 + index));
+		for (size_t i = 0; i < view.tiles.size(); ++i)
+		{
+			CHECK(view.tiles[i].focused == (view.first_tile + i == index));
+			CHECK(view.tiles[i].id == std::to_string(10000 + view.first_tile + i));
+		}
+	};
+	check(150, 30);
+	CHECK(ctx.model.BuildView().first_tile % UiModel::kLibraryColumns == 0);
+	tap(&Input::r1);
+	tap(&Input::right);
+	check(151, 9);
+	tap(&Input::r1);
+	tap(&Input::down);
+	check(152, 53);
+
+	// Publish an insertion at the same public revision. Confirm on that frame must
+	// still launch the game the user was looking at, not its former neighbour.
+	snap.games.push_back(MakeGame("new", "00000", "internal"));
+	CHECK(ctx.model.RefreshSnapshot());
+	tap(&Input::cross);
+	CHECK(!ctx.backend.posted.empty() && ctx.backend.posted.back().id == "10152");
+}
+
 void TestLibraryGridEdgesAndFocusRestore()
 {
 	Ctx ctx;
@@ -846,6 +896,19 @@ void TestSettingsChoiceAndNestedBack()
 	CHECK(Posted(ctx, CommandType::SetSetting));
 	CHECK(ctx.backend.posted.back().id == "resolution");
 	CHECK(ctx.backend.posted.back().value == "2x");
+	auto& row = ctx.backend.snap.settings.front().items.front();
+	row.choices.clear();
+	for (int i = 0; i < 1000; ++i)
+		row.choices.push_back({std::to_string(i), "Disc " + std::to_string(i)});
+	row.value = "999";
+	Step(ctx);
+	const auto long_list = ctx.model.BuildView();
+	CHECK(long_list.items.front().options.empty());
+	CHECK(long_list.items.front().option_count == 1000);
+	CHECK(long_list.items.front().option_index == 999);
+	CHECK(long_list.items.front().value == "Disc 999");
+	Tap(ctx, &Input::right);
+	CHECK(ctx.backend.posted.back().value == "0");
 	Tap(ctx, &Input::circle);
 	CHECK(ctx.model.FocusIdForTest() == "setting-category:display");
 	Tap(ctx, &Input::circle);
@@ -1199,6 +1262,7 @@ int main()
 {
 	TestBootFirstRunAndPickerRestore();
 	TestContinueOnlyWhenValid();
+	TestLargeLibraryWindows();
 	TestLibraryGridEdgesAndFocusRestore();
 	TestKeyboardSearchAndFocusRestore();
 	TestDestructiveResetDefaultsToCancel();
