@@ -57,8 +57,17 @@ Use the [console QA procedure](CONSOLE-QA.md). Keep a record per disc and game r
 
 | Title | Serial | Status | Evidence | Settings/notes |
 |---|---|---|---|---|
+| Crash Twinsanity | SLES-52568, SLUS-20909 | Both boot with complete images. Slow audio and video reported. | [#17](https://github.com/felipebasurto/caliza/issues/17), v0.6.0 on PS4 Slim, USA v2.00 log | Hardware 3×, normal CPU, MTVU on. Retest both regions. |
+| The Simpsons: Hit & Run | SLES-51897 | Loading screen reported at the main menu. Cause unknown. | [#17](https://github.com/felipebasurto/caliza/issues/17), v0.6.0 on PS4 Slim | Hardware 3×, normal CPU, MTVU on. Verify entry into gameplay from a cold boot. |
 | Grand Theft Auto: San Andreas | SLUS-20946 | Inherited claim: runs; menus/cutscenes full speed; gameplay ~50%/~18 fps | README only; not retested tonight | CPU-limited on base PS4; widescreen patch claimed working |
 | Mortal Kombat: Shaolin Monks | SLUS-21087 | Inherited claim: runs; 15-27 fps heavy scenes | README only; not retested tonight | GS renderer CPU work limited |
+
+### Retesting report #17
+
+The reporter traced the original PAL boot failure to an incomplete ISO. The scanner now warns when both copies of the ISO 9660 volume length agree and exceed the available sectors. A trimmed image can still be launched from Details. This check cannot detect corruption within a full-length image. For an original unmodified Simpsons PAL ISO, the bundled [disc database](../bin/resources/RedumpDatabase.yaml) lists 1,650,065,408 bytes and MD5 `120303830f950cd456c3c8f034550991`.
+
+- **Crash** — The USA capture averaged 69.9% emulation speed across 190 running intervals including startup. VIF1 handled 40.7% of whole UNPACK packets directly between counter samples. The log lacks individual packet keys. Compare `packed_upk`, speed and audio on the same route with identical settings against v0.6.0. The host test alternates four colliding formats and measures cache hits only.
+- **Simpsons** — From t+121s to t+138s the EE and IOP counters advanced before the player paused. The capture has no disc trace. Start without resuming, note when loading begins and keep the game running for at least 60 seconds there. Run `python3 ps4/tools/analyze_run.py <log-directory>` on a fresh capture. Each `[cdvd]` line covers one emulated second. Check completed sectors, exhausted retries, out-of-range requests and sustained DMA waits. An idle drive alone does not establish a hang. Repeat with MTVU off as a separate control.
 
 ## Component matrix
 

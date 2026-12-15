@@ -404,6 +404,52 @@ std::string MakeSyntheticCsoHeader(const char magic[4], uint64_t total_bytes, ui
 	return out;
 }
 
+void TestShortVolume()
+{
+	TempDir temp;
+	GameEntry entry;
+	entry.file = "Test.iso";
+	entry.path = temp.path + "/" + entry.file;
+	MakeMinimalIso(entry.path, 32);
+	const std::string full = ReadFile(entry.path);
+	auto inspect = [&](const std::string& data) {
+		CHECK_TRUE(WriteFile(entry.path, data));
+		entry.bytes = data.size();
+		CHECK_TRUE(PosixImageInspector().Inspect(entry));
+		CHECK_EQ(ReadFile(entry.path), data);
+	};
+	// SYSTEM.CNF is still readable even though the end of the image is missing.
+	inspect(full.substr(0, 20 * 2048));
+	CHECK_EQ(entry.serial, std::string("SLUS-20010"));
+	CHECK_TRUE(entry.can_launch && !entry.damaged);
+	CHECK_TRUE(entry.problem.find("incomplete") != std::string::npos);
+	inspect(full);
+	CHECK_TRUE(entry.can_launch && entry.problem.empty());
+	inspect(full + std::string(2048, 0));
+	CHECK_TRUE(entry.problem.empty());
+	// The declared volume excludes the prefix and counts logical sectors.
+	// Compare against the raw stride, including the last sector's trailer.
+	std::string raw(150 * 2352, 0);
+	for (size_t i = 0; i < full.size(); i += 2048)
+		raw += std::string(24, 0) + full.substr(i, 2048) + std::string(280, 0);
+	inspect(raw);
+	CHECK_TRUE(entry.problem.empty() && entry.serial == "SLUS-20010");
+	inspect(raw.substr(0, raw.size() - 2352));
+	CHECK_TRUE(entry.can_launch && entry.problem.find("incomplete") != std::string::npos);
+	for (int offset : {6, 80, 87, 129, 130})
+	{
+		std::string inconsistent = full.substr(0, full.size() - 1);
+		inconsistent[16 * 2048 + offset] ^= 1;
+		inspect(inconsistent);
+		CHECK_TRUE(entry.problem.empty());
+	}
+	inspect(full.substr(0, 16 * 2048 + 6));
+	CHECK_TRUE(entry.damaged && !entry.can_launch);
+	CHECK_TRUE(entry.problem.find("header") != std::string::npos);
+	inspect(full);
+	CHECK_TRUE(entry.can_launch && entry.problem.empty());
+}
+
 void TestCompressedImageHeaderValidation()
 {
 	TempDir temp;
@@ -683,6 +729,7 @@ int main()
 	TestRealScanCancellationAndDisconnect();
 	TestBackendSavedSourceRestartPersistence();
 	TestCompressedImageHeaderValidation();
+	TestShortVolume();
 	TestMultiDiscAndM3uGrouping();
 	TestPlaylistAcrossFolders();
 	TestNetworkSourcesAndScanAlignment();

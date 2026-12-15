@@ -16,9 +16,12 @@ struct MTVUUnpack
 	uint32_t itop;
 	uint32_t tag_cycle;
 
+	// Keep the original low four bits so previously independent slots never
+	// collide. The two extra bits include the mask and USN command flags.
+	static constexpr uint32_t HotSlots = 64;
 	static constexpr uint32_t HotIndex(uint32_t hash)
 	{
-		return (hash ^ (hash >> 4) ^ (hash >> 8)) & 15u;
+		return (hash ^ (hash >> 4) ^ (hash >> 8)) & (HotSlots - 1);
 	}
 
 	static constexpr uint32_t ControlKey(uint32_t hash, uint32_t raw)

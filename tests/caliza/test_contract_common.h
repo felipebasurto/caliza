@@ -170,6 +170,10 @@ inline void MakeMinimalIso(const std::string& path, size_t sectors = 20,
 	image[pvd] = 1;
 	std::memcpy(image.data() + pvd + 1, "CD001", 5);
 	image[pvd + 6] = 1;
+	WriteLe32(image, pvd + 80, image.size() / 2048);
+	WriteBe32(image, pvd + 84, image.size() / 2048);
+	WriteLe16(image, pvd + 128, 2048);
+	WriteBe16(image, pvd + 130, 2048);
 	WriteIsoDirRecord(image, pvd + 156, 17, 2048, 2, std::string(1, '\0'));
 
 	size_t at = 17 * 2048;

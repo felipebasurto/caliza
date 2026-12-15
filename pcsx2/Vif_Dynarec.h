@@ -5,6 +5,7 @@
 
 #include "Vif.h"
 #include "Vif_HashBucket.h"
+#include "MTVUUnpack.h"
 #include "VU.h"
 
 typedef u32 (*nVifCall)(void*, const void*);
@@ -42,7 +43,7 @@ struct nVifStruct
 	u8*                     recEndPtr;
 
 	// L1D-resident direct-mapped cache for hot unpack blocks (avoids 2-level pointer chase into HashBucket).
-	alignas(16) nVifHotEntry hotCache[16];
+	alignas(16) nVifHotEntry hotCache[MTVUUnpack::HotSlots];
 
 	HashBucket              vifBlocks;   // Vif Blocks
 

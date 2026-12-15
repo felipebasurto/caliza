@@ -17,6 +17,7 @@
 #include <deque>
 #include <dirent.h>
 #include <fcntl.h>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -276,13 +277,20 @@ bool ReadIsoData(int fd, const IsoLayout& layout, uint32_t lba, void* buffer, si
 	return true;
 }
 
-// Reads the BOOT2 executable from SYSTEM.CNF in the ISO9660 root and normalizes SLUS_213.51 to SLUS-21351.
-// This is the uncompressed-disc subset of fe_games.cpp's serial logic, kept dependency-free for host tests.
-std::string SerialFromIso9660(int fd, const IsoLayout& layout)
+// A shortened image may only lack padding. Warn when both byte orders
+// agree on a 2048-byte logical block and volume length, but still allow Play.
+bool VolumeExceedsImage(const uint8_t* pvd, const IsoLayout& layout, uint64_t bytes)
 {
-	uint8_t pvd[2048] = {};
-	if (!ReadIsoData(fd, layout, layout.primary, pvd, sizeof(pvd)) || pvd[0] != 1 || !DiscLayout::IsDescriptor(pvd))
-		return std::string();
+	const uint8_t block_size[] = {0, 8, 8, 0}; // 2048 little-endian, then big-endian
+	if (pvd[6] != 1 || std::memcmp(pvd + 128, block_size, sizeof(block_size)) != 0 ||
+		!std::equal(pvd + 80, pvd + 84, std::make_reverse_iterator(pvd + 88)))
+		return false;
+	return layout.prefix + uint64_t(Le32(pvd + 80)) * layout.block > bytes;
+}
+
+// Reads the BOOT2 executable from SYSTEM.CNF in the ISO9660 root and normalizes SLUS_213.51 to SLUS-21351.
+std::string SerialFromIso9660(int fd, const IsoLayout& layout, const uint8_t* pvd)
+{
 	const uint8_t* root = pvd + 156;
 	const uint32_t root_lba = Le32(root + 2);
 	const uint32_t root_size = std::min<uint32_t>(Le32(root + 10), 64u * 2048u);
@@ -457,13 +465,24 @@ bool PosixImageInspector::Inspect(GameEntry& entry)
 	else if (extension == ".iso" || extension == ".bin" || extension == ".img" || extension == ".mdf")
 	{
 		IsoLayout iso_layout;
+		uint8_t pvd[2048];
 		if (!DetectIsoLayout(fd, &iso_layout))
 		{
 			valid = false;
 			problem = "no ISO 9660 primary volume descriptor";
 		}
+		else if (!ReadIsoData(fd, iso_layout, iso_layout.primary, pvd, sizeof(pvd)) ||
+			pvd[0] != 1 || !DiscLayout::IsDescriptor(pvd))
+		{
+			valid = false;
+			problem = "Cannot read the full disc header. Check the image and rescan.";
+		}
 		else
-			entry.serial = SerialFromIso9660(fd, iso_layout);
+		{
+			if (VolumeExceedsImage(pvd, iso_layout, entry.bytes))
+				problem = "Disc image may be incomplete. Check the copy and rescan.";
+			entry.serial = SerialFromIso9660(fd, iso_layout, pvd);
+		}
 	}
 	close(fd);
 
@@ -472,7 +491,7 @@ bool PosixImageInspector::Inspect(GameEntry& entry)
 		entry.title = entry.file;
 	entry.damaged = !valid;
 	entry.can_launch = valid;
-	entry.problem = valid ? std::string() : problem;
+	entry.problem = problem;
 	return true;
 }
 

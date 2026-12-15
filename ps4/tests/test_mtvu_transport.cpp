@@ -89,7 +89,8 @@ void CheckUnpacks()
 			const auto p = MTVUUnpack::Encode(vif, regs);
 			Hot hot = Reference(vif, regs);
 			assert(p.Matches(hot) && p.PayloadWords() == vif.tag.size + 1);
-			assert(MTVUUnpack::HotIndex(p.Hash()) == ((hot.hash_key ^ (hot.hash_key >> 4) ^ (hot.hash_key >> 8)) & 15u));
+			assert(MTVUUnpack::HotIndex(p.Hash()) < MTVUUnpack::HotSlots);
+			assert((MTVUUnpack::HotIndex(p.Hash()) & 15u) == ((hot.hash_key ^ (hot.hash_key >> 4) ^ (hot.hash_key >> 8)) & 15u));
 			hot.length = 0x4000 - vif.tag.addr;
 			assert(p.Matches(hot));
 			++hot.length;
@@ -109,6 +110,34 @@ void CheckUnpacks()
 			assert(!std::memcmp(&regs, &decoded, sizeof(regs)));
 		}
 	}
+}
+
+void CheckUnpackConflicts()
+{
+	// Alternate masked/unmasked and signed/unsigned V4-16 transfers of the
+	// same length. All four collided even after warm-up in the 16-slot cache.
+	std::array<Hot, 16> old{};
+	std::array<Hot, MTVUUnpack::HotSlots> current{};
+	unsigned before = 0, after = 0;
+	for (unsigned i = 0; i < 4096; ++i)
+	{
+		Vif vif{};
+		vif.cmd = 0x6d | ((i & 1) << 4);
+		vif.usn = (i >> 1) & 1;
+		Regs regs{};
+		regs.num = 8;
+		regs.cycle.wl = regs.cycle.cl = 1;
+		const auto packet = MTVUUnpack::Encode(vif, regs);
+		const auto entry = Reference(vif, regs);
+		const unsigned h = entry.hash_key;
+		auto& a = old[(h ^ (h >> 4) ^ (h >> 8)) & 15];
+		auto& b = current[MTVUUnpack::HotIndex(packet.Hash())];
+		before += packet.Matches(a);
+		after += packet.Matches(b);
+		a = b = entry;
+	}
+	assert(before == 0 && after == 4092);
+	std::printf("VIF1 synthetic flag alternation: %u -> %u direct hits / 4096\n", before, after);
 }
 
 // The pre-change PATH1 descriptor and shared byte counter, including MTGS batching.
@@ -350,6 +379,7 @@ int main(int argc, char** argv)
 	CheckBatchedPublication();
 	CheckPublication();
 	CheckUnpacks();
+	CheckUnpackConflicts();
 	if (argc == 2 && !std::strcmp(argv[1], "--bench"))
 		Benchmark();
 	std::puts("MTVU transport: PASS");

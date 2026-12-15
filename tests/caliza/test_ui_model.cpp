@@ -478,6 +478,28 @@ void TestLargeLibraryWindows()
 	CHECK(!ctx.backend.posted.empty() && ctx.backend.posted.back().id == "10152");
 }
 
+void TestImageWarningBeforePlay()
+{
+	for (bool from_home : {false, true})
+	{
+		Ctx ctx;
+		auto& snap = ctx.backend.snap;
+		snap = MakeSnapshot(1);
+		snap.games[0].problem = "Disc image may be incomplete.";
+		snap.continue_valid = from_home;
+		snap.continue_game_id = from_home ? "g0" : "";
+		SkipBoot(ctx);
+		if (!from_home)
+			OpenLibrary(ctx);
+		Tap(ctx, &Input::cross);
+		CHECK(ctx.model.screen() == Screen::GameDetail);
+		CHECK(ctx.model.BuildView().status == snap.games[0].problem);
+		CHECK(!Posted(ctx, CommandType::LaunchGame));
+		Tap(ctx, &Input::cross);
+		CHECK(Posted(ctx, CommandType::LaunchGame));
+	}
+}
+
 void TestLibraryGridEdgesAndFocusRestore()
 {
 	Ctx ctx;
@@ -1263,6 +1285,7 @@ int main()
 	TestBootFirstRunAndPickerRestore();
 	TestContinueOnlyWhenValid();
 	TestLargeLibraryWindows();
+	TestImageWarningBeforePlay();
 	TestLibraryGridEdgesAndFocusRestore();
 	TestKeyboardSearchAndFocusRestore();
 	TestDestructiveResetDefaultsToCancel();

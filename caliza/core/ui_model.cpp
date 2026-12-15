@@ -1327,6 +1327,17 @@ void UiModel::ActivatePause(int index)
 
 void UiModel::RequestLaunchGame(const std::string& game_id, bool smart_tune)
 {
+	// Both Continue and a library tile can skip the detail page. Give the
+	// player a chance to check a short image before choosing Play there.
+	if (m_screen != Screen::GameDetail)
+	{
+		const GameEntry* game = FindGame(game_id);
+		if (game && !game->problem.empty())
+		{
+			OpenGameDetail(game_id);
+			return;
+		}
+	}
 	if (m_snapshot.pause_trigger_chosen)
 	{
 		Post(smart_tune ? CommandType::LaunchSmartTune : CommandType::LaunchGame, game_id);

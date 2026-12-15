@@ -45,6 +45,8 @@ GPU_OVERLAP_RE = re.compile(r"gpu_overlap=(-?[\d.]+)")
 MTVU_VU_BUSY_RE = re.compile(r"\[mtvu\].*?vu_busy=([\d.]+)ms")
 MTVU_STALLS_RE = re.compile(r"\bringstalls=(\d+)")
 MTVU_PACKED_RE = re.compile(r"\bpacked_upk=(\d+)/(\d+)")
+CDVD_FIELDS = {"sectors", "retries", "failures", "past_end", "last_failure_lsn",
+               "waiting_dma", "lsn", "remaining", "limit"}
 MPG_TOTAL_RE = re.compile(r"(?:mpg_total|vu1 mpg same)=(\d+)/(\d+)")
 PGS_BLACK_RE = re.compile(r"\[pgs-black\]\s*(.*)")
 PGS_TS_RE = re.compile(r"\[pgs-ts\] gpu ms: (.+)")
@@ -263,6 +265,38 @@ def fmt_ms(mean, p90):
     return f"{mean:.0f}/{p90:.0f} ms/s"
 
 
+def report_disc(boot):
+    # One sample per emulated second. An idle drive alone says nothing
+    # about progress in the game. Require a pending transfer at the same LSN.
+    samples = []
+    for line in boot:
+        if "[cdvd]" not in line:
+            continue
+        row = {k: int(v) for k, v in re.findall(r"\b(\w+)=(-?\d{1,10})\b", line) if k in CDVD_FIELDS}
+        if row.keys() == CDVD_FIELDS:
+            samples.append(row)
+    if not samples:
+        return ""
+    sectors, retries, failures, past_end = (sum(row[k] for row in samples)
+                                           for k in ("sectors", "retries", "failures", "past_end"))
+    print("\n== CDVD ==")
+    print(f"sectores transferidos={sectors} reintentos={retries} fallos={failures} fuera de rango={past_end}")
+    errors = [row for row in samples if row["failures"] or row["past_end"]]
+    if errors:
+        print(f"último sector con error={errors[-1]['last_failure_lsn']} límite={errors[-1]['limit']}")
+    tail = 0
+    last_lsn = samples[-1]["lsn"]
+    for row in reversed(samples):
+        if row["sectors"] or row["waiting_dma"] != 1 or row["lsn"] != last_lsn or row["remaining"] <= 0:
+            break
+        tail += 1
+    if tail >= 2:
+        return f"CDVD sigue esperando DMA en el sector {last_lsn} durante {tail} muestras sin transferencias."
+    if failures:
+        return "CDVD agotó los reintentos de lectura. Comprueba la imagen y el almacenamiento."
+    return ""
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -375,6 +409,8 @@ def main():
             if excluded:
                 pause_stats["diags"] += 1
         line_state.append((l, excluded, boot_t))
+
+    disc_alert = report_disc(boot)
 
     # --- cargas de hilos ---
     th = []
@@ -821,7 +857,9 @@ def main():
         print("10. accion: repetir combate con pgsts y, si esta disponible, gpu_busy/vu_busy")
 
     print("\n== VEREDICTO RAPIDO ==")
-    if speeds and th:
+    if disc_alert:
+        print(disc_alert)
+    elif speeds and th:
         exig = [s[1] for s in speeds if 1.0 <= s[1] < 97]
         if not exig:
             print("velocidad completa en toda la sesion. Margen para subir calidad (Resolucion en el menu de pausa).")

@@ -27,6 +27,28 @@ class AnalyzeRunPauseTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         return proc.stdout
 
+    def test_cdvd_pending_vs_idle_and_recovery(self):
+        wait = ("[cdvd] sectors=0 retries=0 failures=0 past_end=0 last_failure_lsn=0 "
+                "dma_waits=1 waiting_dma=1 reading=0 lsn=42 remaining=5 limit=100 cmd=08 ready=80 irq=00\n")
+        idle = wait.replace("waiting_dma=1", "waiting_dma=0").replace("remaining=5", "remaining=0")
+        progress = idle.replace("sectors=0", "sectors=5")
+        self.assertIn("esperando DMA en el sector 42 durante 2 muestras", self.run_analyzer(progress + wait * 2))
+        for log in (idle * 3, wait, wait + wait.replace("lsn=42", "lsn=43"),
+                    wait * 2 + progress, wait + wait.replace("remaining=5", "remaining=0")):
+            self.assertNotIn("esperando DMA", self.run_analyzer(log))
+        self.assertNotIn("== CDVD ==", self.run_analyzer("[cdvd] sectors=0 retries=0\n"))
+
+    def test_cdvd_retries_vs_failures(self):
+        sample = ("[cdvd] sectors=8 retries=2 failures=0 past_end=0 last_failure_lsn=0 "
+                  "dma_waits=0 waiting_dma=0 reading=0 lsn=17 remaining=0 limit=100\n")
+        self.assertNotIn("agotó", self.run_analyzer(sample))
+        past = sample.replace("past_end=0", "past_end=1").replace("last_failure_lsn=0", "last_failure_lsn=100")
+        self.assertNotIn("agotó", self.run_analyzer(past))
+        out = self.run_analyzer(sample.replace("failures=0", "failures=1") + past)
+        self.assertIn("sectores transferidos=16 reintentos=4 fallos=1 fuera de rango=1", out)
+        self.assertIn("último sector con error=100 límite=100", out)
+        self.assertIn("agotó los reintentos", out)
+
     def test_pause_and_first_resume_window_are_excluded(self):
         # t+1/t+2 give one non-zero speed sample. The first GPU window is combat.
         # The pause itself has no vsync window; the first window after resume crosses

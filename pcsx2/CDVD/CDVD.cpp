@@ -19,6 +19,7 @@
 #include "IopBios.h"
 #include "IopHw.h"
 #include "IopDma.h"
+#include "OrbisDeferredLog.h"
 #include "VMManager.h"
 
 #include "common/BitUtils.h"
@@ -37,6 +38,14 @@
 #include <memory>
 
 cdvdStruct cdvd;
+
+// IOP thread only. Keep diagnostics outside the frozen drive state. Count
+// completed DMA transfers, not speculative reads or polls of the same sector.
+static struct
+{
+	u32 sectors, retries, failures, past_end, dma_waits;
+	u32 last_failure_lsn;
+} s_read_stats{};
 
 // PS2-local sector staging for transfer modes too large for the PS1 cdr.Transfer
 // buffer. This is deliberately outside cdvdStruct: it is transient input data, and
@@ -931,6 +940,7 @@ static uint cdvdBlockReadTime(CDVD_MODE_TYPE mode) noexcept
 
 void cdvdReset()
 {
+	s_read_stats = {};
 	std::memset(&cdvd, 0, sizeof(cdvd));
 
 	cdvd.DiscType = CDVD_TYPE_NODISC;
@@ -1059,6 +1069,7 @@ bool SaveStateBase::cdvdFreeze()
 
 	if (IsLoading())
 	{
+		s_read_stats = {};
 		// Make sure the Cdvd source has the expected track loaded into the buffer.
 		// If cdvd.Readed is cleared it means we need to load the SeekToSector (ie, a
 		// seek is in progress!)
@@ -1365,6 +1376,8 @@ __fi void cdvdReadInterrupt()
 
 	if (cdvd.CurrentSector >= cdvd.MaxSector)
 	{
+		s_read_stats.past_end++;
+		s_read_stats.last_failure_lsn = cdvd.CurrentSector;
 		DevCon.Warning("Read past end of disc Sector %d Max Sector %d", cdvd.CurrentSector, cdvd.MaxSector);
 		cdvd.Error = 0x32; // Outermost track reached during playback
 		cdvdUpdateReady(CDVD_DRIVE_READY | CDVD_DRIVE_ERROR);
@@ -1399,12 +1412,15 @@ __fi void cdvdReadInterrupt()
 
 			if (cdvd.CurrentRetryCnt <= cdvd.RetryCntMax)
 			{
+				s_read_stats.retries++;
 				ERROR_LOG("CDVD read err, retrying... (attempt {} of {})", cdvd.CurrentRetryCnt, cdvd.RetryCntMax);
 				cdvd.ReadErr = DoCDVDreadTrack(cdvd.CurrentSector, cdvd.ReadMode);
 				CDVDREAD_INT(cdvd.ReadTime);
 			}
 			else
 			{
+				s_read_stats.failures++;
+				s_read_stats.last_failure_lsn = cdvd.CurrentSector;
 				ERROR_LOG("CDVD READ ERROR, sector = {}", cdvd.CurrentSector);
 				// Complete the command with a read error after the game-selected retry budget.
 				// Otherwise the drive stays busy forever and even BREAK/new commands are rejected.
@@ -1444,9 +1460,11 @@ __fi void cdvdReadInterrupt()
 			}*/
 			cdvdUpdateStatus(CDVD_STATUS_PAUSE);
 			cdvd.WaitingDMA = true;
+			s_read_stats.dma_waits++;
 			return;
 		}
 
+		s_read_stats.sectors++;
 		cdvd.nextSectorsBuffered--;
 		CDVDSECTORREADY_INT(cdvd.ReadTime);
 
@@ -1694,6 +1712,15 @@ void cdvdVsync()
 
 	cdvd.RTCcount -= verticalFrequency;
 
+	// One line per emulated second, including idle windows. A guest waiting
+	// for DMA can keep ticking the EE/IOP without advancing the disc at all.
+	OrbisDeferredPrintf("[cdvd] sectors=%u retries=%u failures=%u past_end=%u last_failure_lsn=%u "
+		"dma_waits=%u waiting_dma=%d reading=%d lsn=%u remaining=%d limit=%u cmd=%02x ready=%02x irq=%02x\n",
+		s_read_stats.sectors, s_read_stats.retries, s_read_stats.failures, s_read_stats.past_end,
+		s_read_stats.last_failure_lsn, s_read_stats.dma_waits, cdvd.WaitingDMA, cdvd.Reading,
+		cdvd.CurrentSector, cdvd.SectorCnt, cdvd.MaxSector, cdvd.nCommand, cdvd.Ready, cdvd.IntrStat);
+	s_read_stats = {};
+
 	cdvdUpdateTrayState();
 
 	// FolderMemoryCard needs information on how much time has passed since the last write
@@ -1912,6 +1939,8 @@ static bool cdvdReadErrorHandler()
 
 	if (cdvd.SeekToSector >= cdvd.MaxSector)
 	{
+		s_read_stats.past_end++;
+		s_read_stats.last_failure_lsn = cdvd.SeekToSector;
 		DevCon.Warning("Error reading past end of disc");
 		// Probably should be 0x20 (bad LSN) but apparently Silent Hill 2 Black Ribbon has a fade at the end of the first trailer
 		// And the only way you can throw an error and it still does that is to use 0x30 (Read error), anything else it skips the fade.
