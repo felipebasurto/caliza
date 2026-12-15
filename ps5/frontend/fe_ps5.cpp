@@ -153,6 +153,7 @@ extern "C" const uint8_t fe_font_text[], fe_font_text_end[], fe_font_icons[], fe
 			".previous\n")
 FE_INCBIN_ASSET(fe_font_brands, "fonts/fa-brands-400.otf");
 CALIZA_INCBIN_ASSET(fe_web_page, "index.html");
+CALIZA_INCBIN_ASSET(fe_web_report, "report.html");
 CALIZA_INCBIN_ASSET(fe_web_css, "caliza.css");
 CALIZA_INCBIN_ASSET(fe_web_app, "app.js");
 CALIZA_INCBIN_ASSET(fe_web_mark, "assets/caliza-mark.svg");
@@ -163,7 +164,7 @@ CALIZA_INCBIN_ASSET(fe_web_source_sans_ext, "assets/fonts/source-sans-3-latin-ex
 // vk-285-51: the recommended settings the page's Recommended button restores.
 FE_INCBIN_ASSET(fe_presets, "presets.ini");
 extern "C" const uint8_t fe_font_brands[], fe_font_brands_end[], fe_web_page[], fe_web_page_end[], fe_web_css[], fe_web_css_end[],
-	fe_web_app[], fe_web_app_end[], fe_web_mark[], fe_web_mark_end[], fe_web_mark_mono[], fe_web_mark_mono_end[], fe_web_strata[],
+	fe_web_report[], fe_web_report_end[], fe_web_app[], fe_web_app_end[], fe_web_mark[], fe_web_mark_end[], fe_web_mark_mono[], fe_web_mark_mono_end[], fe_web_strata[],
 	fe_web_strata_end[], fe_web_source_sans[], fe_web_source_sans_end[], fe_web_source_sans_ext[], fe_web_source_sans_ext_end[],
 	fe_presets[], fe_presets_end[];
 
@@ -1349,6 +1350,7 @@ bool orbis_web_start(const OrbisFrontendPaths& paths, const char* build_tag)
 	fe::g_utc_to_local = &SettingsLogLocalTime;
 	cfg.assets = {
 		{"/", "text/html; charset=utf-8", fe_web_page, static_cast<size_t>(fe_web_page_end - fe_web_page)},
+		{"/report.html", "text/html; charset=utf-8", fe_web_report, static_cast<size_t>(fe_web_report_end - fe_web_report)},
 		{"/fonts/roboto.ttf", "font/ttf", fe_font_text, static_cast<size_t>(fe_font_text_end - fe_font_text)},
 		{"/caliza.css", "text/css; charset=utf-8", fe_web_css, static_cast<size_t>(fe_web_css_end - fe_web_css)},
 		{"/app.js", "text/javascript; charset=utf-8", fe_web_app, static_cast<size_t>(fe_web_app_end - fe_web_app)},

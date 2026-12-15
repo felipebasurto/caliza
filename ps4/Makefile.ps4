@@ -401,7 +401,7 @@ CALIZA_NATIVE_SRCS := $(PCSX2)/caliza/native/draw_list.cpp $(PCSX2)/caliza/nativ
   $(PCSX2)/caliza/native/estratos_scene.cpp $(PCSX2)/caliza/native/vk2d_renderer.cpp \
   $(PCSX2)/caliza/native/ps4_shell.cpp
 CALIZA_WEB_DIR := $(PCSX2)/caliza/web
-CALIZA_WEB_ASSETS := $(CALIZA_WEB_DIR)/index.html $(CALIZA_WEB_DIR)/caliza.css $(CALIZA_WEB_DIR)/app.js \
+CALIZA_WEB_ASSETS := $(CALIZA_WEB_DIR)/index.html $(CALIZA_WEB_DIR)/report.html $(CALIZA_WEB_DIR)/caliza.css $(CALIZA_WEB_DIR)/app.js \
   $(CALIZA_WEB_DIR)/assets/caliza-mark.svg $(CALIZA_WEB_DIR)/assets/caliza-mark-mono.svg \
   $(CALIZA_WEB_DIR)/assets/strata-ornament.svg $(CALIZA_WEB_DIR)/assets/fonts/source-sans-3-latin.woff2 \
   $(CALIZA_WEB_DIR)/assets/fonts/source-sans-3-latin-ext.woff2

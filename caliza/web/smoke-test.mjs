@@ -9,7 +9,7 @@ import { createHarnessServer } from "./mock-server.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const required = [
-  "index.html", "caliza.css", "app.js", "mock-server.mjs",
+  "index.html", "report.html", "caliza.css", "app.js", "mock-server.mjs",
   "assets/caliza-mark.svg", "assets/caliza-mark-mono.svg", "assets/strata-ornament.svg",
   "assets/fonts/source-sans-3-latin.woff2", "assets/fonts/source-sans-3-latin-ext.woff2", "assets/fonts/LICENSE.md",
 ];
@@ -65,6 +65,8 @@ if (!failures.length) {
       fetch(`http://127.0.0.1:${port}/api/discs`).then((r) => r.json()),
       fetch(`http://127.0.0.1:${port}/api/probe`).then((r) => r.json()),
     ]);
+    const report = await fetch(`http://127.0.0.1:${port}/report.html`).then((r) => r.text());
+    check(js.includes('href="/report.html"') && report.includes("Game test summary"), "missing summary page or Diagnostics link");
     check(page.includes("Caliza Companion"), "harness did not serve index.html");
     check(state.mode === "game" && state.playing, "harness state fixture malformed");
     check(Array.isArray(games) && games.length >= 3, "harness games fixture malformed");

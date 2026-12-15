@@ -1,0 +1,60 @@
+name: PS2 game test
+description: Share a successful play session, a slowdown or a game that won't start.
+title: "[Game] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **One game per report.** [Search by title or disc ID](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue) first. Add your result to an existing thread for the same game and symptom.
+        Reports are public. Keep full console reports, logs, network details, BIOS files, games and saves private.
+  - type: input
+    id: game
+    attributes:
+      label: Game and region
+      description: Put the game name in the issue title too. Include the disc ID if known.
+      placeholder: "Example — Crash Twinsanity, USA, SLUS-20909"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did the test go?
+      options:
+        - Played without noticeable issues
+        - Played with slowdowns
+        - Played with graphics, sound or control issues
+        - Reached menus only
+        - Stuck on a loading screen or frozen
+        - Crashed
+        - Did not start
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Caliza version, PS4 model and system software
+      description: Include the exact build if you used a test package.
+      placeholder: "Example — v0.6.0, PS4 Slim, 12.02"
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Game format, storage, renderer and resolution
+      description: Mention patches or custom settings if you changed any.
+      placeholder: "Example — ISO on USB, Hardware, 1×"
+  - type: textarea
+    id: observations
+    attributes:
+      label: Where did you get to?
+      description: A scene and time played are useful even when everything works. For a problem, include the steps to repeat it.
+      placeholder: "Example — Played 10 minutes, finished the tutorial, saved and loaded successfully."
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Optional session summary
+      description: "Paste only the reviewed text from the [Caliza summary tool](https://github.com/felipebasurto/caliza#reporting-issues). Keep the original file private."
+      render: text

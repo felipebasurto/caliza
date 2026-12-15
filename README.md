@@ -25,7 +25,11 @@
 </p>
 
 > [!NOTE]
-> Caliza is experimental. Host tests on macOS and Linux verify the interface, settings schema, storage scanner, migration code, and companion panel. OpenOrbis compiles and validates the PS4 package. Full validation on real PS4 hardware is still in progress. Check [project status](ps4/STATUS.md) and [compatibility notes](ps4/COMPATIBILITY.md) before relying on a build.
+> **Experimental PS4 homebrew.** You need a homebrew-capable PS4, your own PS2 BIOS and your own game dumps. Performance varies by game. Expect slowdowns, loading problems and crashes. Back up your saves before testing.
+
+**[Install Caliza](#install)** · **[Browse game tests](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue%20in%3Atitle%20%22%5BGame%5D%22)** · **[Report a game result](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** · **[Report a setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)**
+
+Have ten minutes? Try one game at native 1× resolution and tell us the first scene you reached. A successful save and reload is just as useful as a reproducible freeze. [See how to report a test](#reporting-issues).
 
 ## How it works
 
@@ -39,6 +43,8 @@ Caliza combines the [PCSX2](https://github.com/PCSX2/pcsx2) emulation core and t
   <img src="caliza/host/evidence/1080p/01b-home-continue.png" width="900" alt="Caliza home screen showing the Continue card, main navigation menu, and floating glass strata background">
 </p>
 
+*Screenshots show the host interface preview. See [compatibility notes](ps4/COMPATIBILITY.md) for console testing.*
+
 ## Features
 
 - **In-place game library.** Add folders from internal storage, USB drives, extended storage, or NFSv3 network shares. Filter by recent titles, storage location, or items that need attention. Caliza reads `.iso`, `.chd`, `.cso`, and `.zso` images in place without moving, renaming, or modifying them.
@@ -47,7 +53,7 @@ Caliza combines the [PCSX2](https://github.com/PCSX2/pcsx2) emulation core and t
 - **Memory cards and save states.** Create and assign memory cards per slot or per game. Save and load states with controller shortcuts, backup fallback, and atomic writes.
 - **Controls.** Remap interface and emulator shortcuts, stick behavior, dead zones, and rumble strength.
 - **Accessibility.** Scale text from 100% to 200%, enable high-contrast mode, reduce background motion, and widen focus outlines.
-- **Companion panel.** The console serves an HTTPS web panel on your local network. Scan the QR code on the Diagnostics screen from a phone or computer to browse the library, edit settings without on-screen typing, manage folders, and download diagnostic reports.
+- **Companion panel.** Use the console’s web panel only on a trusted local network. Anyone who can reach the panel can change settings. Scan the QR code on the Diagnostics screen from a phone or computer to browse the library, edit settings without on-screen typing, manage folders, and download diagnostic reports.
 
 <p align="center">
   <img src="caliza/host/evidence/1080p/03-library-grid.png" width="440" alt="Caliza library grid with filters">
@@ -201,15 +207,18 @@ bash ps4/build-ps4.sh package
 
 ## Reporting issues
 
-Include these details in every bug report:
+[Search existing reports](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue) by game or disc ID. Add a comment for the same result or symptom. Otherwise, use one of these forms.
 
-- Caliza version or commit hash.
-- PS4 model and system software version.
-- Game serial such as `SLUS-XXXXX` and storage type, whether internal, USB, or NFS.
-- Steps to reproduce the issue.
-- `boot.log` and `emulog.txt` from `/data/caliza/logs/`, with private paths or network details removed.
+- **[PS2 game test](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** — one game per report. Include the region, Caliza build, PS4 model and firmware, storage, image format, renderer and resolution. Describe where you got to, how long you played and what happened. If you change a setting, repeat the same scene.
+- **[Caliza bug or setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)** — include the steps, expected result and any error code.
 
-The Diagnostics screen shows the companion panel URL and QR code, where you can download a diagnostic report from a browser.
+### Optional session summary
+
+A short description is enough. **Keep the full report private.** It may contain file paths, network details, notes and other games.
+
+1. On a trusted network, open the companion panel from Diagnostics and download the report. You can also use an individual `boot.log` from `/data/caliza/logs/`.
+2. On v0.6.0, open [report.html on GitHub](https://github.com/felipebasurto/caliza/blob/main/caliza/web/report.html), choose **Download raw file** and open the saved HTML in a browser. Builds with **Game test summary** in the panel can open the tool directly from Diagnostics.
+3. Choose the file and select the session by disc ID. After a crash, check the previous session. Review the text and paste only that summary into the game form. The tool works locally and sends nothing automatically.
 
 Further reading: [Project status](ps4/STATUS.md), [compatibility](ps4/COMPATIBILITY.md), [known issues](ps4/KNOWN_ISSUES.md), [performance guide](PERFORMANCE.md), and [hardware QA guide](ps4/CONSOLE-QA.md).
 

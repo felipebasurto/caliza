@@ -96,7 +96,7 @@ echo '== web panel non-blocking serials =='
 "$out/test_web_nonblocking"
 
 echo '== web panel smoke =='
-(cd caliza/web && node smoke-test.mjs)
+(cd caliza/web && node smoke-test.mjs && node report-test.mjs)
 
 if command -v chdman >/dev/null 2>&1; then
   echo '== real libchdr =='
