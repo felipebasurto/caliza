@@ -30,6 +30,8 @@ Read `REPO-MAP.md` before moving or deleting files. Read `ps4/CALIZA-UI-ARCHITEC
 
 ## Verification
 
+For performance changes, compare the same scene, settings and frame range. Pair timing with a correctness check such as frame hashes or a documented visual delta. Label host measurements separately from PS4 results and tie device logs to the tested package.
+
 Fast host checks:
 
 ```sh
