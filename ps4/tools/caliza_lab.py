@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import struct
 import subprocess
 import sys
@@ -208,8 +209,14 @@ class Console:
 
     def wake(self, *action):
         exe = HOME / "caliza-lab-tools/node_modules/.bin/ps4-waker"
-        subprocess.run([str(exe) if exe.exists() else "ps4-waker", "--failfast", "-d", self.host, *action],
-                       check=True, timeout=35)
+        binary = str(exe) if exe.exists() else shutil.which("ps4-waker")
+        if not binary or not (Path.home() / ".ps4-wake.credentials.json").is_file():
+            raise LabError("ps4-waker is not paired. Open Caliza Lab once and use run, or pair console control.")
+        if action == ("start", TITLE):
+            command = ["node", str(Path(__file__).with_name("lab_start.cjs")), binary, self.host]
+        else:
+            command = [binary, "--failfast", "-d", self.host, *action]
+        subprocess.run(command, check=True, timeout=35)
 
     def deploy(self, meta, data):
         headers = {"X-Lodestar": "1", "Content-Type": "application/octet-stream"}

@@ -34,7 +34,7 @@ python3 ps4/tools/caliza_lab.py "$PS4_HOST" run --game "$SERIAL" --script /path/
 python3 ps4/tools/caliza_lab.py "$PS4_HOST" cycle --game "$SERIAL" --duration 60
 ```
 
-`cycle` deploys, requests a title launch and verifies a rendering library on the expected build before testing. It requires a working, paired ps4-waker on PATH or in `~/ps4-build-work/caliza-lab-tools/node_modules/.bin/`. Pairing for console control is separate from the Lab key. The optional `wake` and `standby` commands are explicit. Standby requires a rendering menu. A cold boot, activation of homebrew and recovery from a system freeze are outside this tool. Test rest mode on the exact firmware before relying on it.
+`cycle` deploys, requests a title launch and verifies a rendering library on the expected build before testing. It leaves other active titles open. It requires a working, paired ps4-waker 1.10.1 on PATH or in `~/ps4-build-work/caliza-lab-tools/node_modules/.bin/`. Pairing for console control is separate from the Lab key. The optional `wake` and `standby` commands are explicit. Standby requires a rendering menu. A cold boot, activation of homebrew and recovery from a system freeze are outside this tool. Test rest mode on the exact firmware before relying on it.
 
 Example route for a single title, in seconds since the first active ELF sample. Button names are lowercase. Sticks are LX, LY, RX, RY in the range 0–255. A new press replaces the previous one. Holds expire on the console after at most ten seconds. These are wall-clock actions, subject to network and readback delays.
 
