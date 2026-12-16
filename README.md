@@ -8,6 +8,7 @@ Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD r
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
 |---|---|---:|---|---|
+| [![The Warriors](screenshots/SLES-53443/scene.png)](screenshots/SLES-53443/scene.png) | **The Warriors** <br>`SLES-53443` <br>Story / Quick Rumble menu | **24.55** | Animated wheel, menu and profile prompts visible. Selection responded. | paraLLEl-GS 1× · MTVU on · normal EE <br>Check a Quick Rumble. |
 | [![The Simpsons: Hit & Run](screenshots/SLES-51897/scene.png)](screenshots/SLES-51897/scene.png) | **The Simpsons: Hit & Run** <br>`SLES-51897` <br>Slow gameplay · running | **19.23** | House, street and HUD visible. Running input worked. | paraLLEl-GS 1× · MTVU on · normal EE <br>Use a Lab checkpoint after startup. |
 | [![Rumble Racing](screenshots/SLES-50120/grid.png)](screenshots/SLES-50120/grid.png) | **Rumble Racing** <br>`SLES-50120` <br>Gameplay · first lap | **30.72** | Cars, track, minimap and timer visible. The car accelerated across the line. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat from the grid checkpoint. |
 | [![Need for Speed: Underground 2](screenshots/SLES-52725/scene.png)](screenshots/SLES-52725/scene.png) | **Need for Speed: Underground 2** <br>`SLES-52725` <br>Quick Race menu | **23.29** | Car model and circuit selector visible. Profile creation skipped. | paraLLEl-GS 1× · MTVU on · normal EE <br>Verify a timed lap. |
