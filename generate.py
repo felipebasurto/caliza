@@ -6,9 +6,11 @@ from pathlib import Path
 root = Path(__file__).parent
 with (root / "tests.csv").open(encoding="utf-8", newline="") as stream:
     rows = list(csv.DictReader(stream))
+with (root / "timings.csv").open(encoding="utf-8", newline="") as stream:
+    samples = list(csv.DictReader(stream))
 lines = ["""# Caliza · PS2 games on PS4
 
-[Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
+[Search the full test log](tests.csv) · [Frame timings](timings.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
 ## On the console · 16 December 2026
 
@@ -24,6 +26,15 @@ for row in rows:
     path = row["Evidence"]
     if not (root / path).is_file() or not path.startswith("screenshots/"):
         raise ValueError(path)
+    scene = [v for v in samples if (v["Serial"], v["CRC"], v["Screenshot"]) ==
+             (row["Serial"], row["CRC"], Path(path).name)]
+    ticks = [int(v["Log second"]) for v in scene]
+    if not ticks or ticks != list(range(ticks[0], ticks[-1] + 1)):
+        raise ValueError(f"Missing or duplicate timing sample for {path}")
+    duration = sum(int(v["Window ms"]) for v in scene)
+    fps = sum(int(v["Presentations"]) for v in scene) * 1000 / duration
+    if row["Performance"] != f"{fps:.2f}":
+        raise ValueError(f"FPS mismatch for {path}")
     lines.append(('| [![{Game}]({Evidence})]({Evidence}) | **{Game}** <br>`{Serial}` <br>{Status} | '
                   '**{Performance}** | {Visuals} | {Settings} <br>{Recommendation} |').format_map(row))
 lines.append("""
@@ -52,6 +63,6 @@ Tested Lab package SHA-256 · `9812fa26da9ca19ff1c3a0f3544ec4970cf1e8103c93111b5
 
 ## Updating the tracker
 
-Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
+Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. For a PS4 Lab row, add its matching timing samples to [timings.csv](timings.csv). The generator verifies the FPS calculation and checks for gaps. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
 """)
 (root / "README.md").write_text("\n".join(lines), encoding="utf-8")

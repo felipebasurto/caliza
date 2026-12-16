@@ -1,6 +1,6 @@
 # Caliza · PS2 games on PS4
 
-[Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
+[Search the full test log](tests.csv) · [Frame timings](timings.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
 ## On the console · 16 December 2026
 
@@ -8,6 +8,7 @@ Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD r
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
 |---|---|---:|---|---|
+| [![Rumble Racing](screenshots/SLES-50120/second-copy.png)](screenshots/SLES-50120/second-copy.png) | **Rumble Racing** <br>`SLES-50120` <br>Gameplay · second copy | **29.13** | The same checkpoint loaded from the second catalog entry. Acceleration and lap timer worked. | paraLLEl-GS 1× · MTVU on · normal EE <br>Keep both runs separate. |
 | [![The Warriors](screenshots/SLES-53443/scene.png)](screenshots/SLES-53443/scene.png) | **The Warriors** <br>`SLES-53443` <br>Story / Quick Rumble menu | **24.55** | Animated wheel, menu and profile prompts visible. Selection responded. | paraLLEl-GS 1× · MTVU on · normal EE <br>Check a Quick Rumble. |
 | [![The Simpsons: Hit & Run](screenshots/SLES-51897/scene.png)](screenshots/SLES-51897/scene.png) | **The Simpsons: Hit & Run** <br>`SLES-51897` <br>Slow gameplay · running | **19.23** | House, street and HUD visible. Running input worked. | paraLLEl-GS 1× · MTVU on · normal EE <br>Use a Lab checkpoint after startup. |
 | [![Rumble Racing](screenshots/SLES-50120/grid.png)](screenshots/SLES-50120/grid.png) | **Rumble Racing** <br>`SLES-50120` <br>Gameplay · first lap | **30.72** | Cars, track, minimap and timer visible. The car accelerated across the line. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat from the grid checkpoint. |
@@ -48,4 +49,4 @@ Tested Lab package SHA-256 · `9812fa26da9ca19ff1c3a0f3544ec4970cf1e8103c93111b5
 
 ## Updating the tracker
 
-Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
+Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. For a PS4 Lab row, add its matching timing samples to [timings.csv](timings.csv). The generator verifies the FPS calculation and checks for gaps. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
