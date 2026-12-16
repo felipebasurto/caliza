@@ -38,10 +38,11 @@ class LabError(Exception):
 
 
 def warming_up_for_restore(status):
-    # Hit & Run PAL can acknowledge a restore during BIOS startup and then
-    # draw only sky. Wait for the game's own graphics setup on paraLLEl-GS.
-    return (status["elf_crc"] == "73E68475" and status.get("pgs")
-            and status["frames"] < 520)
+    # Both renderers can acknowledge an early restore yet draw only sky.
+    if status["elf_crc"] == "73E68475":
+        return status["frames"] < 520
+    # Underground 2 needs a valid scanout before switching to the race.
+    return status["elf_crc"] == "0197EBD0" and status["frames"] < 180
 
 
 class PresentationStats:
@@ -569,6 +570,7 @@ class Console:
         baseline = previous = None
         next_step = 0
         next_frame = 0
+        initial_scanout_error = None
         deadline = start + self.args.boot_timeout + self.args.duration
         while time.monotonic() < deadline:
             s = self.status(build)
@@ -625,11 +627,19 @@ class Console:
                     result["images"].append(dict(frame, seconds=round(elapsed, 3)))
                 except LabError as error:
                     result["image_error"] = str(error)
-                    # A concurrent state load can temporarily reject a frame.
-                    # Keep the error and recheck ownership on the next probe.
-                    if not isinstance(error, Refused) or error.status != 409:
+                    # Vulkan can have no scanout during the first post-load probe.
+                    # Keep the diagnostic and retry on the next owned sample only.
+                    warming = (isinstance(error, Refused) and error.status == 503
+                               and "renderer returned no image" in str(error)
+                               and result.get("loaded") and next_frame == 0)
+                    if warming:
+                        initial_scanout_error = str(error)
+                    elif not isinstance(error, Refused) or error.status != 409:
                         next_frame = float("inf")
                 else:
+                    if initial_scanout_error and result.get("image_error") == initial_scanout_error:
+                        result["initial_scanout_error"] = result.pop("image_error")
+                        initial_scanout_error = None
                     # Do not synthesize confirmations on unknown menus. A single
                     # Start can reveal whether a static title screen is interactive.
                     if (getattr(self.args, "probe_start", False) and elapsed >= 10 and not steps

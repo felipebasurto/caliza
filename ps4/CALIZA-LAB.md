@@ -34,7 +34,9 @@ calizactl ps4 launch SLES-50120 --load-slot 2
 
 Slots 2–9 require a compatible checkpoint for that game. The CLI waits for the restore to finish and rechecks session ownership. If the restore fails the game may still be open. The CLI remembers the IP after a successful Lab status probe. `PS4_HOST` overrides it. For an installed Lab build without a key, `connect "$PS4_HOST" --pair` can set one over FTP. Restart Lab to read the new key and repeat `connect` if needed.
 
-On Hit & Run PAL (`73E68475`) with paraLLEl-GS, `--load-slot` waits for at least 520 emulated VSyncs within the boot timeout. On PS4 the CRC became available before graphics initialization and an immediate restore showed only sky. This threshold is an empirical workaround for that executable. An explicit `load` during gameplay remains immediate.
+On Hit & Run PAL (`73E68475`), `--load-slot` waits for 520 emulated VSyncs on either renderer. An earlier restore showed only sky on both backends. Underground 2 PAL (`0197EBD0`) waits for 180 VSyncs after an early Vulkan restore produced no image. These per-executable waits count against the boot timeout. An explicit `load` during gameplay remains immediate.
+
+If the renderer has no image on the first post-load request, Lab retries at the next scheduled capture after checking ownership. A recovered first failure is recorded as `initial_scanout_error`. Persistent failures remain `image_error`.
 
 ### Reviewing games for the compatibility tracker
 

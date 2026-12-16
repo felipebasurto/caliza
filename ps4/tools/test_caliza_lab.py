@@ -96,6 +96,30 @@ class LabTests(unittest.TestCase):
                 self.observe([self.sample(1), self.sample(2, run="other")])
             self.assertEqual(capture.call_count, 1)
 
+    def test_post_load_scanout_retry(self):
+        self.args.duration, self.args.capture = 2, 1
+        for message, count in (("renderer returned no image", 2), ("offline", 1)):
+            result = dict(samples=[], inputs=[], images=[], loaded={"slot": 3})
+            with patch.object(lab.time, "sleep", self.advance), patch.object(lab.time, "monotonic", lambda: self.clock), \
+                    patch.object(self.console, "api", side_effect=[self.sample(i) for i in range(6)]), \
+                    patch.object(self.console, "capture", side_effect=lab.Refused("frame", 503, message)) as capture:
+                self.console.observe(self.build, [], result, self.root)
+                self.assertEqual(capture.call_count, count)
+                self.assertIn(message, result["image_error"])
+
+    def test_scanout_recovery_keeps_diagnostic(self):
+        self.args.duration, self.args.capture = 2, 1
+        result = dict(samples=[], inputs=[], images=[], loaded={"slot": 3})
+        with patch.object(lab.time, "sleep", self.advance), patch.object(lab.time, "monotonic", lambda: self.clock), \
+                patch.object(self.console, "api", side_effect=[self.sample(i) for i in range(6)]), \
+                patch.object(self.console, "capture", side_effect=[
+                    lab.Refused("frame", 503, "renderer returned no image"),
+                    dict(sha256="one", dark=False), dict(sha256="two", dark=False)]):
+            self.assertEqual(self.console.observe(self.build, [], result, self.root), "boot_progress")
+            self.assertNotIn("image_error", result)
+            self.assertIn("503", result["initial_scanout_error"])
+            self.assertEqual(len(result["images"]), 2)
+
     def test_identity_failures(self):
         for changed in [dict(session="other"), dict(run="other"), dict(owned=False), dict(build="other"),
                         dict(elf_crc="ABCD1234"), dict(game_sequence=2), dict(vm_running=False), dict(frames=1)]:
@@ -163,11 +187,14 @@ class LabTests(unittest.TestCase):
                              ["status", "status", "load", "checkpoint", "checkpoint", "status",
                               "pad", "status", "status", "save", "checkpoint"])
 
-    def test_hit_run_pgs_launch_waits_for_graphics_before_restore(self):
+    def test_hit_run_launch_waits_for_graphics_before_restore(self):
         self.args.load_slot = 2
         early = self.sample(105, elf_crc="73E68475", pgs=True)
         ready = dict(early, frames=520)
-        self.assertFalse(lab.warming_up_for_restore(dict(early, pgs=False)))
+        self.assertTrue(lab.warming_up_for_restore(dict(early, pgs=False)))
+        self.assertFalse(lab.warming_up_for_restore(dict(ready, pgs=False)))
+        self.assertTrue(lab.warming_up_for_restore(dict(early, elf_crc="0197EBD0", frames=179)))
+        self.assertFalse(lab.warming_up_for_restore(dict(early, elf_crc="0197EBD0", frames=180)))
         self.assertFalse(lab.warming_up_for_restore(dict(early, elf_crc="12345678")))
         with patch.object(lab.secrets, "token_hex", return_value="test"), \
                 patch.object(lab.time, "sleep", self.advance), patch.object(lab.time, "monotonic", lambda: self.clock), \
