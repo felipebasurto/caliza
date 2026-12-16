@@ -108,6 +108,17 @@ class LabTests(unittest.TestCase):
         with self.assertRaises(lab.LabError):
             lab.script([dict(at=0, ms=60000)])
 
+    def test_fps_ignores_library_baseline_and_handles_split_windows(self):
+        stats = lab.PresentationStats()
+        line = (b"[threads] ee_busy_ms=998 gpu_busy_ms=-1 ee_waitgs_ms=1(3) "
+                b"gpu_window_ms=1250 pres=24/2 ticker_cpu=3\n")
+        self.assertEqual(list(stats.feed(line + line[:25])), [])
+        self.assertEqual(list(stats.feed(line[25:])), [
+            dict(present_fps=19.2, present_errors=2, window_ms=1250, ee_busy_ms=998,
+                 gpu_busy_ms=None, ee_waitgs_ms=1, ee_waitvu_ms=None, ee_throttle_ms=None)])
+        self.assertEqual(list(stats.feed(b"[threads] gpu_window_ms=0 pres=2/0\n"
+                                         b"[threads] gpu_window_ms=1000 pres=2/\n")), [])
+
     def test_log_cursors_and_raw_bytes(self):
         chunk = b"a"*32768
         with patch.object(self.console, "api", side_effect=[b"0 32769\n"+chunk, b"0 0\n", b"0 1\n\xff",
@@ -139,6 +150,29 @@ class LabTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in api.call_args_list],
                              ["status", "status", "load", "checkpoint", "checkpoint", "status",
                               "pad", "status", "status", "save", "checkpoint"])
+
+    def test_hit_run_pgs_launch_waits_for_graphics_before_restore(self):
+        self.args.load_slot = 2
+        early = self.sample(105, elf_crc="73E68475", pgs=True)
+        ready = dict(early, frames=520)
+        self.assertFalse(lab.warming_up_for_restore(dict(early, pgs=False)))
+        self.assertFalse(lab.warming_up_for_restore(dict(early, elf_crc="12345678")))
+        with patch.object(lab.secrets, "token_hex", return_value="test"), \
+                patch.object(lab.time, "sleep", self.advance), patch.object(lab.time, "monotonic", lambda: self.clock), \
+                patch.object(self.console, "api", side_effect=[dict(accepted=True), early, ready,
+                             dict(accepted=True, id=1), dict(id=1, pending=False, error=""), ready]) as api:
+            result = self.console.launch({"id": "game"}, self.build)
+            self.assertEqual(result["loaded"]["slot"], 2)
+            self.assertEqual([c.args[0] for c in api.call_args_list],
+                             ["launch", "status", "status", "load", "checkpoint", "status"])
+
+    def test_hit_run_restore_does_not_bypass_boot_timeout_or_ownership(self):
+        self.args.load_slot, self.args.boot_timeout = 2, 1
+        early = self.sample(105, elf_crc="73E68475", pgs=True)
+        with self.assertRaisesRegex(lab.LabError, "boot timeout"):
+            self.observe([early] * 6)
+        with self.assertRaisesRegex(lab.LabError, "launch changed"):
+            self.observe([early, dict(early, frames=520, run="other")])
 
     def test_checkpoint_ack_is_not_success(self):
         for state in (dict(id=2, pending=False, error=""), dict(id=1, pending=False, error="busy")):

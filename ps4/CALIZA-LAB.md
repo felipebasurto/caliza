@@ -18,7 +18,10 @@ calizactl connect "$PS4_HOST"
 calizactl ps4 list
 calizactl ps4 launch SLES-50120
 calizactl ps4 logs
+calizactl ps4 logs --fps
 ```
+
+Use `logs --fps` in a second terminal for one JSON object per complete PS4 timing window. Add `--once` to read the available samples and exit. The first interval includes library activity and is discarded. `present_fps` counts WSI presentations per second, which can include repeated images. Check captures and controller response to verify gameplay. `ee_busy_ms` and `gpu_busy_ms` are normalized to one second. Wait and throttle times cover the reported `window_ms`. Missing counters are null.
 
 Use the serial or exact ID from the console list. `launch` leaves the game running and prints a JSON object with its `run` ID. Use that ID as `$RUN` to capture a frame, save a scene in an unused Lab slot and return to the library. Later, restore that scene on launch to bypass the game's menus.
 
@@ -30,6 +33,8 @@ calizactl ps4 launch SLES-50120 --load-slot 2
 ```
 
 Slots 2–9 require a compatible checkpoint for that game. The CLI waits for the restore to finish and rechecks session ownership. If the restore fails the game may still be open. The CLI remembers the IP after a successful Lab status probe. `PS4_HOST` overrides it. For an installed Lab build without a key, `connect "$PS4_HOST" --pair` can set one over FTP. Restart Lab to read the new key and repeat `connect` if needed.
+
+On Hit & Run PAL (`73E68475`) with paraLLEl-GS, `--load-slot` waits for at least 520 emulated VSyncs within the boot timeout. On PS4 the CRC became available before graphics initialization and an immediate restore showed only sky. This threshold is an empirical workaround for that executable. An explicit `load` during gameplay remains immediate.
 
 ### Measuring an individual PS4 launch
 

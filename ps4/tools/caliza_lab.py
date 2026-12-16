@@ -37,6 +37,42 @@ class LabError(Exception):
     pass
 
 
+def warming_up_for_restore(status):
+    # Hit & Run PAL can acknowledge a restore during BIOS startup and then
+    # draw only sky. Wait for the game's own graphics setup on paraLLEl-GS.
+    return (status["elf_crc"] == "73E68475" and status.get("pgs")
+            and status["frames"] < 520)
+
+
+class PresentationStats:
+    """Parse complete boot.log lines, including records split across HTTP reads."""
+    def __init__(self):
+        self.tail = b""
+        self.baseline = False
+
+    def feed(self, chunk):
+        *lines, tail = (self.tail + chunk).split(b"\n")
+        self.tail = tail[-4096:]
+        for line in lines:
+            if not line.startswith(b"[threads] "):
+                continue
+            # The first WSI delta includes all library presents since startup.
+            if not self.baseline:
+                self.baseline = True
+                continue
+            present = re.search(rb" pres=(\d+)/(\d+)(?:\s|$)", line)
+            fields = dict(re.findall(rb" (\w+)=(-?\d+)", line))
+            window = int(fields.get(b"gpu_window_ms", 0))
+            if not present or window <= 0:
+                continue
+            row = dict(present_fps=round(int(present[1]) * 1000 / window, 2),
+                       present_errors=int(present[2]), window_ms=window)
+            for name in ("ee_busy_ms", "gpu_busy_ms", "ee_waitgs_ms", "ee_waitvu_ms", "ee_throttle_ms"):
+                value = int(fields.get(name.encode(), -1))
+                row[name] = value if value >= 0 else None
+            yield row
+
+
 class Refused(LabError):
     def __init__(self, path, status, message):
         super().__init__(f"{path} HTTP {status} {message}")
@@ -397,8 +433,9 @@ class Console:
             raise LabError("invalid log range")
         return start, size, payload
 
-    def follow(self, stop, folder=None, live=True, once=False):
-        offsets = dict.fromkeys(LOGS, 0)
+    def follow(self, stop, folder=None, live=True, once=False, fps=False):
+        offsets = dict.fromkeys(("boot",) if fps else LOGS, 0)
+        stats = PresentationStats() if fps else None
         decoders = {key: codecs.getincrementaldecoder("utf-8")("replace") for key in offsets}
         limits = {}
         # Poll in round-robin order so a verbose renderer cannot starve the other files.
@@ -420,13 +457,18 @@ class Console:
                     chunk = chunk[:max(0, size - start)]
                 if start < offset:
                     decoders[source].reset()
-                    if live:
+                    if fps:
+                        stats = PresentationStats()
+                    elif live:
                         print(f"[{source}] log restarted", flush=True)
                 if chunk:
                     if folder:
                         with (folder / LOGS[source]).open("ab") as out:
                             out.write(chunk)
-                    if live:
+                    if fps:
+                        for sample in stats.feed(chunk):
+                            print(json.dumps(sample), flush=True)
+                    elif live:
                         text = decoders[source].decode(chunk)
                         # Avoid forwarding terminal escape sequences from game metadata.
                         text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
@@ -470,6 +512,9 @@ class Console:
                 if self.args.crc and self.args.crc != s["elf_crc"]:
                     raise LabError("unexpected game executable")
                 if self.args.load_slot:
+                    if warming_up_for_restore(s):
+                        time.sleep(.25)
+                        continue
                     result["loaded"] = self.checkpoint("load", self.args.load_slot)
                     s = self.status(build)
                     if (s["session"] != self.session or s["run"] != self.run or not s["owned"]
@@ -526,6 +571,11 @@ class Console:
             if not re.fullmatch("[0-9A-F]{8}", s["elf_crc"]) or (self.args.crc and self.args.crc != s["elf_crc"]):
                 raise LabError("unexpected game executable")
             if self.args.load_slot and "loaded" not in result:
+                if warming_up_for_restore(s):
+                    if now - start >= self.args.boot_timeout:
+                        raise LabError("game boot timeout before checkpoint restore")
+                    time.sleep(.25)
+                    continue
                 result["loaded"] = self.checkpoint("load", self.args.load_slot)
                 # Re-sample the live VM before starting the timer or sending any input.
                 deadline += time.monotonic() - now
@@ -658,6 +708,7 @@ def main(argv=None):
     parser.add_argument("--live", action="store_true", help="also print logs during a batch")
     parser.add_argument("--profile-ee", action="store_true", help="request an EE profile for one Lab launch")
     parser.add_argument("--once", action="store_true", help="read available logs and exit")
+    parser.add_argument("--fps", action="store_true", help="logs only, print PS4 presentation and thread metrics as JSON lines")
     parser.add_argument("--run-id", help="run returned by launch, required for interactive game control")
     parser.add_argument("--buttons", nargs="+", choices=BUTTONS, default=[])
     parser.add_argument("--sticks", nargs=4, type=int, default=[128] * 4)
@@ -672,6 +723,8 @@ def main(argv=None):
     titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
     titles.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
+    if args.fps and args.action != "logs":
+        parser.error("--fps requires logs")
     if args.profile_ee and (len(args.game or []) != 1 or args.action not in ("launch", "run", "cycle")):
         parser.error("--profile-ee requires launch/run/cycle with one game")
     if not (1 <= args.duration <= 3600 and 1 <= args.boot_timeout <= 600 and 1 <= args.install_timeout <= 900
@@ -711,7 +764,7 @@ def main(argv=None):
         s = console.status()
         console.session, console.run = s["session"], s["run"]
         try:
-            console.follow(threading.Event(), once=args.once)
+            console.follow(threading.Event(), once=args.once, fps=args.fps)
         except KeyboardInterrupt:
             pass
         return 0
