@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Render reviewed compatibility records. Run from the game-tests branch."""
+import csv
+from pathlib import Path
+
+root = Path(__file__).parent
+with (root / "tests.csv").open(encoding="utf-8", newline="") as stream:
+    rows = list(csv.DictReader(stream))
+lines = ["""# Caliza · PS2 games on PS4
+
+[Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
+
+## On the console
+
+Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.
+
+| Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
+|---|---|---:|---|---|"""]
+for row in rows:
+    if None in row or any(v is None or '|' in v or '\n' in v for v in row.values()):
+        raise ValueError(f"Check row {row}")
+    if row["Source"] != "PS4 Lab":
+        continue
+    path = row["Evidence"]
+    if not (root / path).is_file() or not path.startswith("screenshots/"):
+        raise ValueError(path)
+    lines.append(('| [![{Game}]({Evidence})]({Evidence}) | **{Game}** <br>`{Serial}` <br>{Status} | '
+                  '**{Performance}** | {Visuals} | {Settings} <br>{Recommendation} |').format_map(row))
+lines.append("""
+### Reading the results
+
+FPS counts successful display presentations divided by measured wall time in the selected scene. A game can repeat images or skip duplicate frames. A PAL title can run at full speed while presenting 25 FPS. For exact windows, CRCs and test notes see [tests.csv](tests.csv).
+
+**Gameplay** means a controllable scene was reached. **Menu**, **intro** and **loading** only describe the furthest verified screen. **Playable** requires sustained play, usable controls, acceptable pacing and verified audio. These short Lab checks did not assess sound. A setting that worked is a baseline until compared on the same route.
+
+### Burnout 3 · Fast-forward check
+
+The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
+
+## Other evidence
+
+| Game | Release | Result | Picture and sound | Performance | Setup | Source |
+|---|---|---|---|---|---|---|""")
+for row in rows:
+    if row["Source"] != "PS4 Lab":
+        lines.append(('| {Game} | {Region} {Serial} | {Status} | {Visuals} <br>Audio · {Audio} | '
+                      '{Performance} | {Settings} | [{Source}]({Evidence}) <br>{Build} |').format_map(row))
+lines.append("""
+Community reports and historical records stay separate from the current console run. Conflicting results are retained. The loading issue on the European Hit & Run release remains open.
+
+## Updating the tracker
+
+Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
+""")
+(root / "README.md").write_text("\n".join(lines), encoding="utf-8")

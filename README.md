@@ -1,34 +1,42 @@
-# Caliza · Juegos de PS2 en PS4
+# Caliza · PS2 games on PS4
 
-[Buscar por juego, región o serial](pruebas.csv) · [Enviar una prueba](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Volver a Caliza](https://github.com/felipebasurto/caliza)
+[Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
-Cada fila corresponde a una versión del juego y unas condiciones de prueba. **Partida lenta** indica que el mando responde, pero la velocidad afecta al juego. Reservamos **Jugable** para una sesión con imagen, controles, audio y ritmo comprobados en una zona representativa. Un menú o un contador de fotogramas por sí solos no bastan.
+## On the console
 
-| Juego y edición | ¿Se puede jugar? | Imagen y audio | Rendimiento | Ajustes probados | Fuente |
-|---|---|---|---|---|---|
-| The Simpsons: Hit & Run <br>Europa SLES-51897 | **Partida lenta** | Casa, calle y HUD visibles <br>Audio · Sin evaluar | 18,7 presentaciones/s · ≈38 % de velocidad | paraLLEl-GS 1× · MTVU sí · CPU normal · CHD USB <br>_Referencia_ | [Lab](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7784609196) <br>Lab 00.12 · 384ebed |
-| The Simpsons: Hit & Run <br>Europa SLES-51897 | **Bloqueo** | Cargando, sin START <br>Audio · Sin evaluar | Sin avance al menú | paraLLEl-GS y Vulkan 1× · Vulkan 3× con y sin MTVU · ISO <br>_Sin ganador_ | [Comunidad](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7781847101) <br>11c6ae0 |
-| Crash Twinsanity <br>Europa SLES-52568 | **Partida lenta** | Sin evaluar <br>Audio · Ralentizado | Bajadas según la zona | Vulkan y paraLLEl-GS 1× · Vulkan 3× CPU normal y rápida <br>_Sin ganador_ | [Comunidad](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7781847101) <br>11c6ae0 |
-| Crash Twinsanity <br>EE. UU. SLUS-20909 | **Partida lenta** | Buena según el jugador <br>Audio · Ralentizado | Ralentizaciones | Hardware 3× <br>_Sin comparar_ | [Comunidad](https://github.com/felipebasurto/caliza/issues/17) <br>0.6.0 |
-| Ratchet & Clank 2: Locked and Loaded <br>Europa SCES-51607 | **Partida lenta** | Sin evaluar <br>Audio · Sin evaluar | 10–25 FPS según el jugador | Hardware 1× y 3× · ISO <br>_3× pareció algo mejor_ | [Comunidad](https://github.com/felipebasurto/caliza/issues/18) <br>v0.60 según el reporte |
-| Burnout 3: Takedown <br>Europa  | **Por revisar** | Sin evaluar <br>Audio · Sin evaluar | Tramos lentos en el registro | MTVU sí · CPU normal <br>_Sin comparar_ | [Archivo](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/PERFORMANCE.md) <br>22c2431 |
-| God of War II <br>Europa  | **Por revisar** | Sin evaluar <br>Audio · Sin evaluar | VU ocupada 998 ms/s en tramos lentos | MTVU sí · CPU normal <br>_Sin comparar_ | [Archivo](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/PERFORMANCE.md) <br>22c2431 |
-| Grand Theft Auto: San Andreas <br>EE. UU. SLUS-20946 | **Por verificar** | Sin evaluar <br>Audio · Sin evaluar | ≈18 FPS citados | Sin datos <br>_Sin comparar_ | [Referencia histórica](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/COMPATIBILITY.md) <br>Anterior |
-| Mortal Kombat: Shaolin Monks <br>EE. UU. SLUS-21087 | **Por verificar** | Sin evaluar <br>Audio · Sin evaluar | 15–27 FPS citados | Sin datos <br>_Sin comparar_ | [Referencia histórica](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/COMPATIBILITY.md) <br>Anterior |
+Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.
 
-## The Simpsons: Hit & Run · Europa
+| Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
+|---|---|---:|---|---|
+| [![Dragon Ball Z: Budokai Tenkaichi 3](screenshots/SLES-54945/scene.png)](screenshots/SLES-54945/scene.png) | **Dragon Ball Z: Budokai Tenkaichi 3** <br>`SLES-54945` <br>Gameplay · fight | **24.93** | Fighters, effects and HUD visible. The match timer advanced. | paraLLEl-GS 1× · MTVU on · normal EE <br>Test a full match and audio. |
+| [![Burnout 3: Takedown](screenshots/SLES-52584/scene.png)](screenshots/SLES-52584/scene.png) | **Burnout 3: Takedown** <br>`SLES-52584` <br>Gameplay · driving | **34.45** | Road, traffic barriers, boost effects and HUD visible. Acceleration worked. | paraLLEl-GS 1× · MTVU on · EE -1, skip 1 <br>Use the race checkpoint. Keep the normal speed target. |
 
-Con la versión de diagnóstico de Lab se pudo empezar una partida y mover a Homer. En otra PS4 con una versión anterior se quedó en «Cargando». La causa sigue abierta. Las capturas muestran las dos escenas comprobadas al recuperar un estado de Lab.
+### Reading the results
 
-| Patio de casa | Carrera por la calle |
-|---|---|
-| ![Homer y Marge en el patio](capturas/SLES-51897/casa.png) | ![Homer corriendo junto al autobús](capturas/SLES-51897/calle.png) |
+FPS counts successful display presentations divided by measured wall time in the selected scene. A game can repeat images or skip duplicate frames. A PAL title can run at full speed while presenting 25 FPS. For exact windows, CRCs and test notes see [tests.csv](tests.csv).
 
-La medición en movimiento suma 14,04 segundos de una partida iniciada desde el menú, sin perfilador. El contador de presentaciones puede repetir imágenes. La velocidad se estima con los ciclos de la CPU emulada en modo normal.
+**Gameplay** means a controllable scene was reached. **Menu**, **intro** and **loading** only describe the furthest verified screen. **Playable** requires sustained play, usable controls, acceptable pacing and verified audio. These short Lab checks did not assess sound. A setting that worked is a baseline until compared on the same route.
 
-## Cómo leer y actualizar la lista
+### Burnout 3 · Fast-forward check
 
-- **Referencia** identifica un ajuste que permitió llegar a la escena. Solo recomendamos una configuración después de comparar la misma ruta y versión con imagen, audio y velocidad equivalentes o mejores.
-- **Comunidad** recoge lo observado por el jugador. **Archivo** identifica registros de versiones antiguas. Las referencias históricas quedan pendientes de comprobar.
-- En [pruebas.csv](pruebas.csv) se pueden consultar la consola, versión, CRC, observaciones y próxima prueba. Los campos vacíos indican datos desconocidos. Conserva los resultados contradictorios.
-- Añade una fila por prueba revisada, enlaza la evidencia pública y ejecuta `python3 generar.py` en esta rama. Revisa las capturas antes de compartirlas. No publiques registros privados, partidas, BIOS ni imágenes de disco.
+The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
+
+## Other evidence
+
+| Game | Release | Result | Picture and sound | Performance | Setup | Source |
+|---|---|---|---|---|---|---|
+| The Simpsons: Hit & Run | Europe SLES-51897 | Slow gameplay | House, street and HUD visible <br>Audio · Unchecked | 18.7 presented FPS · ~38% speed | paraLLEl-GS 1× · MTVU on · normal EE · USB CHD | [Lab](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7784609196) <br>Lab 00.12 · 384ebed |
+| The Simpsons: Hit & Run | Europe SLES-51897 | Blocked | Loading screen before Start <br>Audio · Unchecked | No progress to title | paraLLEl-GS and Vulkan 1× · Vulkan 3× with and without MTVU · ISO | [Community](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7781847101) <br>11c6ae0 |
+| Crash Twinsanity | Europe SLES-52568 | Slow gameplay | Unchecked <br>Audio · Slow | Scene-dependent drops | Vulkan and paraLLEl-GS 1× · Vulkan 3× normal and fast CPU | [Community](https://github.com/felipebasurto/caliza/issues/17#issuecomment-7781847101) <br>11c6ae0 |
+| Crash Twinsanity | USA SLUS-20909 | Slow gameplay | Good according to player <br>Audio · Slow | Slowdowns | Hardware 3× | [Community](https://github.com/felipebasurto/caliza/issues/17) <br>0.6.0 |
+| Ratchet & Clank 2: Locked and Loaded | Europe SCES-51607 | Slow gameplay | Unchecked <br>Audio · Unchecked | 10–25 FPS reported | Hardware 1× and 3× · ISO | [Community](https://github.com/felipebasurto/caliza/issues/18) <br>v0.60 as reported |
+| Burnout 3: Takedown | Europe  | Unverified | Unchecked <br>Audio · Unchecked | Slow sections | MTVU on · normal EE | [Archive](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/PERFORMANCE.md) <br>22c2431 |
+| God of War II | Europe  | Unverified | Unchecked <br>Audio · Unchecked | VU busy 998 ms/s in slow sections | MTVU on · normal EE | [Archive](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/PERFORMANCE.md) <br>22c2431 |
+| Grand Theft Auto: San Andreas | USA SLUS-20946 | Unverified | Unchecked <br>Audio · Unchecked | ~18 FPS reported | Unknown | [Legacy](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/COMPATIBILITY.md) <br>Legacy |
+| Mortal Kombat: Shaolin Monks | USA SLUS-21087 | Unverified | Unchecked <br>Audio · Unchecked | 15–27 FPS reported | Unknown | [Legacy](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/COMPATIBILITY.md) <br>Legacy |
+
+Community reports and historical records stay separate from the current console run. Conflicting results are retained. The loading issue on the European Hit & Run release remains open.
+
+## Updating the tracker
+
+Add a reviewed row to [tests.csv](tests.csv) and run `python3 generate.py` on this branch. Check that the selected scene matches the timing window. Keep private logs, game files, BIOS images, memory cards and save states off the public branch.
