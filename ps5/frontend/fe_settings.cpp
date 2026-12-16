@@ -416,12 +416,8 @@ bool PresetSection(const std::string& presets, const std::string& id, std::strin
 	return found;
 }
 
-// PS4 port (AI-assisted): presets.ini was tuned on a PS5 Pro. Two of its lines cost more on the PS4 than they
-// give there: the 130% EE clock (host CPU the Jaguar does not have; the PS4's default is 100%, main-boot.cpp) and
-// the 4x/6x internal resolutions (the PS4 boots at native, 2x in neo mode). The Recommended button's text drops
-// both on a PS4 build; everything else (MTVU, the widescreen patches, the per-game compatibility lines) stays.
-// The player's own settings files are never touched here: this filters only what Recommended writes. A dropped
-// per-game EECycleRate=0 is harmless, as 0 is the PS4 default. Needs proper testing.
+// Keep the native resolution and modest EE underclock tested on PS4.
+// Legacy high-resolution and overclock presets still inherit PS4 defaults.
 std::string FilterPresetForPlatform(const std::string& preset)
 {
 #ifndef ORBIS_PS4
@@ -437,8 +433,11 @@ std::string FilterPresetForPlatform(const std::string& preset)
 		const std::string line = preset.substr(pos, nl - pos);
 		pos = nl + 1;
 		const std::string t = Trim(line);
-		const std::string key = Lower(t.substr(0, t.find('=')));
-		if (key == "emucore/speedhacks/eecyclerate" || key == "upscale_multiplier")
+		const size_t eq = t.find('=');
+		const std::string key = Lower(Trim(t.substr(0, eq)));
+		const std::string value = eq == std::string::npos ? "" : Trim(t.substr(eq + 1));
+		if ((key == "emucore/speedhacks/eecyclerate" && value != "-1") ||
+			(key == "upscale_multiplier" && value != "1"))
 			continue;
 		out += line + "\n";
 	}

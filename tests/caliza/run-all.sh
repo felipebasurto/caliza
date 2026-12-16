@@ -9,6 +9,17 @@ cd "$root"
 cxx=${CXX:-clang++}
 common_flags=(-std=c++17 -Wall -Wextra -I.)
 
+echo '== cross-renderer state headers =='
+"$cxx" "${common_flags[@]}" tests/caliza/test_gs_state_entry.cpp -o "$out/test_gs_state_entry"
+"$out/test_gs_state_entry"
+
+echo '== PS4 game presets =='
+gc_sections=-Wl,--gc-sections
+if [ "$(uname -s)" = Darwin ]; then gc_sections=-Wl,-dead_strip; fi
+"$cxx" "${common_flags[@]}" -DORBIS_PS4 -Ips5/frontend -ffunction-sections "$gc_sections" \
+  tests/caliza/test_ps4_game_presets.cpp ps5/frontend/fe_settings.cpp -o "$out/test_ps4_game_presets"
+"$out/test_ps4_game_presets"
+
 echo '== ui model =='
 bash tests/caliza/test_ui_build.sh
 

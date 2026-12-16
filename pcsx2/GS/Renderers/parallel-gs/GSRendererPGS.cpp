@@ -805,6 +805,9 @@ int GSRendererPGS::Defrost(freezeData* data)
 		return -1;
 	}
 
+	if (data->size < GetSaveStateSize(version))
+		return -1;
+
 	read_reg(ptr, regs.prim);
 	read_reg(ptr, regs.prmodecont);
 	read_reg(ptr, regs.texclut);

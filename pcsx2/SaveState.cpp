@@ -13,6 +13,8 @@
 #include "Elfheader.h"
 #include "GS.h"
 #include "GS/GS.h"
+#include "GS/GSState.h"
+#include "GS/GSStateEntry.h"
 #include "Host.h"
 #include "MTGS.h"
 #include "MTVU.h"
@@ -366,13 +368,15 @@ static int SysState_MTGSFreeze(FreezeAction mode, freezeData* fP)
 static constexpr SysState_Component SPU2_{ "SPU2", SPU2freeze };
 static constexpr SysState_Component GS{ "GS", SysState_MTGSFreeze };
 
-static bool SysState_ComponentFreezeIn(zip_file_t* zf, SysState_Component comp)
+static bool SysState_ComponentFreezeIn(zip_file_t* zf, SysState_Component comp, int stored_size = 0)
 {
 	if (!zf)
 		return true;
 
 	freezeData fP = { 0, nullptr };
-	if (comp.freeze(FreezeAction::Size, &fP) != 0)
+	if (stored_size > 0)
+		fP.size = stored_size;
+	else if (comp.freeze(FreezeAction::Size, &fP) != 0)
 		fP.size = 0;
 
 	Console.WriteLn("  Loading %s", comp.name);
@@ -1346,6 +1350,14 @@ bool SaveState_UnzipFromDisk(const std::string& filename, Error* error)
 		return false;
 	}
 
+	const OrbisStateEntry* gs = find("GS.bin");
+	const int gs_size = gs ? GSStateEntry::CheckedSize(fp.get(), gs->offset, gs->size, GSState::GetSaveStateSize) : 0;
+	if (!gs_size)
+	{
+		Error::SetString(error, "Unsupported or incomplete GS.bin in save state.");
+		return false;
+	}
+
 	PreLoadPrep();
 
 	{
@@ -1388,7 +1400,8 @@ bool SaveState_UnzipFromDisk(const std::string& filename, Error* error)
 			return false;
 		}
 		zip_file_t* zf = orbis_zip_file_fopen(fp.get(), found[i]->size);
-		const bool ok = zf && SavestateEntries[i]->FreezeIn(zf);
+		const bool ok = zf && (found[i] == gs ? SysState_ComponentFreezeIn(zf, GS, gs_size) :
+		                                      SavestateEntries[i]->FreezeIn(zf));
 		if (zf)
 			zip_fclose(zf);
 		if (!ok)
