@@ -58,6 +58,9 @@ extern volatile unsigned long long g_orbis_map_addr;
 #include "OrbisPaths.h" // vk-285-33: the /data/caliza folder layout
 #include "OrbisDriver.h" // vk-285-115: ps5vk or RADV
 #include "SIO/Pad/Pad.h"
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "ps4/include/CalizaPadInput.h"
 #include "SIO/Memcard/MemoryCardFile.h" // vk-285-48: FileMcd_EmuClose/Open
 #include "CDVD/CDVD.h"                  // vk-285-48: cdvdSaveNVRAM
@@ -1070,8 +1073,23 @@ static void *orbis_pad_thread(void *)
         fflush(stdout);
       }
     }
-    const bool pad1_on = rc == 0 && (port1_connected || kbm_input_active);
-    if (pad1_on)
+#ifdef CALIZA_LAB
+    // Inject at the game boundary, after system shortcuts. Never synthesize
+    // a console button, a pause chord or a save/load shortcut.
+    caliza::lab::Pad scripted;
+    if (caliza::lab::Instance().ReadPad(scripted))
+    {
+      OrbisPadData input{};
+      input.buttons = scripted.buttons;
+      input.lx = scripted.lx; input.ly = scripted.ly;
+      input.rx = scripted.rx; input.ry = scripted.ry;
+      input.l2 = (input.buttons & 0x100u) ? 255 : 0;
+      input.r2 = (input.buttons & 0x200u) ? 255 : 0;
+      orbis_pad_apply(port1, input);
+    }
+    else
+#endif
+    if (rc == 0 && (port1_connected || kbm_input_active))
     {
       // Caliza pause menu (orbis-shims/OrbisPauseMenu.cpp): opened by cfg.pause_trigger (default L3 + R3
       // on release only if no other button was pressed, selectable from 6 presets in first-run chooser /
@@ -2566,7 +2584,9 @@ void OrbisBackToMenuCpu()
 // PS5 homebrew tree; prefer its homebrew copy when one exists, otherwise the installed app's app0.
 static const char* orbis_menu_reexec_path()
 {
-#ifdef ORBIS_PS4
+#ifdef CALIZA_LAB
+  static const char* const candidates[] = {"/app0/eboot.bin"};
+#elif defined(ORBIS_PS4)
   static const char* const candidates[] = {"/data/homebrew/ZERU00001/eboot.bin", "/app0/eboot.bin"};
 #else
   static const char* const candidates[] = {"/data/homebrew/PPSA99203/eboot.bin", "/app0/eboot.bin"};
@@ -4133,6 +4153,25 @@ int main()
   if (!orbis_flag("nofrontend") && !orbis_flag("nomenu"))
   {
     launch = orbis_frontend_run(orbis_frontend_paths(!orbis_flag("nocoverdl")), ORBIS_BUILD_TAG, &frontend_ran);
+#ifdef CALIZA_LAB
+    auto& lab = caliza::lab::Instance();
+    if (lab.Exiting() && launch.kind == caliza::ConsoleLaunchRequest::Kind::None)
+      orbis_exit_quietly(0);
+    if (lab.Owned())
+    {
+      EmuFolders::MemoryCards = "/data/caliza/lab/cards";
+      EmuFolders::Savestates = "/data/caliza/lab/states";
+      for (const char* dir : {"/data/caliza/lab", EmuFolders::MemoryCards.c_str(), EmuFolders::Savestates.c_str()})
+      {
+        struct stat st{};
+        if ((mkdir(dir, 0700) && errno != EEXIST) || lstat(dir, &st) || !S_ISDIR(st.st_mode))
+        {
+          printf("[lab] could not isolate test data in %s\n", dir);
+          orbis_exit_quietly(1);
+        }
+      }
+    }
+#endif
     s_game_path = launch.path;
   }
 #endif

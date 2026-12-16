@@ -117,6 +117,9 @@ private:
 	struct Request
 	{
 		std::string method, path, query, body, token;
+#ifdef CALIZA_LAB
+		std::string lab_session, lab_run;
+#endif
 		std::string host, origin, fetch_site; // vk-285-118: the Host, Origin and Sec-Fetch-Site headers (see Route)
 		std::string peer; // the client's address, for the settings log
 	};
@@ -145,6 +148,10 @@ private:
 
 	void ApiState(Response& res);
 	void ApiProbe(Response& res);
+#ifdef CALIZA_LAB
+	void ApiLab(const Request& req, Response& res);
+	std::string m_lab_key;
+#endif
 	void ApiGames(Response& res);
 	void ApiAchievements(Response& res);
 	void ApiAchievementBadge(const Request& req, Response& res);

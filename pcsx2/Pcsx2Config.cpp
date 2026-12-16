@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "common/CocoaTools.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -2128,6 +2131,10 @@ std::string Pcsx2Config::FullpathToBios() const
 
 std::string Pcsx2Config::FullpathToMcd(uint slot) const
 {
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().Owned())
+		return Path::Combine("/data/caliza/lab/cards", FileMcd_GetDefaultName(slot));
+#endif
 	return Path::Combine(EmuFolders::MemoryCards, Mcd[slot].Filename);
 }
 
@@ -2354,6 +2361,13 @@ void EmuFolders::LoadConfig(SettingsInterface& si)
 	Snapshots = LoadPathFromSettings(si, DataRoot, "Snapshots", "snaps");
 	Savestates = LoadPathFromSettings(si, DataRoot, "Savestates", "sstates");
 	MemoryCards = LoadPathFromSettings(si, DataRoot, "MemoryCards", "memcards");
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().Owned())
+	{
+		MemoryCards = "/data/caliza/lab/cards";
+		Savestates = "/data/caliza/lab/states";
+	}
+#endif
 	Logs = LoadPathFromSettings(si, DataRoot, "Logs", "logs");
 	Cheats = LoadPathFromSettings(si, DataRoot, "Cheats", "cheats");
 	Patches = LoadPathFromSettings(si, DataRoot, "Patches", "patches");

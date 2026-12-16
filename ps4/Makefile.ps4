@@ -74,7 +74,11 @@ LTO_FLAGS := -flto=thin
 else
 LTO_FLAGS :=
 endif
-CXXFLAGS := $(PS4_CXX_FLAGS) -Wall -g -O3 -DNDEBUG -std=c++20 -march=btver2 $(NARROW_FLAGS) $(LTO_FLAGS) \
+CALIZA_LAB ?= 0
+ifeq ($(CALIZA_LAB),1)
+LAB_FLAGS := -DCALIZA_LAB -gline-tables-only
+endif
+CXXFLAGS := $(PS4_CXX_FLAGS) -Wall -g $(LAB_FLAGS) -O3 -DNDEBUG -std=c++20 -march=btver2 $(NARROW_FLAGS) $(LTO_FLAGS) \
   -D_M_X86=1 -D__POSIX__=1 -DXBYAK_NO_EXCEPTION \
   -DOVERRIDE_HOST_PAGE_SIZE=0x4000 -DOVERRIDE_HOST_CACHE_LINE_SIZE=64 \
   -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections \
@@ -397,6 +401,9 @@ CALIZA_CORE_SRCS := $(PCSX2)/caliza/core/backend.cpp $(PCSX2)/caliza/core/storag
   $(PCSX2)/caliza/core/settings_projection.cpp $(PCSX2)/caliza/core/catalog_model.cpp \
   $(PCSX2)/caliza/core/console_backend.cpp $(PCSX2)/caliza/core/pause_menu.cpp \
   $(PCSX2)/caliza/core/diagnostics.cpp
+ifeq ($(CALIZA_LAB),1)
+CALIZA_CORE_SRCS += $(PCSX2)/caliza/core/lab.cpp
+endif
 CALIZA_NATIVE_SRCS := $(PCSX2)/caliza/native/draw_list.cpp $(PCSX2)/caliza/native/procedural_covers.cpp \
   $(PCSX2)/caliza/native/estratos_scene.cpp $(PCSX2)/caliza/native/vk2d_renderer.cpp \
   $(PCSX2)/caliza/native/ps4_shell.cpp
@@ -532,7 +539,7 @@ endif
 
 # Make does not rebuild objects when only their command-line flags change. This stamp does it for the two compile
 # knobs: another NARROW or LTO value names another stamp, and every object then rebuilds once against it.
-BUILD_STAMP := $(OBJDIR)/.build-flags-n$(NARROW)-lto$(LTO)-pgs$(PGS)
+BUILD_STAMP := $(OBJDIR)/.build-flags-n$(NARROW)-lto$(LTO)-pgs$(PGS)-lab$(CALIZA_LAB)
 $(BUILD_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(OBJDIR)/.build-flags-*

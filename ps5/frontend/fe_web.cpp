@@ -3,6 +3,9 @@
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "fe_web.h"
 #include "fe_modern_controls.h"
 #include "fe_settings.h"
@@ -273,6 +276,9 @@ const char* Reason(int status)
 			return "Accepted";
 		case 400: return "Bad Request";
 		case 401: return "Unauthorized";
+		case 403: return "Forbidden";
+		case 409: return "Conflict";
+		case 503: return "Service Unavailable";
 		case 404: return "Not Found";
 		case 405: return "Method Not Allowed";
 		case 413: return "Payload Too Large";
@@ -436,6 +442,17 @@ WebServer::~WebServer()
 bool WebServer::Start(const WebConfig& cfg)
 {
 	m_cfg = cfg;
+#ifdef CALIZA_LAB
+	m_lab_key.clear();
+	if (FILE* f = std::fopen((cfg.top_dir + "/lab/key").c_str(), "rb"))
+	{
+		char key[65];
+		const size_t size = std::fread(key, 1, sizeof(key), f);
+		if (size == 64 && !std::ferror(f))
+			m_lab_key.assign(key, size);
+		std::fclose(f);
+	}
+#endif
 	if (m_cfg.probe_frames && m_cfg.probe_shelf_frames && m_cfg.probe_running)
 	{
 		const auto started = std::chrono::system_clock::now().time_since_epoch();
@@ -721,6 +738,14 @@ void WebServer::Serve(int fd, const char* peer)
 				const std::string name = Lower(Trim(line.substr(0, colon))), value = Trim(line.substr(colon + 1));
 				if (name == "content-length")
 					content_length = static_cast<size_t>(std::strtoul(value.c_str(), nullptr, 10));
+#ifdef CALIZA_LAB
+				else if (name == "x-caliza-key")
+					req.token = value;
+				else if (name == "x-caliza-session")
+					req.lab_session = value;
+				else if (name == "x-caliza-run")
+					req.lab_run = value;
+#endif
 				else if (name == "host")
 					req.host = Lower(value);
 				else if (name == "origin")
@@ -813,6 +838,92 @@ static bool SameSite(const std::string& host, const std::string& origin, const s
 	return true;
 }
 
+#ifdef CALIZA_LAB
+void WebServer::ApiLab(const Request& req, Response& res)
+{
+	// Pairing is deliberately out of band. Never echo a key in a URL, log,
+	// probe, browser asset or report. Only scripts on a trusted LAN use this.
+	if (!caliza::lab::ValidKey(m_lab_key) || req.token != m_lab_key || !req.origin.empty() ||
+		!req.fetch_site.empty() || m_probe_session.empty())
+	{
+		res.status = 403;
+		res.body = Error("lab access denied");
+		return;
+	}
+	auto& lab = caliza::lab::Instance();
+	if (req.method == "GET" && req.path == "/api/lab/status")
+	{
+		ApiProbe(res);
+		res.body.pop_back();
+		res.body += ",\"run\":" + Json(lab.Run()) + ",\"owned\":" + (lab.Owned() ? "true" : "false") +
+			",\"failure\":" + Json(lab.Failure()) + "}";
+		return;
+	}
+	res.status = 409;
+	res.body = Error("wrong session, launch or state");
+	if (req.lab_session != m_probe_session)
+		return;
+	if (req.method == "GET" && req.path == "/api/lab/games")
+	{
+		caliza::Snapshot snapshot;
+		if (!lab.Catalog(snapshot))
+			return;
+		res.status = 200;
+		const bool scanning = snapshot.scan.state == caliza::ScanState::Scanning ||
+			snapshot.scan.state == caliza::ScanState::Cancelling;
+		res.body = std::string("{\"scanning\":") + (scanning ? "true" : "false") +
+			",\"scan_error\":" + Json(snapshot.scan.error) + ",\"games\":[";
+		bool first = true;
+		for (const auto& game : snapshot.games)
+		{
+			if (game.hidden || !game.can_launch || game.damaged)
+				continue;
+			if (!first)
+				res.body += ',';
+			first = false;
+			res.body += "{\"id\":" + Json(game.id) + ",\"serial\":" + Json(game.serial) +
+				",\"title\":" + Json(game.title) + "}";
+		}
+		res.body += "]}";
+		return;
+	}
+	if (req.method == "GET" && req.path == "/api/lab/frame")
+	{
+		std::string image;
+		if (!lab.ReadFrame(req.lab_run, image))
+			return;
+		if (image.empty())
+		{
+			res.status = 503;
+			res.body = Error("renderer returned no image");
+			return;
+		}
+		res.status = 200;
+		res.type = "image/x-portable-pixmap";
+		res.body = std::move(image);
+		return;
+	}
+	if (req.method != "POST")
+		return;
+	bool queued = false;
+	if (req.path == "/api/lab/launch")
+		queued = lab.Launch(req.body, req.lab_run);
+	else if (req.path == "/api/lab/exit" && req.body == "exit-menu")
+		queued = lab.ExitMenu();
+	else if (req.path == "/api/lab/return" && req.body == "return-to-library")
+		queued = lab.Return(req.lab_run);
+	else if (req.path == "/api/lab/pad" && m_cfg.probe_running())
+		queued = lab.Press(req.lab_run, req.body);
+	else if (req.path == "/api/lab/frame" && m_cfg.probe_running())
+		queued = lab.RequestFrame(req.lab_run);
+	if (queued)
+	{
+		res.status = 202;
+		res.body = "{\"accepted\":true}";
+	}
+}
+#endif
+
 void WebServer::Route(const Request& req, Response& res)
 {
 	// The page and what it loads are served to anyone: they hold no data.
@@ -845,6 +956,10 @@ void WebServer::Route(const Request& req, Response& res)
 			req.path.c_str(), req.host.c_str(), req.origin.c_str(), req.fetch_site.c_str());
 		return;
 	}
+#ifdef CALIZA_LAB
+	if (req.path.compare(0, 9, "/api/lab/") == 0)
+		return ApiLab(req, res);
+#endif
 	if (req.path == "/api/state" && req.method == "GET")
 		ApiState(res);
 	else if (req.path == "/api/probe" && req.method == "GET" && !m_probe_session.empty())

@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Deploy Caliza Lab through Lodestar and run repeatable PS4 tests on a trusted LAN."""
+# SPDX-License-Identifier: GPL-3.0-or-later
+import argparse
+import ftplib
+import hashlib
+import http.client
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+TITLE = "ZERU00001"
+CONTENT = "IV0000-ZERU00001_00-CALIZA0000000000"
+HOME = Path.home() / "ps4-build-work"
+DEFAULT_PKG = HOME / "caliza-lab-out" / (CONTENT + ".pkg")
+BUTTONS = dict(zip("l3 r3 start up right down left l2 r2 l1 r1 triangle circle cross square".split(),
+                   (1 << n for n in range(1, 16))))
+BUTTONS["select"] = 1 << 30
+
+
+class LabError(Exception):
+    pass
+
+
+class Refused(LabError):
+    def __init__(self, path, status, message):
+        super().__init__(f"{path} HTTP {status} {message}")
+        self.status = status
+
+
+def address(value):
+    ip = ipaddress.IPv4Address(value)
+    if not any(ip in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise argparse.ArgumentTypeError("use the PS4's private LAN IPv4 address")
+    return str(ip)
+
+
+def request(host, port, path, headers, body=None, raw=False, timeout=6):
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
+        res = conn.getresponse()
+        data = res.read(12 * 1024 * 1024 + 1)
+        if len(data) > 12 * 1024 * 1024:
+            raise LabError("response too large")
+        if res.status not in (200, 202):
+            raise Refused(path, res.status, data[:256].decode(errors="replace"))
+        if raw:
+            return data
+        value = json.loads(data)
+        if not isinstance(value, dict):
+            raise LabError(f"invalid response from {path}")
+        return value
+    finally:
+        conn.close()
+
+
+def package(path):
+    meta = json.loads(Path(str(path) + ".lab.json").read_text())
+    size = path.stat().st_size
+    if not 1024**2 <= size < 1024**3:
+        raise LabError("unexpected package size")
+    data = path.read_bytes()
+    if (data[:4] != b"\x7fCNT" or data[64:101] != CONTENT.encode() + b"\0"
+            or int.from_bytes(data[0x430:0x438], "big") != len(data)
+            or not re.fullmatch(r"caliza-[0-9a-f]{12,40}", meta["build"])
+            or not re.fullmatch(r"[0-9]{2}\.[0-9]{2}", meta["version"])
+            or hashlib.sha256(data).hexdigest() != meta["sha256"]):
+        raise LabError("Caliza Lab package identity, length or SHA-256 mismatch")
+    return meta, data
+
+
+def ftp(host):
+    client = ftplib.FTP(timeout=12)
+    client.connect(host, int(os.getenv("PS4_FTP_PORT", "2121")))
+    client.login()
+    return client
+
+
+def installed(host):
+    digest = hashlib.sha256()
+    with ftp(host) as client:
+        try:
+            client.retrbinary(f"RETR /user/app/{TITLE}/app.pkg", digest.update, blocksize=131072)
+        except ftplib.error_perm as error:
+            if str(error).startswith("550"):
+                return None
+            raise
+    return digest.hexdigest()
+
+
+def pair(host, keyfile):
+    keyfile.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not keyfile.exists():
+        with keyfile.open("x") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(secrets.token_hex(32))
+    key = keyfile.read_bytes()
+    if not re.fullmatch(b"[a-f0-9]{64}", key):
+        raise LabError("invalid local key")
+    with ftp(host) as client:
+        for directory in ("/data/caliza", "/data/caliza/lab"):
+            try:
+                client.cwd(directory)
+            except ftplib.error_perm:
+                client.mkd(directory)
+                client.cwd(directory)
+        remote = io.BytesIO()
+        try:
+            client.retrbinary("RETR key", remote.write)
+        except ftplib.error_perm as error:
+            if not str(error).startswith("550"):
+                raise
+            tmp = "key-" + secrets.token_hex(8)
+            client.storbinary("STOR " + tmp, io.BytesIO(key))
+            client.rename(tmp, "key")
+            client.retrbinary("RETR key", remote.write)
+        if not secrets.compare_digest(remote.getvalue(), key):
+            raise LabError("PS4 already paired with another key. No replacement attempted.")
+
+
+def png(ppm):
+    match = re.match(rb"P6\n(\d{1,3}) (\d{1,3})\n255\n", ppm)
+    if not match:
+        raise LabError("bad frame header")
+    w, h = map(int, match.groups())
+    rgb = ppm[match.end():]
+    if not (0 < w <= 640 and 0 < h <= 480 and len(rgb) == w * h * 3):
+        raise LabError("bad frame dimensions")
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = b"".join(b"\0" + rgb[i:i + w*3] for i in range(0, len(rgb), w*3))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")), max(rgb) < 12
+
+
+def script(steps):
+    result = []
+    for step in steps:
+        if set(step) - {"at", "buttons", "sticks", "ms"}:
+            raise LabError("unknown script field")
+        at, ms = step["at"], step.get("ms", 120)
+        sticks = step.get("sticks", [128] * 4)
+        if (type(at) not in (int, float) or not 0 <= at <= 3600 or type(ms) != int or not 16 <= ms <= 10000
+                or len(sticks) != 4 or any(type(x) != int or not 0 <= x <= 255 for x in sticks)):
+            raise LabError("invalid script timing or sticks")
+        mask = 0
+        for button in step.get("buttons", []):
+            mask |= BUTTONS[button]
+        result.append((at, " ".join(map(str, [mask, *sticks, ms]))))
+    return sorted(result)
+
+
+class Console:
+    def __init__(self, args):
+        self.args = args
+        self.host = args.host
+        self.keyfile = args.key or Path.home() / ".config/caliza-lab" / (self.host + ".key")
+        self.session = self.run = ""
+
+    def api(self, action, body=None, raw=False):
+        headers = {"X-Caliza-Key": self.keyfile.read_text().strip(),
+                   "X-Caliza-Session": self.session, "X-Caliza-Run": self.run}
+        return request(self.host, self.args.port, "/api/lab/" + action, headers,
+                       None if body is None else body.encode(), raw)
+
+    def send(self, action, body):
+        if self.api(action, body).get("accepted") is not True:
+            raise LabError(f"{action} was not accepted")
+
+    def status(self, build=None):
+        s = self.api("status")
+        if (not s["session"] or s["mode"] not in ("menu", "game") or type(s["vm_running"]) != bool
+                or type(s["owned"]) != bool or type(s["frames"]) != int or type(s["shelf_frames"]) != int):
+            raise LabError("invalid probe")
+        if build and build != s["build"]:
+            raise LabError("wrong running build: " + s["build"])
+        return s
+
+    def wait_menu(self, build, previous="", timeout=90):
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                s = self.status(build)
+                if (s["mode"] == "menu" and not s["vm_running"] and s["session"] != previous
+                        and not s["run"] and last and s["session"] == last["session"]
+                        and s["shelf_frames"] > last["shelf_frames"]):
+                    self.session, self.run = s["session"], ""
+                    return s
+                last = s
+            except (OSError, http.client.HTTPException):
+                last = None
+            time.sleep(.5)
+        raise LabError("no fresh, rendering library on the expected build")
+
+    def wake(self, *action):
+        exe = HOME / "caliza-lab-tools/node_modules/.bin/ps4-waker"
+        subprocess.run([str(exe) if exe.exists() else "ps4-waker", "--failfast", "-d", self.host, *action],
+                       check=True, timeout=35)
+
+    def deploy(self, meta, data):
+        headers = {"X-Lodestar": "1", "Content-Type": "application/octet-stream"}
+        if os.getenv("LODESTAR_PIN"):
+            headers["X-Lodestar-PIN"] = os.environ["LODESTAR_PIN"]
+        info = request(self.host, self.args.lodestar, f"/api/check?size={len(data)}", headers, data[:1048576])
+        # Lodestar can mark small homebrew as unsuitable for mounting or already installed.
+        # Check the decoded SFO before requesting the separate install path.
+        if (info.get("title_id"), info.get("content_id"), info.get("pkg_size"), info.get("title"),
+                info.get("app_ver"), info.get("kind")) != (TITLE, CONTENT, len(data), "Caliza Lab", meta["version"], "game"):
+            raise LabError("Lodestar could not validate the Caliza Lab package")
+        pair(self.host, self.keyfile)
+        current = installed(self.host)
+        if current == meta["sha256"]:
+            print("Already installed, SHA-256 verified")
+            return
+        try:
+            old = self.status()
+        except ConnectionRefusedError:
+            old = None
+        if old:
+            if old["mode"] != "menu" or old["vm_running"] or old["run"]:
+                raise LabError("Caliza is busy. Will not interrupt a game.")
+            self.session = old["session"]
+            self.send("exit", "exit-menu")
+            for _ in range(30):
+                time.sleep(.5)
+                try:
+                    self.status()
+                except ConnectionRefusedError:
+                    break
+            else:
+                raise LabError("Caliza did not close")
+        response = request(self.host, self.args.lodestar, "/api/upload?install=1&name=Caliza-" +
+                           meta["sha256"][:12] + ".pkg", headers, data, timeout=120)
+        if response.get("ok") is not True:
+            raise LabError("Lodestar rejected the upload")
+        print("Upload accepted. Waiting for installed package verification.", flush=True)
+        deadline = time.monotonic() + self.args.install_timeout
+        while time.monotonic() < deadline:
+            time.sleep(5)
+            if installed(self.host) == meta["sha256"]:
+                print("Installed, SHA-256 verified")
+                return
+        raise LabError("install unconfirmed. Check PS4 notifications before retrying. No uninstall attempted.")
+
+    def catalog(self, build):
+        self.wait_menu(build)
+        for _ in range(90):
+            result = self.api("games")
+            if not result["scanning"] and result["games"]:
+                if result["scan_error"]:
+                    print("Partial scan:", result["scan_error"], file=sys.stderr)
+                return result["games"]
+            time.sleep(1)
+        raise LabError("no launchable catalog or scan still running")
+
+    def capture(self, path):
+        self.send("frame", "")
+        for _ in range(30):
+            time.sleep(.1)
+            try:
+                image, dark = png(self.api("frame", raw=True))
+            except Refused as error:
+                if error.status == 409:
+                    continue
+                raise
+            path.write_bytes(image)
+            return {"file": path.name, "dark": dark, "sha256": hashlib.sha256(image).hexdigest()}
+        raise LabError("frame timeout")
+
+    def observe(self, build, steps, result, folder):
+        start = time.monotonic()
+        baseline = previous = None
+        next_step = 0
+        next_frame = 0
+        while time.monotonic() - start < self.args.boot_timeout + self.args.duration:
+            s = self.status(build)
+            now = time.monotonic()
+            result["samples"].append(dict(s, seconds=round(now - start, 3)))
+            if s["session"] != self.session or s["run"] != self.run:
+                raise LabError(s["failure"] or "session or launch changed")
+            if s["mode"] != "game" or not s["owned"] or not s["vm_running"] or s["elf_crc"] == "00000000":
+                if previous:
+                    raise LabError("game stopped or executable lost")
+                if now - start >= self.args.boot_timeout:
+                    raise LabError("game boot timeout")
+                time.sleep(.5)
+                continue
+            if not re.fullmatch("[0-9A-F]{8}", s["elf_crc"]) or (self.args.crc and self.args.crc != s["elf_crc"]):
+                raise LabError("unexpected game executable")
+            if previous:
+                if (previous["elf_crc"], previous["game_sequence"]) != (s["elf_crc"], s["game_sequence"]):
+                    raise LabError("game or ELF changed during test")
+                if s["frames"] < previous["frames"]:
+                    raise LabError("frame counter regressed")
+                if s["frames"] == previous["frames"]:
+                    if now - progress > 5:
+                        raise LabError("frame counter stalled")
+                    baseline = None
+                else:
+                    progress = now
+            else:
+                first = progress = now
+                result["boot_seconds"] = round(now - start, 3)
+            if baseline is None:
+                baseline = (now, s["frames"])
+            previous = s
+            elapsed = now - first
+            while next_step < len(steps) and steps[next_step][0] <= elapsed:
+                self.send("pad", steps[next_step][1])
+                result["inputs"].append([round(elapsed, 3), steps[next_step][1]])
+                next_step += 1
+            if self.args.capture and elapsed >= next_frame:
+                try:
+                    frame = self.capture(folder / f"frame-{len(result['images']):03d}.png")
+                    result["images"].append(dict(frame, seconds=round(elapsed, 3)))
+                except LabError as error:
+                    result["image_error"] = str(error)
+                    next_frame = float("inf")
+                next_frame += self.args.capture
+            if now - baseline[0] >= self.args.duration:
+                result["counter_hz"] = round((s["frames"] - baseline[1]) / (now - baseline[0]), 2)
+                if next_step != len(steps):
+                    raise LabError("script not completed")
+                if result["images"] and all(f["dark"] for f in result["images"]):
+                    return "dark_samples"
+                if len(result["images"]) > 1 and len({f["sha256"] for f in result["images"]}) == 1:
+                    return "identical_samples"
+                return "boot_progress"
+            # Deliver timed presses between probes without mistaking two rapid
+            # commands in one video frame for a stalled VM.
+            until = now + .5
+            while next_step < len(steps) and first + steps[next_step][0] < until:
+                time.sleep(max(0, first + steps[next_step][0] - time.monotonic()))
+                self.send("pad", steps[next_step][1])
+                result["inputs"].append([round(time.monotonic() - first, 3), steps[next_step][1]])
+                next_step += 1
+            time.sleep(max(0, until - time.monotonic()))
+        raise LabError("continuous progress window not reached")
+
+    def test(self, game, build, steps, folder):
+        self.wait_menu(build)
+        self.run = secrets.token_hex(32)
+        result = {"build": build, "game": game, "verdict": "inconclusive", "samples": [], "inputs": [], "images": []}
+        folder.mkdir(mode=0o700)
+        try:
+            self.send("launch", game["id"])
+            result["verdict"] = self.observe(build, steps, result, folder)
+        except (LabError, OSError, http.client.HTTPException, ValueError, KeyError) as error:
+            result["error"] = str(error)
+        finally:
+            save(folder / "result.json", result)
+            try:
+                current = self.status(build)
+                if current["session"] == self.session and current["run"] == self.run and current["owned"]:
+                    try:
+                        report = request(self.host, self.args.port, "/api/report", {}, raw=True, timeout=12)
+                        (folder / "report.txt").write_bytes(report)
+                    except (LabError, OSError, http.client.HTTPException) as error:
+                        result["report_error"] = str(error)
+                    self.send("return", "return-to-library")
+                    self.wait_menu(build, self.session)
+                elif current["mode"] == "menu" and not current["run"]:
+                    self.wait_menu(build)
+                else:
+                    raise LabError("cannot confirm ownership, stopping batch")
+                result["library_ready"] = True
+            except (OSError, LabError, http.client.HTTPException, KeyError, ValueError) as error:
+                result["library_ready"] = False
+                result["recovery_error"] = str(error)
+            save(folder / "result.json", result)
+        return result
+
+
+def save(path, result):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=address)
+    parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby"])
+    parser.add_argument("--pkg", type=Path, default=DEFAULT_PKG)
+    parser.add_argument("--key", type=Path)
+    parser.add_argument("--port", type=int, default=8844)
+    parser.add_argument("--lodestar", type=int, default=8780)
+    parser.add_argument("--install-timeout", type=int, default=180)
+    parser.add_argument("--boot-timeout", type=int, default=90)
+    parser.add_argument("--duration", type=int, default=60)
+    parser.add_argument("--capture", type=int, default=0, help="sample the GS every N seconds (0 disables readbacks)")
+    parser.add_argument("--script", type=Path)
+    parser.add_argument("--crc", type=str.upper)
+    parser.add_argument("--out", type=Path, default=HOME / "caliza-lab-runs")
+    titles = parser.add_mutually_exclusive_group()
+    titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
+    titles.add_argument("--all", action="store_true")
+    args = parser.parse_args()
+    if not (1 <= args.duration <= 3600 and 1 <= args.boot_timeout <= 600 and 1 <= args.install_timeout <= 900
+            and 0 <= args.capture <= 3600 and 8844 <= args.port <= 8851):
+        parser.error("invalid timeout, duration, capture interval or port")
+    if args.action in ("run", "cycle") and not (args.game or args.all):
+        parser.error("select --game SERIAL or --all")
+    if args.crc and (not args.game or len(args.game) != 1 or not re.fullmatch("[0-9A-F]{8}", args.crc)
+                     or args.crc == "00000000"):
+        parser.error("--crc requires one game and a nonzero 8-digit hexadecimal CRC")
+    if args.script and (not args.game or len(args.game) != 1):
+        parser.error("use a separate input script for each game")
+    steps = script(json.loads(args.script.read_text())) if args.script else []
+    if any(at + int(body.split()[-1]) / 1000 > args.duration for at, body in steps):
+        parser.error("input exceeds the test duration")
+    console = Console(args)
+    if args.action == "wake":
+        console.wake()
+        return 0
+    if args.action == "status":
+        print(json.dumps(console.status(), indent=2))
+        return 0
+    meta, data = package(args.pkg)
+    build = meta["build"]
+    if args.action == "standby":
+        console.wait_menu(build, timeout=5)
+        console.wake("standby")
+        return 0
+    if args.action in ("deploy", "cycle"):
+        console.deploy(meta, data)
+        if args.action == "deploy":
+            return 0
+    if args.action in ("start", "cycle"):
+        console.wake("start", TITLE)
+        console.wait_menu(build)
+        print("Running", build)
+        if args.action == "start":
+            return 0
+    games = console.catalog(build)
+    if args.action == "list":
+        print(json.dumps(games, ensure_ascii=False, indent=2))
+        return 0
+    if args.game:
+        selected = []
+        for wanted in args.game:
+            matches = [g for g in games if wanted in (g["serial"], g["id"])]
+            if not wanted or len(matches) != 1:
+                raise LabError(f"unknown or ambiguous game {wanted!r}, use list and the exact id")
+            selected.append(matches[0])
+        games = selected
+    args.out.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="batch-", dir=args.out))
+    print("Private evidence:", root, flush=True)
+    summary = []
+    for i, game in enumerate(games):
+        result = console.test(game, build, steps, root / f"{i:04d}")
+        summary.append({k: v for k, v in result.items() if k != "samples"})
+        save(root / "summary.json", summary)
+        print(game["title"], result["verdict"], result.get("error", ""), result.get("recovery_error", ""), flush=True)
+        if not result["library_ready"]:
+            break
+    return int(any(r["verdict"] != "boot_progress" or not r["library_ready"] or "image_error" in r for r in summary))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (LabError, *ftplib.all_errors, http.client.HTTPException, ValueError, KeyError,
+            TypeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Caliza Lab: {exc}")

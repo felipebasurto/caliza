@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 //
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #ifdef HAVE_PARALLEL_GS
 #include "GS/Renderers/parallel-gs/GSRendererPGS.h"
 std::unique_ptr<GSRendererPGS> g_pgs_renderer;
@@ -635,6 +638,10 @@ void GSvsync(u32 field, bool registers_written)
 	if (g_pgs_renderer)
 	{
 		g_pgs_renderer->VSync(field, registers_written);
+#ifdef CALIZA_LAB
+		if (caliza::lab::Instance().TakeRequest())
+			caliza::lab::Instance().PublishFrame(0, 0, {});
+#endif
 		return;
 	}
 #endif
@@ -653,6 +660,15 @@ void GSvsync(u32 field, bool registers_written)
 	// get cleared in HW VSync, and may be needed for a buffered draw (FFX FMVs).
 	g_gs_renderer->Flush(GSState::VSYNC);
 	g_gs_renderer->VSync(field, registers_written, g_gs_renderer->IsIdleFrame());
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().TakeRequest())
+	{
+		u32 width = 0, height = 0;
+		std::vector<u32> pixels;
+		GSSaveSnapshotToMemory(640, 480, true, false, &width, &height, &pixels);
+		caliza::lab::Instance().PublishFrame(width, height, pixels);
+	}
+#endif
 }
 
 int GSfreeze(FreezeAction mode, freezeData* data)

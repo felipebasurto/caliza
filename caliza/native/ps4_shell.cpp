@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ps4_shell.h"
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "../core/console_backend.h"
 #include "../core/ui_model.h"
 #include "estratos_scene.h"
@@ -1277,8 +1280,16 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	bool first_frame = true;
 	bool pad_connected_byte_seen = false;
 	caliza::ConsoleLaunchRequest launch;
+#ifdef CALIZA_LAB
+	auto& lab = caliza::lab::Instance();
+	lab.Attach(backend);
+#endif
 	while (!backend.ConsumeLaunchRequest(&launch))
 	{
+#ifdef CALIZA_LAB
+		if (lab.Exiting())
+			break;
+#endif
 		const double frame_start = NowSeconds();
 		const double dt = frame_start - last;
 		last = frame_start;
@@ -1320,6 +1331,10 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 			backend.Post(rescan);
 		}
 		const std::vector<caliza::CommandEvent> events = backend.PollEvents();
+#ifdef CALIZA_LAB
+		for (const auto& event : events)
+			lab.Event(event);
+#endif
 		const bool scan_active =
 			snapshot.scan.state == caliza::ScanState::Scanning ||
 			snapshot.scan.state == caliza::ScanState::Cancelling;
@@ -1406,6 +1421,9 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 		}
 		slot ^= 1;
 	}
+#ifdef CALIZA_LAB
+	lab.Detach(launch);
+#endif
 	stop_services();
 	renderer.WaitIdle();
 	renderer.Shutdown();
@@ -1414,7 +1432,12 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	if (launch.kind != caliza::ConsoleLaunchRequest::Kind::None)
 	{
 		if (launch.kind == caliza::ConsoleLaunchRequest::Kind::Game)
-			WriteLastGame(paths, launch.path);
+		{
+#ifdef CALIZA_LAB
+			if (!lab.Owned())
+#endif
+				WriteLastGame(paths, launch.path);
+		}
 		result.launch = std::move(launch);
 		result.error.clear();
 	}

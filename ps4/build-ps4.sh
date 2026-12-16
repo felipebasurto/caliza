@@ -203,6 +203,10 @@ grep -E "error|Failed|missing" "$PSB/link.log" | grep -v "no version information
 echo "[build-ps4] eboot: $eboot ($(du -h "$eboot" | cut -f1))"
 
 if [ "$mode" = package ] || [ "$mode" = upload ]; then
+    title="Caliza"
+    if [ "${CALIZA_LAB:-0}" = 1 ]; then
+        title="Caliza Lab"
+    fi
     stage="$PSB/build/stage"
     rm -rf "$stage"
     mkdir -p "$stage/sce_sys"
@@ -261,11 +265,11 @@ EOF
     # Complete the generated stage first, then validate it before creating any artifact:
     # a failed validation must not leave behind a package that looks deliverable.
     PKG_PREPARE_ONLY=1 SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
-        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
+        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "$title" \
         "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" >/dev/null
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --expect-commit "$build_commit" "${validator_extra[@]}"
     pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
-        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "Caliza" \
+        DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "$title" \
         "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" | tail -1)"
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --pkg "$pkg" --expect-commit "$build_commit" "${validator_extra[@]}"
     echo "[build-ps4] package: $pkg ($(du -h "$pkg" | cut -f1))"
@@ -279,6 +283,13 @@ EOF
         done
         { ls -1t "$keep"/backups/IV0000-ZERU*.pkg "$keep"/backups/IV0000-PCSX*.pkg 2>/dev/null || true; } | tail -n +6 | while read -r old; do rm -f "$old"; done
         cp "$pkg" "$keep/" && echo "[build-ps4] copied to $keep (older ones in backups/, last 5 kept)"
+    fi
+    if [ "${CALIZA_LAB:-0}" = 1 ]; then
+        digest="$(sha256sum "$pkg" | cut -d' ' -f1)"
+        printf '{"build":"%s","sha256":"%s","version":"%s"}\n' "$build_tag" "$digest" "${CALIZA_PS4_VERSION:-00.04}" > "$pkg.lab.json"
+        if [ -n "$keep" ]; then
+            cp "$pkg.lab.json" "$keep/"
+        fi
     fi
     if [ "$mode" = upload ]; then
         [ -n "${PS4_HOST:-}" ] || { echo "[build-ps4] set PS4_HOST to the console's IP address (FTP on PS4_FTP_PORT, default 2121)" >&2; exit 1; }

@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Caliza contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "fe_games.h"
 #include "fe_web.h"
 
@@ -44,7 +47,8 @@ void WriteFile(const std::string& path, const std::string& content)
 	out.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
 
-std::string HttpRequest(uint16_t port, const std::string& method, const std::string& target, const std::string& body = {})
+std::string HttpRequest(uint16_t port, const std::string& method, const std::string& target, const std::string& body = {},
+	const std::string& headers = {})
 {
 	const int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
@@ -63,7 +67,7 @@ std::string HttpRequest(uint16_t port, const std::string& method, const std::str
 		"Host: 127.0.0.1:" + std::to_string(port) + "\r\n"
 		"Content-Type: text/plain\r\n"
 		"Content-Length: " + std::to_string(body.size()) + "\r\n"
-		"Connection: close\r\n\r\n" + body;
+		+ headers + "Connection: close\r\n\r\n" + body;
 	(void)send(fd, req.data(), req.size(), 0);
 	std::string resp;
 	char buf[4096];
@@ -106,6 +110,78 @@ chd_error chd_get_metadata(chd_file*, uint32_t, uint32_t, void*, uint32_t, uint3
 const char* chd_error_string(chd_error) { return "invalid data"; }
 }
 
+#ifdef CALIZA_LAB
+struct LabBackend final : caliza::Backend
+{
+	caliza::Snapshot GetSnapshot() override
+	{
+		caliza::Snapshot snapshot;
+		caliza::GameEntry game;
+		game.id = "catalog-disc";
+		game.serial = "TEST-12345";
+		snapshot.games.push_back(game);
+		return snapshot;
+	}
+	caliza::CommandId Post(const caliza::Command& cmd) override
+	{
+		return cmd.type == caliza::CommandType::LaunchGame && cmd.id == "catalog-disc" ? 42 : 0;
+	}
+	std::vector<caliza::CommandEvent> PollEvents() override { return {}; }
+	caliza::FolderListing BrowseFolder(const std::string&, const std::string&, uint32_t, uint32_t) override { return {}; }
+};
+
+void TestLab(uint16_t port, const std::string& probe)
+{
+	const std::string key(64, 'a'), run(64, 'b');
+	const auto pos = probe.find("\"session\":\"") + 11;
+	const std::string session = probe.substr(pos, probe.find('"', pos) - pos);
+	const std::string auth = "X-Caliza-Key: " + key + "\r\n";
+	const std::string headers = auth + "X-Caliza-Session: " + session + "\r\nX-Caliza-Run: " + run + "\r\n";
+	auto& lab = caliza::lab::Instance();
+	LabBackend backend;
+	lab.Attach(backend);
+	const auto post = [&](const std::string& action, const std::string& body) {
+		return HttpRequest(port, "POST", "/api/lab/" + action, body, headers).find("202 Accepted") != std::string::npos;
+	};
+	Check(HttpGet(port, "/api/lab/status").find("403") != std::string::npos, "lab needs a key");
+	Check(HttpRequest(port, "GET", "/api/lab/status", "", auth + "Origin: http://127.0.0.1:" +
+		std::to_string(port) + "\r\n").find("403") != std::string::npos, "browser access rejected");
+	Check(HttpRequest(port, "GET", "/api/lab/games", "", auth).find("409") != std::string::npos, "stale session rejected");
+	Check(HttpRequest(port, "GET", "/api/lab/games", "", headers).find("TEST-12345") != std::string::npos, "native catalog");
+	Check(!post("launch", "/tmp/unlisted.iso") && post("launch", "catalog-disc") && !post("launch", "catalog-disc"),
+		"only one catalog launch");
+	Check(!post("exit", "exit-menu") && !post("return", "return-to-library"), "no exit during handoff");
+	caliza::CommandEvent event;
+	event.command = 42;
+	event.status = caliza::CommandStatus::Failed;
+	lab.Event(event);
+	Check(!lab.Failure().empty() && post("launch", "catalog-disc"), "failed launch releases command");
+	caliza::ConsoleLaunchRequest launch;
+	launch.kind = caliza::ConsoleLaunchRequest::Kind::Game;
+	launch.command = 41;
+	caliza::lab::Controller other;
+	other.Attach(backend);
+	other.Launch("catalog-disc", run);
+	other.Detach(launch);
+	Check(!other.Owned() && !other.Return(run), "unrelated user launch stays private");
+	launch.command = 42;
+	lab.Detach(launch);
+	Check(lab.Owned() && !lab.Return(key), "return scoped to run");
+	Check(!post("pad", "1 128 128 128 128 100") && !post("pad", "8 256 128 128 128 150") &&
+		!post("pad", "8 128 128 128 128 99999") && post("pad", "8 128 0 128 128 100"), "bounded input only");
+	caliza::lab::Pad pad;
+	Check(lab.ReadPad(pad) && pad.buttons == 8 && pad.ly == 0, "input reaches pad");
+	std::this_thread::sleep_for(std::chrono::milliseconds(110));
+	Check(!lab.ReadPad(pad), "input expires without client");
+	Check(post("frame", "") && lab.TakeRequest() && !post("frame", ""), "one outstanding readback");
+	lab.PublishFrame(1, 1, {0xff332211});
+	Check(HttpRequest(port, "GET", "/api/lab/frame", "", headers).find("P6\n1 1\n255\n\x11\x22\x33") !=
+		std::string::npos, "GS sample serialized");
+	Check(post("return", "return-to-library") && lab.TakeReturn() && !lab.TakeReturn() && !post("return", "return-to-library"),
+		"exactly one return request");
+}
+#endif
+
 int main()
 {
 	char tmpl[] = "/tmp/caliza-web-nonblock-XXXXXX";
@@ -136,6 +212,11 @@ int main()
 
 	fe::WebConfig cfg;
 	cfg.game_dirs = {games};
+#ifdef CALIZA_LAB
+	cfg.top_dir = root;
+	mkdir((root + "/lab").c_str(), 0700);
+	WriteFile(root + "/lab/key", std::string(64, 'a'));
+#endif
 	cfg.settings_dir = settings;
 	cfg.gs_ini = root + "/gs.ini";
 	cfg.covers_dir = covers;
@@ -155,6 +236,13 @@ int main()
 	const std::string menu_probe = HttpGet(server.Port(), "/api/probe");
 	Check(menu_probe.find("\"shelf_frames\":24") != std::string::npos &&
 		menu_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "menu probe reports presentation progress without an ELF");
+#ifdef CALIZA_LAB
+	TestLab(server.Port(), menu_probe);
+	unlink((root + "/lab/key").c_str());
+	rmdir((root + "/lab").c_str());
+#else
+	Check(HttpGet(server.Port(), "/api/lab/status").find("404") != std::string::npos, "no lab API on regular builds");
+#endif
 	server.SetNowPlaying(chd);
 	const std::string bios_probe = HttpGet(server.Port(), "/api/probe");
 	Check(bios_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "BIOS vsyncs are not credited to a game");

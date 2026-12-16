@@ -14,6 +14,10 @@ toolchain="${CALIZA_PS4_TOOLCHAIN:-$HOME/ps4-build-work/ps4-toolchain}"
 build_volume="${CALIZA_PS4_BUILD_VOLUME:-caliza-ps4-build-arm64}"
 ccache_volume="${CALIZA_PS4_CCACHE_VOLUME:-caliza-ps4-ccache}"
 host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-arm64-out}"
+if [ "${CALIZA_LAB:-0}" = 1 ]; then
+    build_volume="${CALIZA_PS4_BUILD_VOLUME:-caliza-lab-arm64}"
+    host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-lab-out}"
+fi
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "[mac-arm64] building image $image"
@@ -54,7 +58,7 @@ if [ -n "${PS4_MESA_BUILD:-}" ]; then
     run_args+=(-v "$mesa_build_real:/mesa-build:ro" -e PS4_MESA_BUILD=/mesa-build)
 fi
 
-for var in JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH CALIZA_BUILD_COMMIT CALIZA_PGS_COMMIT REBUILD_PGS; do
+for var in CALIZA_LAB JOBS LTO NARROW ORBIS_ORDER USE_CCACHE PS4_NATIVE_LLD CALIZA_PS4_VERSION SFO_ATTRIBUTE SOURCE_DATE_EPOCH CALIZA_BUILD_COMMIT CALIZA_PGS_COMMIT REBUILD_PGS; do
     if [ -n "${!var+x}" ]; then
         run_args+=(-e "$var=${!var}")
     fi

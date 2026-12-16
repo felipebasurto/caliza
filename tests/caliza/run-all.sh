@@ -85,15 +85,21 @@ echo '== cso/zso reader =='
 echo '== CDVD drive, ISO9660 and asynchronous sector transfers =='
 bash tests/caliza/test_disc_io.sh
 
-echo '== web panel non-blocking serials =='
+echo '== web panel non-blocking serials and lab controls =='
+for mode in regular lab; do
+extra=()
+if [ "$mode" = lab ]; then
+  extra=(-DCALIZA_LAB caliza/core/lab.cpp)
+fi
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Wno-unused-function \
   -I. -Ips5/frontend -I3rdparty/libchdr/include -Ips5/third_party/lz4 -pthread \
-  tests/caliza/test_web_nonblocking.cpp ps5/frontend/fe_web.cpp ps5/frontend/fe_games.cpp \
+  ${extra[@]+"${extra[@]}"} tests/caliza/test_web_nonblocking.cpp ps5/frontend/fe_web.cpp ps5/frontend/fe_games.cpp \
   ps5/frontend/fe_covers.cpp ps5/frontend/fe_text.cpp ps5/frontend/fe_i18n.cpp \
   ps5/frontend/fe_modern_controls.cpp ps5/frontend/fe_settings.cpp \
   caliza/core/settings_schema.cpp caliza/core/catalog_model.cpp "$out/lz4.o" -lz \
   -o "$out/test_web_nonblocking"
 "$out/test_web_nonblocking"
+done
 
 echo '== web panel smoke =='
 (cd caliza/web && node smoke-test.mjs && node report-test.mjs)

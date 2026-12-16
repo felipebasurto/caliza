@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "pcsx2/Achievements.h"
 #include "pcsx2/CDVD/CDVD.h"
 #include "pcsx2/GS.h"
@@ -277,6 +280,10 @@ void OrbisWidescreenTick(); // vk-285-12 (pcsx2/OrbisWidescreen.cpp)
 void OrbisKbdMousePump(); // vk-285-72 (the port's ProsperoKbdMouse.cpp)
 void Host::PumpMessagesOnCPUThread()
 {
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().TakeReturn())
+		g_orbis_state_request.fetch_or(1 << 3, std::memory_order_acq_rel);
+#endif
 	// Persist NVRAM while the game is still running, but only after guest writes and only on the
 	// CPU thread that owns the emulated CDVD state. Abnormal exits then lose seconds, not a session.
 	static auto s_next_nvram_save = std::chrono::steady_clock::now() + std::chrono::seconds(30);

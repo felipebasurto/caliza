@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "lab.h"
+#include <algorithm>
+#include <charconv>
+#include <string_view>
+
+namespace caliza::lab
+{
+Controller& Instance()
+{
+	static Controller controller;
+	return controller;
+}
+
+bool ValidKey(const std::string& key)
+{
+	return key.size() == 64 && key.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+void Controller::Attach(Backend& backend)
+{
+	std::lock_guard lock(m_mutex);
+	m_menu = &backend;
+}
+
+void Controller::Event(const CommandEvent& event)
+{
+	std::lock_guard lock(m_mutex);
+	if (m_command && event.command == m_command &&
+		(event.status == CommandStatus::Failed || event.status == CommandStatus::Cancelled))
+	{
+		m_error = event.message.empty() ? "launch rejected" : event.message;
+		m_command = 0;
+		m_run.clear();
+	}
+}
+
+void Controller::Detach(const ConsoleLaunchRequest& launch)
+{
+	std::lock_guard lock(m_mutex);
+	m_menu = nullptr;
+	m_owned = m_command && launch.command == m_command && launch.kind == ConsoleLaunchRequest::Kind::Game;
+	if (!m_owned)
+		m_run.clear();
+}
+
+bool Controller::Catalog(Snapshot& snapshot)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_menu || m_command || m_exit)
+		return false;
+	snapshot = m_menu->GetSnapshot();
+	return true;
+}
+
+bool Controller::Launch(const std::string& id, const std::string& run)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_menu || m_command || m_exit || !ValidKey(run) || id.empty())
+		return false;
+	const auto snapshot = m_menu->GetSnapshot();
+	const auto found = std::find_if(snapshot.games.begin(), snapshot.games.end(),
+		[&](const GameEntry& g) { return g.id == id && g.can_launch && !g.hidden && !g.damaged; });
+	if (found == snapshot.games.end())
+		return false;
+	Command cmd;
+	cmd.type = CommandType::LaunchGame;
+	cmd.id = id;
+	m_command = m_menu->Post(cmd);
+	if (!m_command)
+		return false;
+	m_run = run;
+	m_error.clear();
+	return true;
+}
+
+bool Controller::ExitMenu()
+{
+	std::lock_guard lock(m_mutex);
+	return m_menu && !m_command && !m_exit.exchange(true);
+}
+
+std::string Controller::Run()
+{
+	std::lock_guard lock(m_mutex);
+	return m_run;
+}
+
+std::string Controller::Failure()
+{
+	std::lock_guard lock(m_mutex);
+	return m_error;
+}
+
+bool Controller::Return(const std::string& run)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_owned || m_stopping || m_run != run)
+		return false;
+	m_release = {};
+	m_stopping = true;
+	m_return = true;
+	return true;
+}
+
+bool Controller::Press(const std::string& run, const std::string& body)
+{
+	// Decimal button mask, four unsigned stick coordinates, hold time in ms.
+	std::string_view remaining(body);
+	unsigned fields[6]{};
+	for (unsigned i = 0; i < 6; ++i)
+	{
+		const auto end = remaining.data() + remaining.size();
+		const auto parsed = std::from_chars(remaining.data(), end, fields[i]);
+		if (parsed.ec != std::errc{} || (i == 5 ? parsed.ptr != end : parsed.ptr == end || *parsed.ptr != ' '))
+			return false;
+		if (i != 5)
+			remaining.remove_prefix(parsed.ptr - remaining.data() + 1);
+	}
+	if ((fields[0] & ~0x4000fffeu) || fields[5] < 16 || fields[5] > 10000 ||
+		std::any_of(fields + 1, fields + 5, [](unsigned f) { return f > 255; }))
+		return false;
+	std::lock_guard lock(m_mutex);
+	if (!m_owned || m_stopping || m_run != run)
+		return false;
+	m_pad = {fields[0], uint8_t(fields[1]), uint8_t(fields[2]), uint8_t(fields[3]), uint8_t(fields[4])};
+	m_release = Clock::now() + std::chrono::milliseconds(fields[5]);
+	return true;
+}
+
+bool Controller::ReadPad(Pad& pad)
+{
+	if (!m_owned)
+		return false;
+	std::lock_guard lock(m_mutex);
+	if (Clock::now() >= m_release)
+		return false;
+	pad = m_pad;
+	return true;
+}
+
+bool Controller::RequestFrame(const std::string& run)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_owned || m_stopping || m_run != run || m_pending)
+		return false;
+	m_frame.clear();
+	m_pending = true;
+	m_capture = true;
+	return true;
+}
+
+void Controller::PublishFrame(uint32_t width, uint32_t height, const std::vector<uint32_t>& pixels)
+{
+	// PPM keeps encoding off the GS thread. The host converts to PNG.
+	std::string image;
+	if (width && height && width <= 640 && height <= 480 && pixels.size() == width * height)
+	{
+		image = "P6\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n";
+		image.reserve(image.size() + pixels.size() * 3);
+		for (const auto pixel : pixels)
+			image.append(reinterpret_cast<const char*>(&pixel), 3);
+	}
+	std::lock_guard lock(m_mutex);
+	m_frame = std::move(image);
+	m_pending = false;
+}
+
+bool Controller::ReadFrame(const std::string& run, std::string& frame)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_owned || m_run != run || m_pending)
+		return false;
+	frame = std::move(m_frame);
+	return true;
+}
+} // namespace caliza::lab

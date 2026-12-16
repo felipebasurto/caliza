@@ -349,6 +349,7 @@ void TestLaunchHandoffAndRuntimeHonesty()
 	CHECK_TRUE(launched.message.find("handoff") != std::string::npos);
 	ConsoleLaunchRequest request;
 	CHECK_TRUE(backend.ConsumeLaunchRequest(&request));
+	CHECK_EQ(request.command, launched.command);
 	CHECK_EQ(static_cast<int>(request.kind), static_cast<int>(ConsoleLaunchRequest::Kind::Game));
 	CHECK_EQ(request.title, std::string("Valid Game"));
 	CHECK_FALSE(backend.ConsumeLaunchRequest(&request));

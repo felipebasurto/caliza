@@ -628,7 +628,7 @@ private:
 			case CommandType::DeleteTexturePack:
 				return DeleteTexturePack(command);
 			case CommandType::LaunchGame:
-				return LaunchGame(command);
+				return LaunchGame(outer_id, command);
 			case CommandType::LaunchSystemMenu:
 				return LaunchSystemMenu(command);
 			case CommandType::LaunchSmartTune:
@@ -636,7 +636,7 @@ private:
 				Command smart = command;
 				smart.type = CommandType::LaunchGame;
 				smart.value = "mode=smart_tune";
-				return LaunchGame(smart);
+				return LaunchGame(outer_id, smart);
 			}
 			case CommandType::ToggleFavorite:
 				return ToggleFavorite(command);
@@ -1582,7 +1582,7 @@ private:
 		}
 	}
 
-	Execution LaunchGame(const Command& command)
+	Execution LaunchGame(CommandId id, const Command& command)
 	{
 		Snapshot snapshot;
 		const GameEntry* game = FindGameInSnapshot(!command.id.empty() ? command.id : command.path, &snapshot);
@@ -1637,7 +1637,7 @@ private:
 			std::lock_guard<std::mutex> lock(m_mutex);
 			if (m_launch_pending)
 				return Failure("another launch request is waiting for shell handoff");
-			request.command = 0; // filled by the caller-visible event id only for diagnostics; ownership is still singular
+			request.command = id;
 			m_launch_request = std::move(request);
 			m_launch_pending = true;
 			m_overlay.vm.state = VmState::Starting;
