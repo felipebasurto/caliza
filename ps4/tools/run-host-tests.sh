@@ -50,6 +50,7 @@ run_py run_analyzer ps4/tools/test_analyze_run.py
 run_py console_smoke_runner ps4/tools/test_smoke_console.py
 run_py caliza_lab ps4/tools/test_caliza_lab.py
 run_py caliza_gym ps4/tools/test_caliza_gym.py
+run_py shad_ee ps4/tools/test_shad_ee.py
 node "$ROOT/ps4/tools/test_lab_start.cjs"
 echo '== shell_tool_syntax =='
 for script in \

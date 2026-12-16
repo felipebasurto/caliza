@@ -108,6 +108,9 @@ endif ()
 # The Vulkan window system on VideoOut (ps4/ps4_vk_wsi.cpp): PCSX2's and the frontend's calls to RADV's entry point go
 # through it.
 string(APPEND CMAKE_EXE_LINKER_FLAGS " --wrap=vk_icdGetInstanceProcAddr")
+if (CALIZA_SHAD_TEST)
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " --wrap=main")
+endif ()
 string(APPEND CMAKE_EXE_LINKER_FLAGS " --script ${CMAKE_CURRENT_SOURCE_DIR}/orbis-text.ld")
 # PS5SX2's weak references to the PS5 driver (ps5vk), checked for null before use: null here, as in PS5SX2's own RADV
 # eboot (create-fself refuses a weak name nothing defines).

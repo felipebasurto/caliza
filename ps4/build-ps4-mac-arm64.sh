@@ -5,7 +5,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 mode="${1:-package}"
 if [ "$#" -gt 1 ]; then
-    echo "usage: bash ps4/build-ps4-mac-arm64.sh [imports|package|upload]" >&2
+    echo "usage: bash ps4/build-ps4-mac-arm64.sh [imports|package|upload|shad-test]" >&2
     exit 2
 fi
 
@@ -17,6 +17,11 @@ host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-arm64-out}"
 if [ "${CALIZA_LAB:-0}" = 1 ]; then
     build_volume="${CALIZA_PS4_BUILD_VOLUME:-caliza-lab-arm64}"
     host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-lab-out}"
+fi
+if [ "$mode" = shad-test ]; then
+    export CALIZA_LAB=1
+    build_volume="${CALIZA_PS4_BUILD_VOLUME:-caliza-shad-test-arm64}"
+    host_out="${CALIZA_PS4_HOST_OUT:-$HOME/ps4-build-work/caliza-shad-test}"
 fi
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then

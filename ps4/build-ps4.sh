@@ -15,8 +15,9 @@ export PS4_SYSROOT="${PS4_SYSROOT:-$HOME/cemups4-build/sysroot}"
 OPENORBIS="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
 mode="${1:-}"
 case "$mode" in
-  ""|imports|package|upload) ;;
-  *) echo "usage: bash ps4/build-ps4.sh [imports|package|upload]" >&2; exit 2 ;;
+    ""|imports|package|upload) shad=0 ;;
+    shad-test) shad=1; export CALIZA_LAB=1 ;;
+    *) echo "usage: bash ps4/build-ps4.sh [imports|package|upload|shad-test]" >&2; exit 2 ;;
 esac
 
 # Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts.
@@ -128,7 +129,7 @@ fi
 echo "[build-ps4] jobs: $jobs"
 objects_file="$PSB/objects.txt"
 rm -f "$objects_file"
-make -C "$HERE" -f Makefile.ps4 -j"$jobs" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" ORBIS_DRIVER_ID="$driver_id" NARROW="$narrow" LTO="$lto" CC="$cc" CXX="$cxx" all "$objects_file" > "$PSB/compile.log" 2>&1 \
+make -C "$HERE" -f Makefile.ps4 -j"$jobs" SHAD_TEST="$shad" OBJDIR="$PSB/obj" OBJECTS_FILE="$objects_file" PGS=$pgs ORBIS_BUILD_TAG="$build_tag" ORBIS_DRIVER_ID="$driver_id" NARROW="$narrow" LTO="$lto" CC="$cc" CXX="$cxx" all "$objects_file" > "$PSB/compile.log" 2>&1 \
     || { grep -E "error" "$PSB/compile.log" | head -40; exit 1; }
 tail -1 "$PSB/compile.log"
 
@@ -140,7 +141,7 @@ link="$PSB/build/link"
 ps4_cmake -S "$HERE/link" -B "$link" -G "Unix Makefiles" \
     -DCMAKE_TOOLCHAIN_FILE="$PORT/toolchain/ps4-cemu.cmake" -DPS4_PORT_DIR="$PORT" \
     -DPCSX2_OBJECTS_FILE="$objects_file" -DPGS_LIBS_FILE="$PSB/pgs/libs.txt" -DPS4_PAID=0x3800000000000035 \
-    -DPS4_MESA_BUILD="$mesa_build" \
+    -DPS4_MESA_BUILD="$mesa_build" -DCALIZA_SHAD_TEST="$shad" \
     -DPS4_NARROW="$narrow" -DPS4_LTO="$lto" -DPS4_NATIVE_LLD="$native_lld" -DORBIS_ORDER_FILE="$order" \
     "${cmake_linker_args[@]}" "${cmake_compiler_launchers[@]}" > "$PSB/link-configure.log" 2>&1 \
     || { tail -30 "$PSB/link-configure.log"; exit 1; }
@@ -201,6 +202,13 @@ grep -E "error|Failed|missing" "$PSB/link.log" | grep -v "no version information
     echo "[build-ps4] oelf segments: 1 RW LOAD, SCE_RELRO present"
 }
 echo "[build-ps4] eboot: $eboot ($(du -h "$eboot" | cut -f1))"
+if [ "$mode" = shad-test ]; then
+    out="${CALIZA_PS4_PKG_DIR:-$PSB/out}/ee-test"
+    mkdir -p "$out"
+    cp "$eboot" "$out/eboot.bin"
+    echo "[build-ps4] shadPS4 interpreter test only: $out/eboot.bin"
+    exit 0
+fi
 
 if [ "$mode" = package ] || [ "$mode" = upload ]; then
     title="Caliza"

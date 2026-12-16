@@ -404,6 +404,9 @@ CALIZA_CORE_SRCS := $(PCSX2)/caliza/core/backend.cpp $(PCSX2)/caliza/core/storag
 ifeq ($(CALIZA_LAB),1)
 CALIZA_CORE_SRCS += $(PCSX2)/caliza/core/lab.cpp
 endif
+ifeq ($(SHAD_TEST),1)
+CALIZA_CORE_SRCS += $(PCSX2)/ps4/tests/shad_ee.cpp
+endif
 CALIZA_NATIVE_SRCS := $(PCSX2)/caliza/native/draw_list.cpp $(PCSX2)/caliza/native/procedural_covers.cpp \
   $(PCSX2)/caliza/native/estratos_scene.cpp $(PCSX2)/caliza/native/vk2d_renderer.cpp \
   $(PCSX2)/caliza/native/ps4_shell.cpp
