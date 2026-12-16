@@ -1,3 +1,5 @@
 Game,Serial,Renderer,EE rate,EE skip,MTVU,Log start,Log end,Window ms,Presents,Presented FPS,VSync 40 time,VSync 240 time,VSync/s,Capture,Notes
 God of War,SCES-53133,vk,0,0,1,4,21,18071,803,44.44,1.635,6.188909,43.92,screenshots/SCES-53133/lab13-vk.png,"Ship combat. Both show the HUD, enemies and blade strikes. Close result."
 God of War,SCES-53133,pg,0,0,1,4,21,18078,797,44.09,1.374,6.00825,43.16,screenshots/SCES-53133/lab13-pg.png,"Ship combat. Both show the HUD, enemies and blade strikes. Close result."
+God of War II,SCES-54206,vk,0,0,1,5,22,18054,469,25.98,1.757,9.805643,24.85,screenshots/SCES-54206/lab13-vk.png,Arena combat. Green first capture on both. The next capture shows the arena and blade effects. Same emulation speed.
+God of War II,SCES-54206,pg,0,0,1,5,22,18054,466,25.81,1.866071,9.913571,24.85,screenshots/SCES-54206/lab13-pg.png,Arena combat. Green first capture on both. The next capture shows the arena and blade effects. Same emulation speed.
