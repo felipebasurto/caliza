@@ -8,6 +8,8 @@ Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD r
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
 |---|---|---:|---|---|
+| [![Rumble Racing](screenshots/SLES-50120/grid.png)](screenshots/SLES-50120/grid.png) | **Rumble Racing** <br>`SLES-50120` <br>Gameplay · first lap | **30.72** | Cars, track, minimap and timer visible. The car accelerated across the line. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat from the grid checkpoint. |
+| [![Need for Speed: Underground 2](screenshots/SLES-52725/scene.png)](screenshots/SLES-52725/scene.png) | **Need for Speed: Underground 2** <br>`SLES-52725` <br>Quick Race menu | **23.29** | Car model and circuit selector visible. Profile creation skipped. | paraLLEl-GS 1× · MTVU on · normal EE <br>Verify a timed lap. |
 | [![God of War II](screenshots/SCES-54206/scene.png)](screenshots/SCES-54206/scene.png) | **God of War II** <br>`SCES-54206` <br>Gameplay · combat | **24.68** | Arena, enemies and HUD visible. Attacks registered. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat without menu inputs. |
 | [![God of War](screenshots/SCES-53133/scene.png)](screenshots/SCES-53133/scene.png) | **God of War** <br>`SCES-53133` <br>Intro · new game | **11.05** | Difficulty selection worked. The opening movie advanced slowly. | paraLLEl-GS 1× · MTVU on · normal EE <br>Check the first playable deck scene. |
 | [![FIFA Street 2](screenshots/SLES-53797/scene.png)](screenshots/SLES-53797/scene.png) | **FIFA Street 2** <br>`SLES-53797` <br>Team selection | **44.03** | Quick Match accepted side and team controls. Flags and ratings visible. | paraLLEl-GS 1× · MTVU on · normal EE <br>Check a match from kick-off. |
