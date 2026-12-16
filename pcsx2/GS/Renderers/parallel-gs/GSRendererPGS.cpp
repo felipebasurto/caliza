@@ -433,6 +433,10 @@ static void pgs_wait_pipeline_cache_writes()
 // which keeps the cheaper X2 mode reachable for testing on the console.
 static u8 effective_super_sampling_setting()
 {
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().Compatibility())
+		return 0; // 1x for this diagnostic launch only
+#endif
 	if (GSConfig.PGSSuperSampling != 0)
 		return GSConfig.PGSSuperSampling;
 	const float m = GSConfig.UpscaleMultiplier;
@@ -554,6 +558,11 @@ bool GSRendererPGS::Init()
 	if (!iface.init(&wsi.get_device(), opts))
 		return false;
 
+#ifdef CALIZA_LAB
+	caliza::lab::Instance().SetPGS(true);
+	if (caliza::lab::Instance().Compatibility())
+		std::printf("[lab] paraLLEl-GS compatibility trial: 1x, synced readbacks, no blend demotion or promotion\n");
+#endif
 	current_super_sampling = opts.super_sampling;
 	current_ordered_super_sampling = opts.ordered_super_sampling;
 	current_super_sample_textures = opts.super_sampled_textures;
@@ -566,6 +575,14 @@ bool GSRendererPGS::Init()
 #ifdef ORBIS_VULKAN
 	hacks.fast_msaa = OrbisFlag("pgsmsaa");
 	hacks.coarse_tile_bias = OrbisFlag("pgstilewide") ? 1 : 0;
+#endif
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().Compatibility())
+	{
+		hacks.unsynced_readbacks = false;
+		hacks.allow_blend_demote = false;
+		hacks.backbuffer_promotion = false;
+	}
 #endif
 	iface.set_hacks(hacks);
 
@@ -605,6 +622,7 @@ void GSRendererPGS::SavePipelineCache(const char *why)
 GSRendererPGS::~GSRendererPGS()
 {
 #ifdef CALIZA_LAB
+	caliza::lab::Instance().SetPGS(false);
 	if (lab_fence)
 		caliza::lab::Instance().PublishFrame(0, 0, {});
 #endif
@@ -642,6 +660,14 @@ void GSRendererPGS::UpdateConfig()
 #ifdef ORBIS_VULKAN
 	hacks.fast_msaa = OrbisFlag("pgsmsaa");
 	hacks.coarse_tile_bias = OrbisFlag("pgstilewide") ? 1 : 0;
+#endif
+#ifdef CALIZA_LAB
+	if (caliza::lab::Instance().Compatibility())
+	{
+		hacks.unsynced_readbacks = false;
+		hacks.allow_blend_demote = false;
+		hacks.backbuffer_promotion = false;
+	}
 #endif
 	iface.set_hacks(hacks);
 }

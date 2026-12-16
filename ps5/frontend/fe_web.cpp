@@ -746,6 +746,8 @@ void WebServer::Serve(int fd, const char* peer)
 					req.lab_session = value;
 				else if (name == "x-caliza-run")
 					req.lab_run = value;
+				else if (name == "x-caliza-supervise")
+					req.supervision = value;
 #endif
 				else if (name == "host")
 					req.host = Lower(value);
@@ -892,8 +894,13 @@ void WebServer::ApiLab(const Request& req, Response& res)
 	auto& lab = caliza::lab::Instance();
 	if (req.method == "GET" && req.path == "/api/lab/status")
 	{
+		if (req.lab_session == m_probe_session && !req.lab_run.empty())
+			lab.Heartbeat(req.lab_run, caliza::lab::Controller::Clock::now());
 		ApiProbe(res);
 		res.body.pop_back();
+		res.body += ",\"lab_protocol\":2,\"supervision\":" +
+			Json(lab.Compatibility() ? "compat" : lab.Supervised() ? "gym" : "") +
+			",\"pgs\":" + (lab.PGS() ? "true" : "false");
 		res.body += ",\"run\":" + Json(lab.Run()) + ",\"owned\":" + (lab.Owned() ? "true" : "false") +
 			",\"failure\":" + Json(lab.Failure()) + "}";
 		return;
@@ -975,7 +982,7 @@ void WebServer::ApiLab(const Request& req, Response& res)
 	}
 	bool queued = false;
 	if (req.path == "/api/lab/launch")
-		queued = lab.Launch(req.body, req.lab_run);
+		queued = lab.Launch(req.body, req.lab_run, false, req.supervision);
 	else if (req.path == "/api/lab/launch-card" && caliza::lab::ValidKey(req.lab_run))
 	{
 		// The catalog ID stays the only request body. Never accept a card path.
@@ -984,7 +991,7 @@ void WebServer::ApiLab(const Request& req, Response& res)
 		if (!lstat(dir.c_str(), &st) && S_ISDIR(st.st_mode) &&
 			!lstat((dir + "/" + req.lab_run + ".ps2").c_str(), &st) && S_ISREG(st.st_mode) &&
 			(st.st_size == 8 * 1024 * 2 * 528 || st.st_size == 16 * 1024 * 2 * 528))
-			queued = lab.Launch(req.body, req.lab_run, true);
+			queued = lab.Launch(req.body, req.lab_run, true, req.supervision);
 	}
 	else if (req.path == "/api/lab/exit" && req.body == "exit-menu")
 		queued = lab.ExitMenu();

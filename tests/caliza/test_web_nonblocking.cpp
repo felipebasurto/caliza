@@ -173,7 +173,40 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	other.Detach(launch);
 	Check(!other.Owned() && !other.Return(run), "unrelated user launch stays private");
 	launch.command = 42;
+	using Controller = caliza::lab::Controller;
+	using Recovery = Controller::Recovery;
+	using namespace std::chrono_literals;
+	Controller watched;
+	watched.Attach(backend);
+	Check(!watched.Launch("catalog-disc", run, false, "unknown") &&
+		watched.Launch("catalog-disc", run, false, "compat") && !watched.Supervised(), "only known Lab supervision modes");
+	watched.Detach(launch);
+	const auto t = Controller::Clock::now();
+	watched.Heartbeat(run, t + 60s);
+	watched.Heartbeat(key, t + 100s);
+	Check(watched.Supervised() && watched.Compatibility() &&
+		watched.Watch(t + 130s, 1, true, false) == Recovery::None &&
+		watched.Watch(t + 181s, 1, true, false) == Recovery::Return, "only matching host renews watchdog");
+	Check(watched.Watch(t + 250s, 2, true, false) == Recovery::None &&
+		watched.Watch(t + 311s, 2, true, true) == Recovery::None &&
+		watched.Watch(t + 372s, 2, false, false) == Recovery::None &&
+		watched.Watch(t + 430s, 2, true, false) == Recovery::None &&
+		watched.Watch(t + 433s, 2, true, false) == Recovery::Reload &&
+		!watched.TakeReturn() && watched.Watch(t + 510s, 2, true, false) == Recovery::None,
+		"stalled CPU reload is one-shot and excludes progress, shutdown and card writes");
+	Controller returning;
+	returning.Attach(backend);
+	returning.Launch("catalog-disc", run, false, "gym");
+	returning.Detach(launch);
+	returning.RequestCheckpoint(run, true, "3");
+	Check(returning.Watch(t + 300s, 1, true, false) == Recovery::None, "no recovery during checkpoint");
+	caliza::lab::Checkpoint pending;
+	returning.TakeCheckpoint(pending);
+	returning.FinishCheckpoint("");
+	Check(returning.Return(run) && returning.TakeReturn() &&
+		returning.Watch(t + 400s, 1, true, false) == Recovery::None, "watchdog leaves orderly shutdown alone");
 	lab.Detach(launch);
+	Check(lab.Watch(t + 500s, 1, true, false) == Recovery::None && !lab.Supervised(), "ordinary launch has no watchdog");
 	Check(lab.Owned() && lab.Seeded() && !lab.Return(key), "return scoped to run");
 	Check(!post("pad", "1 128 128 128 128 100") && !post("pad", "8 256 128 128 128 150") &&
 		!post("pad", "8 128 128 128 128 99999") && post("pad", "8 128 0 128 128 100"), "bounded input only");

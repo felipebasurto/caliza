@@ -60,6 +60,8 @@ extern volatile unsigned long long g_orbis_map_addr;
 #include "SIO/Pad/Pad.h"
 #ifdef CALIZA_LAB
 #include "caliza/core/lab.h"
+#include "SIO/Sio.h"
+extern "C" uint64_t ps4_probe_frames();
 #endif
 #include "ps4/include/CalizaPadInput.h"
 #include "SIO/Memcard/MemoryCardFile.h" // vk-285-48: FileMcd_EmuClose/Open
@@ -4929,6 +4931,33 @@ int main()
   // other state, which makes the first event test exit the interpreter immediately.
   VMManager::SetState(VMState::Running);
 #ifdef ORBIS_PS4
+#ifdef CALIZA_LAB
+  if (caliza::lab::Instance().Supervised())
+  {
+    // Independent of the VM and HTTP threads. Only supervised Lab sessions
+    // may abandon an unresponsive VM, never an ordinary game or a card write.
+    std::thread([] {
+      using Lab = caliza::lab::Controller;
+      for (;;)
+      {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        auto action = caliza::lab::Instance().Watch(Lab::Clock::now(), ps4_probe_frames(),
+          VMManager::GetState() == VMState::Running, MemcardBusy::IsBusy());
+        if (action == Lab::Recovery::Return)
+          std::printf("[lab] host heartbeat expired, requesting library\n");
+        if (action == Lab::Recovery::Reload)
+        {
+          if (!MemcardBusy::IsBusy() && VMManager::GetState() == VMState::Running && !g_orbis_menu_request.load())
+          {
+            const int rc = sceSystemServiceLoadExec("/app0/eboot.bin", nullptr);
+            std::printf("[lab] stalled CPU, library reload returned %x\n", unsigned(rc));
+          }
+          return;
+        }
+      }
+    }).detach();
+  }
+#endif
   // Enable Jaguar two-cluster pinning by default on PS4 (EE=CPU0, VU1=CPU1 on cluster 0;
   // GS=CPU4 on cluster 1; helper threads on remaining CPUs). Create /data/caliza/flags/nopin
   // or set pin=0 in live.ini to disable for A/B comparison. Needs proper testing on console.

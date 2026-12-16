@@ -32,7 +32,14 @@ public:
 	void Event(const CommandEvent& event);
 	void Detach(const ConsoleLaunchRequest& launch);
 	bool Catalog(Snapshot& snapshot);
-	bool Launch(const std::string& id, const std::string& run, bool seeded = false);
+	bool Launch(const std::string& id, const std::string& run, bool seeded = false, const std::string& supervision = {});
+	bool Supervised() const { return Owned() && m_supervised; }
+	bool Compatibility() const { return Owned() && m_compat; }
+	void SetPGS(bool active) { m_pgs = active; }
+	bool PGS() const { return m_pgs.load(); }
+	void Heartbeat(const std::string& run, Clock::time_point now);
+	enum class Recovery { None, Return, Reload };
+	Recovery Watch(Clock::time_point now, uint64_t frames, bool running, bool card_busy);
 	bool Seeded() const { return Owned() && m_seeded; }
 	bool ExitMenu();
 	bool Exiting() const { return m_exit.load(); }
@@ -61,6 +68,10 @@ private:
 	Checkpoint m_checkpoint;
 	std::atomic<bool> m_queued{false};
 	bool m_seeded = false; // immutable once m_owned is published
+	bool m_supervised = false, m_compat = false;
+	std::atomic<bool> m_pgs{false};
+	Clock::time_point m_contact{}, m_stalled{};
+	uint64_t m_last_frames = 0;
 	bool m_stopping = false;
 	Pad m_pad;
 	Clock::time_point m_release{};

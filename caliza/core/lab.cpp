@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lab.h"
+#include "lab_trials.h"
 #include <algorithm>
 #include <charconv>
 #include <string_view>
@@ -53,9 +54,11 @@ bool Controller::Catalog(Snapshot& snapshot)
 	return true;
 }
 
-bool Controller::Launch(const std::string& id, const std::string& run, bool seeded)
+bool Controller::Launch(const std::string& id, const std::string& run, bool seeded, const std::string& supervision)
 {
 	std::lock_guard lock(m_mutex);
+	if (!supervision.empty() && supervision != "gym" && supervision != "compat")
+		return false;
 	if (!m_menu || m_command || m_exit || !ValidKey(run) || id.empty())
 		return false;
 	const auto snapshot = m_menu->GetSnapshot();
@@ -71,6 +74,9 @@ bool Controller::Launch(const std::string& id, const std::string& run, bool seed
 		return false;
 	m_run = run;
 	m_seeded = seeded;
+	m_supervised = !supervision.empty();
+	m_compat = supervision == "compat" || (m_supervised && TryCompatibility(found->serial));
+	m_contact = Clock::now();
 	m_error.clear();
 	return true;
 }
@@ -93,6 +99,39 @@ std::string Controller::Failure()
 	return m_error;
 }
 
+void Controller::Heartbeat(const std::string& run, Clock::time_point now)
+{
+	std::lock_guard lock(m_mutex);
+	if (Supervised() && run == m_run && !m_stopping)
+		m_contact = now;
+}
+
+Controller::Recovery Controller::Watch(Clock::time_point now, uint64_t frames, bool running, bool card_busy)
+{
+	std::lock_guard lock(m_mutex);
+	if (!Supervised())
+		return Recovery::None;
+	if (m_checkpoint.pending || !running || card_busy || !m_return || frames != m_last_frames)
+	{
+		m_last_frames = frames;
+		m_stalled = now;
+	}
+	if (!running || card_busy || m_checkpoint.pending)
+		return Recovery::None;
+	if (!m_stopping && now - m_contact >= std::chrono::seconds(120))
+	{
+		m_stopping = true;
+		m_release = {};
+		m_return = true;
+		return Recovery::Return;
+	}
+	// Only claim an unconsumed CPU request. Never race normal VM shutdown,
+	// which is responsible for flushing the cards, NVRAM and pipeline cache.
+	if (m_return && now - m_stalled >= std::chrono::seconds(60) && m_return.exchange(false))
+		return Recovery::Reload;
+	return Recovery::None;
+}
+
 bool Controller::Return(const std::string& run)
 {
 	std::lock_guard lock(m_mutex);
@@ -100,6 +139,7 @@ bool Controller::Return(const std::string& run)
 		return false;
 	m_release = {};
 	m_stopping = true;
+	m_stalled = Clock::now();
 	m_return = true;
 	return true;
 }
