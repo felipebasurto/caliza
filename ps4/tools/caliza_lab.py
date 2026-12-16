@@ -365,8 +365,9 @@ class Console:
                     break
             else:
                 raise LabError("Caliza did not close")
-        response = request(self.host, self.args.lodestar, "/api/upload?install=1&name=Caliza-" +
-                           meta["sha256"][:12] + ".pkg", headers, data, timeout=120)
+        filename = "Caliza-" + meta["sha256"][:12] + ".pkg"
+        response = request(self.host, self.args.lodestar, "/api/upload?install=1&name=" + filename,
+                           headers, data, timeout=120)
         if response.get("ok") is not True:
             raise LabError("Lodestar rejected the upload")
         print("Upload accepted. Waiting for installed package verification.", flush=True)
@@ -376,6 +377,22 @@ class Console:
             if installed(self.host, len(data)) == meta["sha256"]:
                 print("Installed, SHA-256 verified")
                 return
+        # This log can span multiple attempts. Only report a refusal for this
+        # exact package and never infer successful installation from log text.
+        try:
+            log = request(self.host, self.args.lodestar, "/api/log", headers, timeout=3).get("log")
+        except (OSError, http.client.HTTPException, LabError, ValueError):
+            log = None
+        if isinstance(log, str):
+            for line in reversed(log.splitlines()):
+                if "[install]" not in line or "/" + filename + ":" not in line:
+                    continue
+                if "0x80990088" in line.lower():
+                    raise LabError("install unconfirmed. Lodestar logged 0x80990088 for this package "
+                                   "(application already installed). Use the console package installer "
+                                   "to reinstall Caliza Lab. No uninstall attempted.")
+                if "copy kept" not in line:
+                    break
         raise LabError("install unconfirmed. Check PS4 notifications before retrying. No uninstall attempted.")
 
     def catalog(self, build):

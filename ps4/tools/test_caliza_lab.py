@@ -264,11 +264,20 @@ class LabTests(unittest.TestCase):
                 else:
                     self.assertIn("install=1", http.call_args.args[2])
                     self.assertEqual(http.call_args.args[4], data)
-        with patch.object(lab, "pair"), patch.object(lab, "request", side_effect=[info, {"ok": True}]), \
-                patch.object(lab, "installed", return_value="old"), patch.object(lab.time, "sleep", self.advance), \
-                patch.object(self.console, "status", side_effect=ConnectionRefusedError), \
-                patch.object(lab.time, "monotonic", lambda: self.clock), self.assertRaisesRegex(lab.LabError, "unconfirmed"):
-            self.console.deploy(meta, data)
+        name = "Caliza-" + meta["sha256"][:12] + ".pkg"
+        rejection = f"[install] /data/lodestar/install/{name}: refused (0x80990088, task -1)"
+        for response, message in [
+            ({"log": rejection + f"\n[install] /{name}: copy kept for installer retry 1"}, "already installed"),
+            ({"log": rejection.replace(name, "other.pkg")}, "Check PS4 notifications"),
+            ({"log": rejection + f"\n[install] /{name}: started"}, "Check PS4 notifications"),
+            (OSError(), "Check PS4 notifications"),
+        ]:
+            with self.subTest(message=message), patch.object(lab, "pair"), \
+                    patch.object(lab, "request", side_effect=[info, {"ok": True}, response]), \
+                    patch.object(lab, "installed", return_value="old"), patch.object(lab.time, "sleep", self.advance), \
+                    patch.object(self.console, "status", side_effect=ConnectionRefusedError), \
+                    patch.object(lab.time, "monotonic", lambda: self.clock), self.assertRaisesRegex(lab.LabError, message):
+                self.console.deploy(meta, data)
 
 
 if __name__ == "__main__":
