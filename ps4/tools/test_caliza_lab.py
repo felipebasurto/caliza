@@ -45,6 +45,19 @@ class LabTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.LabError, "stalled"):
             self.observe([self.sample(2)] * 15)
 
+    def test_probe_start_only_once_on_lit_static_images(self):
+        self.args.probe_start = True
+        self.args.capture, self.args.duration = 5, 16
+        for dark in (True, False):
+            self.clock = 0
+            with patch.object(self.console, "capture", return_value=dict(sha256="same", dark=dark)), \
+                    patch.object(self.console, "send") as send:
+                self.observe([self.sample(i) for i in range(40)])
+            if dark:
+                send.assert_not_called()
+            else:
+                send.assert_called_once_with("pad", "8 128 128 128 128 120")
+
     def test_identity_failures(self):
         for changed in [dict(session="other"), dict(run="other"), dict(owned=False), dict(build="other"),
                         dict(elf_crc="ABCD1234"), dict(game_sequence=2), dict(vm_running=False), dict(frames=1)]:

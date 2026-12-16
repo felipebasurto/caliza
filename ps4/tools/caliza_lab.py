@@ -191,6 +191,22 @@ def png(ppm):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")), max(rgb) < 12
 
 
+def grid(ppm):
+    """16 by 12 RGB averages of a frame already validated by png()."""
+    _, dimensions, _, rgb = ppm.split(b"\n", 3)
+    w, h = map(int, dimensions.split())
+    cells = []
+    for y in range(12):
+        top = y*h//12
+        bottom = max(top+1, (y+1)*h//12)
+        for x in range(16):
+            left = x*w//16
+            right = max(left+1, (x+1)*w//16)
+            pixels = b"".join(rgb[3*(row*w+left):3*(row*w+right)] for row in range(top, bottom))
+            cells.extend(sum(pixels[c::3]) // (len(pixels)//3) for c in range(3))
+    return bytes(cells).hex()
+
+
 def script(steps):
     result = []
     for step in steps:
@@ -214,10 +230,13 @@ class Console:
         self.host = args.host
         self.keyfile = args.key or Path.home() / ".config/caliza-lab" / (self.host + ".key")
         self.session = self.run = ""
+        self.supervision = ""
 
     def api(self, action, body=None, raw=False):
         headers = {"X-Caliza-Key": self.keyfile.read_text().strip(),
                    "X-Caliza-Session": self.session, "X-Caliza-Run": self.run}
+        if self.supervision and action in ("launch", "launch-card"):
+            headers["X-Caliza-Supervise"] = self.supervision
         return request(self.host, self.args.port, "/api/lab/" + action, headers,
                        None if body is None else body.encode(), raw)
 
@@ -256,8 +275,8 @@ class Console:
         binary = str(exe) if exe.exists() else shutil.which("ps4-waker")
         if not binary or not (Path.home() / ".ps4-wake.credentials.json").is_file():
             raise LabError("ps4-waker is not paired. Open Caliza Lab once and use run, or pair console control.")
-        if action == ("start", TITLE):
-            command = ["node", str(Path(__file__).with_name("lab_start.cjs")), binary, self.host]
+        if action == ("start", TITLE) or action == ("standby",):
+            command = ["node", str(Path(__file__).with_name("lab_start.cjs")), binary, self.host, action[0]]
         else:
             command = [binary, "--failfast", "-d", self.host, *action]
         subprocess.run(command, check=True, timeout=35)
@@ -323,13 +342,17 @@ class Console:
         for _ in range(30):
             time.sleep(.1)
             try:
-                image, dark = png(self.api("frame", raw=True))
+                ppm = self.api("frame", raw=True)
+                image, dark = png(ppm)
             except Refused as error:
                 if error.status == 409:
                     continue
                 raise
             path.write_bytes(image)
-            return {"file": path.name, "dark": dark, "sha256": hashlib.sha256(image).hexdigest()}
+            info = {"file": path.name, "dark": dark, "sha256": hashlib.sha256(image).hexdigest()}
+            if self.supervision:
+                info["grid"] = grid(ppm)
+            return info
         raise LabError("frame timeout")
 
     def checkpoint(self, action, slot):
@@ -474,6 +497,8 @@ class Console:
                     raise LabError("game boot timeout")
                 time.sleep(.5)
                 continue
+            if self.supervision and s.get("supervision") != getattr(self, "expected_profile", self.supervision):
+                raise LabError("requested supervision profile is not active")
             if not re.fullmatch("[0-9A-F]{8}", s["elf_crc"]) or (self.args.crc and self.args.crc != s["elf_crc"]):
                 raise LabError("unexpected game executable")
             if self.args.load_slot and "loaded" not in result:
@@ -510,6 +535,16 @@ class Console:
                 except LabError as error:
                     result["image_error"] = str(error)
                     next_frame = float("inf")
+                else:
+                    # Do not synthesize confirmations on unknown menus. A single
+                    # Start can reveal whether a static title screen is interactive.
+                    if (getattr(self.args, "probe_start", False) and elapsed >= 10 and not steps
+                            and not self.args.load_slot and not result["inputs"] and not frame["dark"]
+                            and len(result["images"]) >= 3 and elapsed + .2 < self.args.duration
+                            and len({f["sha256"] for f in result["images"][-3:]}) == 1):
+                        press = script([dict(at=0, buttons=["start"])])[0][1]
+                        self.send("pad", press)
+                        result["inputs"].append([round(time.monotonic() - first, 3), press])
                 next_frame += self.args.capture
             if now - baseline[0] >= self.args.duration:
                 result["counter_hz"] = round((s["frames"] - baseline[1]) / (now - baseline[0]), 2)
@@ -538,6 +573,9 @@ class Console:
         self.run = secrets.token_hex(32)
         result = {"build": build, "game": game, "verdict": "inconclusive", "samples": [], "inputs": [], "images": []}
         folder.mkdir(mode=0o700)
+        if self.supervision:
+            result.update(session=self.session, run=self.run, profile=getattr(self, "expected_profile", self.supervision))
+            save(folder / "result.json", result)
         stop = threading.Event()
         logger = threading.Thread(target=self.record_logs, args=(stop, folder, result), daemon=True)
         try:

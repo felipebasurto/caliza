@@ -106,12 +106,72 @@ The example below is synthetic. Use the exact internal filename and digest from 
 
 `--card` works with a single game on `launch`, `run` or `cycle`. It uploads and reads back a fresh copy over FTP before launch. The copy stays in `/data/caliza/lab/cards/<run>.ps2` and is used in slot 1 for that launch. Each seeded run consumes another card's worth of disk space. Use `pull-card --run-id "$RUN"` after returning to retrieve it. Plain `pull-card` reads only the default Lab card. Neither command accesses personal cards. Keep cards, reports and session logs private.
 
+## Unattended sessions with Caliza Gym
+
+Lab 00.10 and later support a supervised launch. The Mac must stay on the same trusted LAN, connected to power with the lid open. Gym holds a macOS idle sleep assertion for its lifetime. Keep the console awake. Physical setup, a working homebrew session, firmware-specific dialogs and recovering from a total system lockup still need a person.
+
+Run the local check with the console off. With the console on, use the IP to also check that the expected Lab build is rendering and a game catalog is available. The local pairing indicator only checks for the credentials file. Test a real title launch before relying on recovery.
+
+```sh
+python3 ps4/tools/caliza_gym.py --check
+python3 ps4/tools/caliza_gym.py "$PS4_HOST" --check
+```
+
+For the first console test, run the earlier deploy command, open Lab and test two different games under supervision. Manual mode does not require paired title control. It stops if the application has closed and needs to be reopened.
+
+```sh
+python3 ps4/tools/caliza_gym.py "$PS4_HOST" --manual --game "$SERIAL_A" --game "$SERIAL_B" --duration 30 --live
+```
+
+For unattended relaunch, complete [ps4-waker pairing](https://github.com/dhleong/ps4-waker#readme) once while present. Keep the pairing code on the local device. Before leaving, verify that Caliza can return to the library twice, that the captures show the intended game, that a saved scene restores and that the paired Mac can start an idle Caliza from the system menu. A LAN installation request can still result in a system confirmation dialog. Keep the controller available during this first visit.
+
+```sh
+# Test the whole library, with one optional Start press on static screens
+python3 ps4/tools/caliza_gym.py "$PS4_HOST" --deploy --probe-start --live --minutes 120
+```
+
+Without a selection, Gym uses every launchable catalog entry. It records a private session directory and updates `summary.json` after each attempt. By default each game runs for 60 seconds with PNGs every 5 seconds. The time budget stops new tests and builds, allowing an active test to return. Add `--standby` to request rest after completion only when the library renders and the active title is still Caliza. Test this separately before relying on rest mode.
+
+If interrupted, pass `--resume /path/to/gym-directory` instead of `--deploy` and the game selection, keeping the same baseline package, capture, duration and control options. The supervisor uses the saved queue and skips completed games. It can repeat an incomplete case. It never uses an unverified replacement for a changed seed card. A local lock excludes another Gym on the same Mac for that IP.
+
+During supervised play, losing the Mac's status polling for two minutes triggers an orderly return request. If the running VM has not consumed that request or an explicit return for 60 seconds with no frame progress, the watchdog can ask PS4 to reload the Lab executable. It defers during Lab checkpoints and memory card activity. An emergency reload can lose unsaved progress. Manual launches and ordinary Lab commands have no watchdog. When the application disappears the Mac checks the installed package before trying to start it again. The session allows three such attempts in total. A different game, unverified package, unreachable system or unhandled prompt can stop the queue. No forced power cycling or automatic acceptance of system dialogs is used.
+
+### Routes and automatic trials
+
+A catalog sweep tests boot and counter progress. Without a script, `--probe-start` tries Start once after at least ten seconds and three identical non-black images. It does not navigate confirmations. Use `--plan /path/to/plan.json` to exercise gameplay from known scenes. The game identifier may be an exact catalog ID or unique serial. Paths refer to private files on the Mac. Use a seed from the same point in the game as the checkpoint.
+
+```json
+[
+  {
+    "game": "TEST-12345",
+    "crc": "1234ABCD",
+    "slot": 2,
+    "card": "/private/path/to/slot1.ps2",
+    "steps": [
+      {"at": 1, "sticks": [200, 128, 128, 128], "ms": 750},
+      {"at": 4, "buttons": ["cross"], "ms": 120}
+    ]
+  }
+]
+```
+
+Replace the example data with actual scene identifiers. The first run uses normal settings. A failed case gets a bounded retry. For suspicious paraLLEl-GS output Gym can retry with 1× sampling, synchronized readbacks, blend demotion off and backbuffer promotion off. This is a per-launch diagnostic tradeoff that may change quality and performance. It leaves saved settings alone. The comparison pairs samples within one second and reports RGB changes on a 16×12 grid. A large change merits inspection. A static menu, a fade, camera motion or a loading screen can all trigger a finding. The counter rate measures emulation vsyncs during capture.
+
+Two optional build workflows use a paired console and the Apple Silicon build environment. Both install an experimental Lab package with an incremented version and leave it installed for inspection. Keep the baseline PKG and manifest. They never push code, merge changes or uninstall titles.
+
+* `--auto-fix --plan /path/to/plan.json` requires a unique game serial, pinned ELF CRC, checkpoint and verified card copy for every case. Only black output reproduced twice with two clean compatibility replays can generate a per-serial Lab rule. The input sequence must match and timings for inputs and the last three captures must align within one second. The builder edits one C++ header in a disposable local clone and saves the patch and Git bundle. The candidate must select the rule on its own when the original queue runs again. This deliberately covers one known class of rendering problems. Other findings need diagnosis.
+* `--candidate FULL_LOCAL_COMMIT` builds an existing trusted Caliza commit and compares it against the baseline. This runs code from that commit on the Mac and console. Use only a reviewed local revision that includes the supervised protocol.
+
+The builder verifies the pinned paraLLEl-GS and Granite source snapshot under `~/ps4-build-work/caliza-lab-tools/pgs-6673f9e`, runs the host suites, packages from a clean checkout, then uses Lodestar and FTP to verify the installed artifact. A different machine needs the same snapshot and PS4 toolchain. Candidate folders retain build logs. Use the resulting PKG with `--pkg` for direct Lab inspection.
+
+Exit status 0 means the queue completed without automated findings. Status 1 calls for review, including when a retry recovered or the compared images differ substantially. Inspect the summary, individual results and PNGs. An interrupted run may also produce `interruption.json`. Hardware playability and visual correctness still require review.
+
 ## Building
 
 From a clean source checkout on Apple Silicon with the PS4 toolchain and a compatible paraLLEl-GS tree including Granite dependencies, run the following. Choose a package version for each deployment. Keep the generated `.pkg.lab.json` beside its PKG.
 
 ```sh
-CALIZA_LAB=1 CALIZA_PS4_VERSION=00.09 PGS_SRC=/path/to/parallel-gs bash ps4/build-ps4-mac-arm64.sh package
+CALIZA_LAB=1 CALIZA_PS4_VERSION=00.10 PGS_SRC=/path/to/parallel-gs bash ps4/build-ps4-mac-arm64.sh package
 ```
 
 The build uses a separate Lab volume and output directory by default. Run `bash tests/caliza/run-all.sh` for the HTTP and launch-handoff tests and `bash ps4/tools/run-host-tests.sh /tmp/caliza-lab-port` for runner and package checks. These tests use host fixtures. Firmware 14.00 still needs real tests for installation over an existing build, launch by title ID, paraLLEl-GS captures, logs, state restoration, seeded cards, return through LoadExec, input without a physical controller and a two-game batch.
