@@ -175,3 +175,34 @@ CALIZA_LAB=1 CALIZA_PS4_VERSION=00.10 PGS_SRC=/path/to/parallel-gs bash ps4/buil
 ```
 
 The build uses a separate Lab volume and output directory by default. Run `bash tests/caliza/run-all.sh` for the HTTP and launch-handoff tests and `bash ps4/tools/run-host-tests.sh /tmp/caliza-lab-port` for runner and package checks. These tests use host fixtures. Firmware 14.00 still needs real tests for installation over an existing build, launch by title ID, paraLLEl-GS captures, logs, state restoration, seeded cards, return through LoadExec, input without a physical controller and a two-game batch.
+
+## Testing the PS2 interpreter inside shadPS4
+
+The separate `shad-test` build runs a fixed PS2 program with Caliza's PS4 executable format, runtime, ELF reader, virtual memory and EE interpreter. Use it for interpreter correctness and controlled comparisons, without a BIOS, saves, a disc or network access to a console.
+
+On the Apple Silicon build Mac, the following commands use the existing pinned renderer and the [official shadPS4 0.21.0 macOS SDL release](https://github.com/shadps4-emu/shadPS4/releases/tag/v.0.21.0). On another machine extract the official archive with its Vulkan libraries and pass the executable path via `--shad`. The macOS executable runs through Rosetta. Expect a temporary window per process.
+
+```sh
+export PGS_SRC="$HOME/ps4-build-work/caliza-lab-tools/pgs-6673f9e"
+export CALIZA_PGS_COMMIT=6673f9efd27698f9dcc91bab8fe81c7a2f56f551
+bash ps4/build-ps4-mac-arm64.sh shad-test
+python3 ps4/tools/shad_ee.py
+```
+
+This mode links a dedicated entry point and outputs only a test eboot. It uses its own build volume by default and cannot install or upload a package. The runner creates a private portable user profile and a fresh data mount for each execution. Supply only trusted test builds. The profile isolates save data. It does not sandbox arbitrary code.
+
+The runner generates a small MIPS ELF containing a straight-line program that writes a 64×64 XOR pattern into EE memory. The guest checks the ELF, executes 45,058 instructions per pass, checks the PC and register state, validates pixel values and exports the final buffer. The host checks the process exit, guest markers, instruction counts, timings and all 16,384 bytes independently. The output is memory written by the EE. It does not involve a GS scanout, the JIT, audio, the IOP scheduler or BIOS boot.
+
+To compare commits, save a copy of the first test eboot before building the second. Run the following with the first file as BEFORE. Each run alternates which build starts first. Keep other CPU-intensive work idle. The summary records both binary hashes, the ELF hash, individual samples and medians. Startup and the first sample in each process are excluded from the timing statistic.
+
+```sh
+python3 ps4/tools/shad_ee.py --before "$BEFORE" --runs 5
+```
+
+### Scope of the December 16 experiment
+
+With shadPS4 `11557f2` on macOS, both the 00.10 and 00.11 console stages were recognized as Caliza Lab. Both stopped with signal 4 at the start of the bundled libSceFios2 module. Loading the OpenOrbis ELF from 00.10 produced the same result. An isolated copy with only the executable, metadata and resources reached Caliza's own boot trace, then signalled in the PS4 thread diagnostics at `ps4_kstate_init`. Keep the original module set for console packages. The [shadPS4 module loader](https://github.com/shadps4-emu/shadPS4/blob/11557f2eb60b3b00712c8887c30852de7615d6df/src/core/module.cpp#L102-L106) and [time implementation](https://github.com/shadps4-emu/shadPS4/blob/11557f2eb60b3b00712c8887c30852de7615d6df/src/core/libraries/kernel/time.cpp#L40-L43) help interpret these traces. This test does not establish that the normal app, commercial games or firmware services work in shadPS4.
+
+The final ELF comparison used `612b0fd` and `131665c`. With 1,441,856 instructions per sample, the median of five process medians was 18,575 µs before and 13,519 µs after restricting the stdout flush to the BIOS trace. All ten buffers had SHA-256 `c56326175a2f292ab3515cc08eb059450c61b34b18dbcfc2763b91e9e2caec5a`. An earlier in-memory prototype produced noisy timings during concurrent video work. Repeat measurements on a quiet machine. Neither the absolute time nor the percentage predicts PS4 game FPS.
+
+Lab 00.11 also transfers frame ownership to the web worker before RGB packing. A full-size capture test checks every channel against the original byte representation. GPU readback, end-to-end latency and frame pacing still need a console.
