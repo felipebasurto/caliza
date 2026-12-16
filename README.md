@@ -13,6 +13,8 @@ Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on fi
 | The Simpsons: Hit & Run | [19.37](screenshots/SLES-51897/lab13-vk-retry.png) | [19.44](screenshots/SLES-51897/lab13-pg.png) | 19.29 | 19.37 | On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings. |
 | God of War | [44.44](screenshots/SCES-53133/lab13-vk.png) | [44.09](screenshots/SCES-53133/lab13-pg.png) | 43.92 | 43.16 | Ship combat. Both show the HUD, enemies and blade strikes. Close result. |
 | God of War II | [25.98](screenshots/SCES-54206/lab13-vk.png) | [25.81](screenshots/SCES-54206/lab13-pg.png) | 24.85 | 24.85 | Arena combat. Green first capture on both. The next capture shows the arena and blade effects. Same emulation speed. |
+| Need for Speed: Underground 2 | [12.55](screenshots/SLES-52725/lab13-vk-retry.png) | [13.29](screenshots/SLES-52725/lab13-pg.png) | 21.83 | 13.28 | Circuit race. Vulkan advanced faster despite lower displayed FPS. At about 12 seconds the car reached 34 mph versus 17 mph. Both remain slow. |
+| The Warriors | [19.08](screenshots/SLES-53443/lab13-vk.png) | [19.61](screenshots/SLES-53443/lab13-pg.png) | 39.07 | 39.17 | Quick Rumble. The first Vulkan capture failed, then six frames showed the fight. Similar emulation speed, different fighter positions. |
 
 [Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
 
