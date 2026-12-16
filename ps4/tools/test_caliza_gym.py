@@ -29,6 +29,17 @@ class GymTests(unittest.TestCase):
         sleeper = patch.object(gym.time, "sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
+        # These tiny fixtures never store real screenshots or install a PKG.
+        disk = patch.object(gym.shutil, "disk_usage", return_value=SimpleNamespace(free=1024**3))
+        self.space = disk.start().return_value
+        self.addCleanup(disk.stop)
+
+    def test_low_disk_stops_before_launch(self):
+        self.space.free = 512 * 1024**2 - 1
+        with self.assertRaisesRegex(lab.LabError, "disk budget"):
+            self.gym.run(None)
+        self.c.test.assert_not_called()
+        self.c.deploy.assert_not_called()
 
     def test_select(self):
         self.assertEqual(gym.cases([GAME], None)[0]["game"], GAME)
