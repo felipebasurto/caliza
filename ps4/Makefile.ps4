@@ -510,7 +510,7 @@ PGS_OBJ := $(OBJDIR)/pcsx2/GS/Renderers/parallel-gs/GSRendererPGS.o
 $(OBJDIR)/pcsx2/GS/Renderers/Vulkan/VKLoader.o $(OBJDIR)/shim/main-boot.o: CXXFLAGS += -DHAVE_PARALLEL_GS
 # GS.cpp holds the renderer (GSRendererPGS.h): Granite's headers first, as for GSRendererPGS.cpp. Vulkan's structs are
 # the same in both header versions; the newer one only adds.
-$(OBJDIR)/pcsx2/GS/GS.o: CXXFLAGS := $(PGS_INCLUDES) $(CXXFLAGS) -DHAVE_PARALLEL_GS -DGRANITE_SHIPPING -fexceptions
+$(OBJDIR)/pcsx2/GS/GS.o $(OBJDIR)/shad/GS.o: CXXFLAGS := $(PGS_INCLUDES) $(CXXFLAGS) -DHAVE_PARALLEL_GS -DGRANITE_SHIPPING -fexceptions
 $(PGS_OBJ): $(PCSX2)/pcsx2/GS/Renderers/parallel-gs/GSRendererPGS.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(PGS_INCLUDES) $(CXXFLAGS) -DHAVE_PARALLEL_GS -DGRANITE_SHIPPING -fexceptions -Wno-shadow -c $< -o $@
@@ -545,7 +545,10 @@ endif
 # Keep interpreter-only memory allocation out of normal and Lab packages.
 ifeq ($(SHAD_TEST),2)
 OBJS := $(subst $(OBJDIR)/pcsx2/Memory.o,$(OBJDIR)/shad/Memory.o,$(OBJS))
+OBJS := $(subst $(OBJDIR)/pcsx2/GS/GS.o,$(OBJDIR)/shad/GS.o,$(OBJS))
+$(OBJDIR)/shad/GS.o: $(PCSX2)/pcsx2/GS/GS.cpp
 $(OBJDIR)/shad/Memory.o: $(PCSX2)/pcsx2/Memory.cpp
+$(OBJDIR)/shad/Memory.o $(OBJDIR)/shad/GS.o:
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -DCALIZA_SHAD_GAME -c $< -o $@
 endif

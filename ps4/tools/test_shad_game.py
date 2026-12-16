@@ -44,6 +44,30 @@ class GameTests(unittest.TestCase):
             self.assertEqual(frame["pad"], 0x4000)
             self.assertTrue(raw.with_suffix(".png").read_bytes().startswith(b"\x89PNG"))
 
+    def test_pgs_schedule(self):
+        script = game.plan(3000, 30, True, ".chd", [], True, True)
+        self.assertTrue(script.startswith("3000 30 1 0 23\n180 191 16384\n"))
+        self.assertTrue(script.endswith("2070 2081 16384\n2200 3000 16384\n1\n"))
+        with self.assertRaises(ValueError):
+            game.plan(2680, 30, True, ".chd", [], True, True)
+
+    def test_pgs_requires_guest_gpu_and_matching_work(self):
+        guest = b"[shad-game] renderer=pgs-host\n"
+        host = (b"[pgs] initialized gpu=Apple M4\n"
+                b"[pgs] frames=300 images=240 qwords=1213 passes=26 reused=59 bytes=4096\n[pgs] complete\n")
+        result = game.validate_pgs(guest, host, 0, 300)
+        self.assertEqual((result["gpu"], result["readbacks"], result["reused"]), ("Apple M4", 240, 59))
+        for bad in (host + b"[ERROR]", host.replace(b"complete", b"failed"), host.replace(b"300", b"60"),
+                    host.replace(b"passes=26", b"passes=0"), host.replace(b"1213", b"0"),
+                    host.replace(b"240", b"300"), host.replace(b"4096", b"0"), host + host):
+            with self.assertRaises(ValueError):
+                game.validate_pgs(guest, bad, 0, 300)
+        for log in (b"", guest * 2, guest + b"[shad-game] renderer=sw"):
+            with self.assertRaises(ValueError):
+                game.validate_pgs(log, host, 0, 300)
+        with self.assertRaises(ValueError):
+            game.validate_pgs(guest, host, 1, 300)
+
     def test_proof(self):
         log = (b"[shad-game] begin\n[shad-game] init=0 \n"
                b"[shad-game] disc=SLES-50120 crc=a9908033 elf=cdrom0:\\SLES_501.20;1\n[shad-game] complete\n")

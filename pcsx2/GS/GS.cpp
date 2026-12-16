@@ -9,6 +9,9 @@
 std::unique_ptr<GSRendererPGS> g_pgs_renderer;
 #endif
 
+#ifdef CALIZA_SHAD_GAME
+#include "ps4/tests/shad-pgs/guest.h"
+#endif
 #include "Config.h"
 #include "Counters.h"
 #include "ImGui/FullscreenUI.h"
@@ -541,6 +544,10 @@ void GSclose()
 
 void GSreset(bool hardware_reset)
 {
+#ifdef CALIZA_SHAD_GAME
+	if (ShadPGS::active)
+		ShadPGS::reset();
+#endif
 #ifdef HAVE_PARALLEL_GS
 	if (g_pgs_renderer)
 		g_pgs_renderer->Reset(hardware_reset);
@@ -579,6 +586,10 @@ void GSwriteCSR(u32 csr)
 
 void GSInitAndReadFIFO(u8* mem, u32 size)
 {
+#ifdef CALIZA_SHAD_GAME
+	if (ShadPGS::active)
+		return ShadPGS::read_fifo(mem, size);
+#endif
 #ifdef HAVE_PARALLEL_GS
 	if (g_pgs_renderer)
 		g_pgs_renderer->ReadFIFO(mem, size);
@@ -600,6 +611,10 @@ void GSReadLocalMemoryUnsync(u8* mem, u32 qwc, u64 BITBLITBUF, u64 TRXPOS, u64 T
 
 void GSgifTransfer(const u8* mem, u32 size)
 {
+#ifdef CALIZA_SHAD_GAME
+	if (ShadPGS::active)
+		return ShadPGS::transfer(mem, size);
+#endif
 #ifdef HAVE_PARALLEL_GS
 	if (g_pgs_renderer)
 	{
@@ -630,6 +645,10 @@ void GSgifTransfer3(u8* mem, u32 size)
 
 void GSvsync(u32 field, bool registers_written)
 {
+#ifdef CALIZA_SHAD_GAME
+	if (ShadPGS::active)
+		return ShadPGS::vsync(g_gs_renderer->m_regs, field, registers_written);
+#endif
 	{
 		static bool logged = false;
 		if (!logged) { logged = true; printf("[dbg] gsvsync called field=%u\n", field); fflush(stdout); }

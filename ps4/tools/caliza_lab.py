@@ -453,6 +453,14 @@ class Console:
             if s["owned"] and s["mode"] == "game" and s["vm_running"] and s["elf_crc"] != "00000000":
                 if self.args.crc and self.args.crc != s["elf_crc"]:
                     raise LabError("unexpected game executable")
+                if self.args.load_slot:
+                    result["loaded"] = self.checkpoint("load", self.args.load_slot)
+                    s = self.status(build)
+                    if (s["session"] != self.session or s["run"] != self.run or not s["owned"]
+                            or s["mode"] != "game" or not s["vm_running"] or s["elf_crc"] == "00000000"):
+                        raise LabError("game changed during checkpoint restore")
+                    if self.args.crc and self.args.crc != s["elf_crc"]:
+                        raise LabError("unexpected game executable after restore")
                 return dict(s, **result)
             time.sleep(.25)
         raise LabError("game boot timeout")
@@ -617,7 +625,7 @@ def save(path, result):
     tmp.replace(path)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=address)
     parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby",
@@ -639,14 +647,14 @@ def main():
     parser.add_argument("--ms", type=int, default=120)
     parser.add_argument("--slot", type=int, choices=range(2, 10))
     parser.add_argument("--save-slot", type=int, choices=range(2, 10), help="save a new checkpoint at the end of one test")
-    parser.add_argument("--load-slot", type=int, choices=range(2, 10), help="restore before starting one test")
+    parser.add_argument("--load-slot", type=int, choices=range(2, 10), help="restore after launch or before starting one test")
     parser.add_argument("--script", type=Path)
     parser.add_argument("--crc", type=str.upper)
     parser.add_argument("--out", type=Path, default=HOME / "caliza-lab-runs")
     titles = parser.add_mutually_exclusive_group()
     titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
     titles.add_argument("--all", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not (1 <= args.duration <= 3600 and 1 <= args.boot_timeout <= 600 and 1 <= args.install_timeout <= 900
             and 0 <= args.capture <= 3600 and 8844 <= args.port <= 8851):
         parser.error("invalid timeout, duration, capture interval or port")
@@ -660,9 +668,11 @@ def main():
         parser.error("specify --slot 2..9")
     if args.action == "launch" and len(args.game or []) != 1:
         parser.error("launch requires one --game")
-    if (args.save_slot or args.load_slot) and (len(args.game or []) != 1 or args.action not in ("run", "cycle")
+    if args.save_slot and args.action not in ("run", "cycle"):
+        parser.error("--save-slot requires run or cycle")
+    if (args.save_slot or args.load_slot) and (len(args.game or []) != 1 or args.action not in ("run", "cycle", "launch")
                                                or args.save_slot == args.load_slot):
-        parser.error("checkpoint options require run/cycle, one game and distinct slots")
+        parser.error("checkpoint options require launch/run/cycle, one game and distinct slots")
     if args.crc and (not args.game or len(args.game) != 1 or not re.fullmatch("[0-9A-F]{8}", args.crc)
                      or args.crc == "00000000"):
         parser.error("--crc requires one game and a nonzero 8-digit hexadecimal CRC")

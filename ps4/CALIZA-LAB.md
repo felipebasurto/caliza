@@ -2,6 +2,46 @@
 
 Lab is an opt-in PS4 build for private testing. The normal build omits the control routes. It uses the same installed title ID as Caliza (`ZERU00001`), so installing it replaces the app. Keep a known good normal PKG. The tool never uninstalls an app or deletes a game to make an update succeed. Reinstall a normal build to remove the lab API.
 
+## Command line
+
+Run `ps4/tools/calizactl.py` directly or symlink it into a directory on PATH. The following commands assume the project root and a free command name.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/ps4/tools/calizactl.py" "$HOME/.local/bin/calizactl"
+```
+
+For a physical PS4, complete the setup below first. With the paired Lab build running, connect once, list the console catalog and launch a game without navigating the library.
+
+```sh
+calizactl connect "$PS4_HOST"
+calizactl ps4 list
+calizactl ps4 launch SLES-50120
+calizactl ps4 logs
+```
+
+Use the serial or exact ID from the console list. `launch` leaves the game running and prints a JSON object with its `run` ID. Use that ID as `$RUN` to capture a frame, save a scene in an unused Lab slot and return to the library. Later, restore that scene on launch to bypass the game's menus.
+
+```sh
+calizactl ps4 frame --run-id "$RUN"
+calizactl ps4 save --run-id "$RUN" --slot 2
+calizactl ps4 return --run-id "$RUN"
+calizactl ps4 launch SLES-50120 --load-slot 2
+```
+
+Slots 2–9 require a compatible checkpoint for that game. The CLI waits for the restore to finish and rechecks session ownership. If the restore fails the game may still be open. The CLI remembers the IP after a successful Lab status probe. `PS4_HOST` overrides it. For an installed Lab build without a key, `connect "$PS4_HOST" --pair` can set one over FTP. Restart Lab to read the new key and repeat `connect` if needed.
+
+For **local shadPS4 tests** build the guest and renderer as described below. Register local file paths once. Profiles under `~/.config/calizactl/games` are private to the Mac. They are separate from the PS4 catalog.
+
+```sh
+calizactl add rumble --bios "$BIOS" --disc "$DISC" --renderer pgs
+calizactl list
+calizactl launch rumble --race
+calizactl launch rumble --race --no-video
+```
+
+Local launches run a bounded test and exit. The default is 600 presentations. `--race` is the Rumble Racing PAL input sequence, equivalent to `--rumble`. Use `--renderer sw` for a software comparison. The first output line names the directory with logs, captures and the final report.
+
 ## First use
 
 Use a trusted private LAN. Both the HTTP panel and FTP use plaintext. Anyone with FTP access could read or replace the lab key. Keep both services off public networks, disable FTP outside test windows and keep the evidence directory private. A report can contain settings and paths.
@@ -229,3 +269,23 @@ python3 ps4/tools/shad_game.py --bios "$BIOS" --disc "$DISC" --rumble
 Each launch creates a disposable portable profile, copies the eboot and resources, and uses private copies of the disc and BIOS. The runner tries a copy-on-write clone on macOS, checks for room before a full copy and keeps a 512 MiB reserve. Memory cards and settings are discarded on exit. Use trusted executable builds only. The runner prints the private output directory under `~/ps4-build-work/caliza-shad-game/runs`. It streams guest markers and writes `shad.log`, the input schedule, a boot trace, PNGs every 30 presentations and a final JSON report. Use `--every` for a different interval. Keep the output private.
 
 Boot verification requires a clean exit, complete guest markers, a nonzero disc CRC matching the executing ELF, at least one non-uniform RGB image and all requested captures. It checks VSync progress between samples and confirmed flips when video is enabled. Inspect the images for gameplay. A menu can satisfy the boot check. The first successful race reached the countdown, accelerated from rest and passed another car. This exercises the CPU renderer. It does not measure native PS4 performance, validate paraLLEl-GS or certify other games.
+
+### Host-assisted paraLLEl-GS on Apple Silicon
+
+Use the same PGS_SRC and CALIZA_PGS_COMMIT exports as for the PS4 guest. Build the two executables together after a protocol change. The helper requires CMake, Ninja, a C++17 compiler and the Granite submodule in PGS_SRC. It targets x86_64 to load the Vulkan and KosmicKrisp libraries beside the official macOS shadPS4 0.21 executable.
+
+```sh
+bash ps4/build-ps4-mac-arm64.sh shad-game
+bash ps4/build-shad-pgs.sh
+python3 ps4/tools/shad_game.py --bios "$BIOS" --disc "$DISC" --renderer pgs --rumble
+```
+
+The PS2 VM still runs in the Caliza eboot under shadPS4. The PS4 package normally uses a statically linked RADV driver and console-specific GPU submission. For this test the guest uses a null graphics device and redirects raw GIF transfers, GS register snapshots, resets and synchronous FIFO reads to a local helper. The helper runs paraLLEl-GS at 1× via Vulkan on the Mac GPU. The guest receives RGBA scanouts for the same VideoOut and capture path as the software test. This setup exercises the GS workload independently of the console driver, shader cache, presentation filters and PS4 memory configuration.
+
+The runner creates a private, single-client connection on 127.0.0.1 with a per-run handshake. The helper inherits the listener, exits after the requested VSync count and is terminated if the run aborts. It never needs a BIOS or disc path. Only run trusted builds. Use `--pgs-host` to specify another matching helper. Software stays the default. A failed PGS run returns an error without retrying on software.
+
+The PGS schedule counts every PS2 VSync. The Rumble Racing sequence requests 3,000 VSyncs and holds Cross from 2,200 onward. For unattended tests add `--no-video` to read back only capture frames. The GPU still processes game commands. Repeated scanouts can reuse the previous pixels when the GS reports that scanout may be skipped. The guest still advances its pad schedule on every VSync.
+
+Check `pgs.log` for the GPU, GIF quadwords, render passes, readbacks, reuse and bytes returned. The JSON report records those counters and the helper hash. Verification requires both processes to finish, the guest to select the bridge, the renderer to consume work and the final VSync count to match. Neither a successful boot nor the number of GPU passes alone proves correct gameplay. Inspect the PNGs and retain a software run for comparison.
+
+On an Apple M4 with shadPS4 0.21, the SLES-50120 test reached a race and accelerated past another car. The script only holds the accelerator after the menus and eventually leaves the track. A run with `--race --no-video` took 348 seconds for 3,000 VSyncs and produced 100 captures. In two separate 300-VSync boot runs with and without video, all ten PNGs matched byte for byte. Both processed 149,085 GIF quadwords and 151 render passes. RGBA data returned to the guest fell from 333,250,560 to 11,304,960 bytes. This measures transfer volume only. Repeat timing on an idle Mac before comparing throughput.

@@ -49,12 +49,14 @@ run_py console_log_analyzer ps4/tools/test_analyze_console_logs.py
 run_py run_analyzer ps4/tools/test_analyze_run.py
 run_py console_smoke_runner ps4/tools/test_smoke_console.py
 run_py caliza_lab ps4/tools/test_caliza_lab.py
+run_py calizactl ps4/tools/test_calizactl.py
 run_py caliza_gym ps4/tools/test_caliza_gym.py
 run_py shad_ee ps4/tools/test_shad_ee.py
 run_py shad_game ps4/tools/test_shad_game.py
 node "$ROOT/ps4/tools/test_lab_start.cjs"
 echo '== shell_tool_syntax =='
 for script in \
+  "$ROOT/ps4/build-shad-pgs.sh" \
   "$ROOT/ps4/build-ps4.sh" \
   "$ROOT/ps4/make-pkg.sh" \
   "$ROOT/ps4/tools/collect-console-logs.sh" \

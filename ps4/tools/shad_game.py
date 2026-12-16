@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Boot a local PS2 disc with Caliza's dedicated shadPS4 guest."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -26,17 +28,19 @@ FRAME = re.compile(rb"\[shad-game\] frame=(\d+) width=(\d+) height=(\d+) crc=([0
 DISC = re.compile(rb"\[shad-game\] disc=([\w.-]+) crc=([0-9a-f]{8}) elf=(\S+)")
 
 
-def plan(frames, stride, video, suffix, presses, race):
+def plan(frames, stride, video, suffix, presses, race, pgs=False):
     if suffix not in FORMATS:
         raise ValueError("use a CHD, ISO or single-track BIN")
     if not 1 <= frames <= 30000 or not 1 <= stride <= frames or (frames + stride - 1) // stride > 300:
         raise ValueError("use 1..30000 frames and a capture interval yielding 1..300 samples")
     events = []
     if race:
-        if frames < 2680:
-            raise ValueError("the Rumble Racing sequence needs at least 2680 frames")
-        events = [(i, i + 11, BUTTONS["cross" if i % 270 else "start"]) for i in range(180, 1801, 90)]
-        events.append((1960, frames, BUTTONS["cross"]))
+        # PGS gets every VSync. SW only counts actual presentations.
+        minimum, last, accelerator = (3000, 2070, 2200) if pgs else (2680, 1800, 1960)
+        if frames < minimum:
+            raise ValueError(f"the Rumble Racing sequence needs at least {minimum} frames")
+        events = [(i, i + 11, BUTTONS["cross" if i % 270 else "start"]) for i in range(180, last + 1, 90)]
+        events.append((accelerator, frames, BUTTONS["cross"]))
     for item in presses:
         first, last, key = item.split(":")
         if key not in BUTTONS or not 1 <= int(first) <= int(last) <= frames:
@@ -45,7 +49,7 @@ def plan(frames, stride, video, suffix, presses, race):
     if len(events) > 256:
         raise ValueError("at most 256 button intervals")
     header = f"{frames} {stride} {int(video)} {FORMATS.index(suffix)} {len(events)}\n"
-    return header + "".join(f"{a} {b} {mask}\n" for a, b, mask in events)
+    return header + "".join(f"{a} {b} {mask}\n" for a, b, mask in events) + ("1\n" if pgs else "")
 
 
 def check_space(folder, extra=0):
@@ -126,7 +130,59 @@ def validate(log, code, samples, frames, stride, video, race):
                 first_visible_sample=visible[0]["frame"], distinct_images=len({s["rgb_sha256"] for s in visible}))
 
 
-def monitor(cmd, root, data, folder, timeout, samples):
+def validate_pgs(guest_log, renderer_log, code, frames):
+    if (code or guest_log.count(b"[shad-game] renderer=pgs-host") != 1 or
+            b"[shad-game] renderer=sw" in guest_log or
+            renderer_log.count(b"[pgs] complete") != 1 or b"[ERROR]" in renderer_log):
+        raise ValueError(f"incomplete paraLLEl-GS run (exit {code})")
+    devices = re.findall(rb"\[pgs\] initialized gpu=([^\r\n]+)", renderer_log)
+    counters = re.findall(rb"\[pgs\] frames=(\d+) images=(\d+) qwords=(\d+) passes=(\d+) "
+                          rb"reused=(\d+) bytes=(\d+)", renderer_log)
+    if len(devices) != 1 or not counters:
+        raise ValueError("missing Vulkan device or paraLLEl-GS counters")
+    count, images, words, passes, reused, size = map(int, counters[-1])
+    if count != frames or images + reused > count or not all((images, words, passes, size)):
+        raise ValueError("paraLLEl-GS did not render the requested sequence")
+    return dict(gpu=devices[0].decode(errors="replace"), frames=count, readbacks=images, gif_qwords=words,
+                render_passes=passes, reused=reused, pixel_bytes=size)
+
+
+@contextmanager
+def renderer(args, root, data, folder, report, exe):
+    if args.renderer == "sw":
+        yield None
+        return
+    helper = args.pgs_host.resolve(strict=True)
+    env = dict(os.environ, HOME=str(root))
+    if sys.platform == "darwin":
+        env.update(GRANITE_VULKAN_LIBRARY=str(exe.with_name("libvulkan.dylib").resolve(strict=True)),
+                   VK_DRIVER_FILES=str(exe.with_name("kosmickrisp_mesa_icd.json").resolve(strict=True)))
+    report["pgs_sha256"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+    log = folder / "pgs.log"
+    # Reserve an ephemeral loopback port before either process starts. The
+    # guest and renderer receive the per-run handshake only via private files.
+    with socket.socket() as sock, log.open("wb") as stream:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        endpoint = data / "pgs.bin"
+        endpoint.write_bytes(struct.pack("!H", sock.getsockname()[1]) + os.urandom(16))
+        with endpoint.open("rb") as secret, subprocess.Popen(
+                [helper, str(sock.fileno()), str(args.frames)], cwd=root, env=env, pass_fds=(sock.fileno(),),
+                stdin=secret, stdout=stream, stderr=subprocess.STDOUT) as proc:
+            sock.close()
+            try:
+                yield proc
+                try:
+                    code = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired as exc:
+                    raise ValueError("paraLLEl-GS did not shut down") from exc
+                report["pgs"] = validate_pgs((folder / "shad.log").read_bytes(), log.read_bytes(), code, args.frames)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def monitor(cmd, root, data, folder, timeout, samples, helper=None):
     log = folder / "shad.log"
     with log.open("wb") as stream, log.open("rb") as reader, subprocess.Popen(
             cmd, cwd=root, env=dict(os.environ, HOME=str(root)), stdout=stream, stderr=subprocess.STDOUT) as proc:
@@ -134,8 +190,12 @@ def monitor(cmd, root, data, folder, timeout, samples):
         try:
             while True:
                 done = proc.poll() is not None
+                if helper is not None and helper.poll() not in (None, 0):
+                    raise ValueError(f"paraLLEl-GS exited with {helper.returncode}, see pgs.log")
                 pos = reader.tell()
-                line = reader.readline()
+                line = reader.readline(1 << 20)
+                if len(line) == 1 << 20:
+                    raise ValueError("oversized log line")
                 if not line and done:
                     return proc.returncode
                 if time.monotonic() >= deadline or pos > 64 * 1024 * 1024:
@@ -160,10 +220,11 @@ def run(args, folder, report):
     bios = args.bios.resolve(strict=True)
     disc = args.disc.resolve(strict=True)
     suffix = disc.suffix.lower()
-    script = plan(args.frames, args.every, not args.no_video, suffix, args.press, args.rumble)
+    script = plan(args.frames, args.every, not args.no_video, suffix, args.press, args.rumble, args.renderer == "pgs")
     if not disc.is_file() or not bios.is_file() or bios.stat().st_size not in (4 << 20, 8 << 20):
         raise ValueError("expected a local disc file and a PS2 BIOS dump")
-    if b"[shad-game] begin" not in guest.read_bytes():
+    marker = b"/data/caliza/pgs.bin" if args.renderer == "pgs" else b"[shad-game] begin"
+    if marker not in guest.read_bytes():
         raise ValueError("expected a shad-game eboot")
     with tempfile.TemporaryDirectory(prefix="caliza-game-") as tmp:
         root = Path(tmp).resolve()
@@ -187,7 +248,10 @@ def run(args, folder, report):
         cmd = [exe, "-g", app / "eboot.bin", "-f", "false", "--mount", root / "data", "/data"]
         start = time.monotonic()
         try:
-            code = monitor(cmd, root, data, folder, args.timeout, report["samples"])
+            with renderer(args, root, data, folder, report, exe) as helper:
+                code = monitor(cmd, root, data, folder, args.timeout, report["samples"], helper)
+                if code:
+                    raise ValueError(f"shadPS4 exited with {code}, see shad.log")
         finally:
             report["elapsed_seconds"] = round(time.monotonic() - start, 3)
             if (data / "boot-trace.log").is_file():
@@ -196,30 +260,33 @@ def run(args, folder, report):
                                args.every, not args.no_video, args.rumble))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bios", type=Path, required=True)
     parser.add_argument("--disc", type=Path, required=True)
     parser.add_argument("--shad", type=Path, default=BUILD / "caliza-shad-test/v0.21.0/shadps4")
     parser.add_argument("--guest", type=Path, default=HOME / "game/eboot.bin")
+    parser.add_argument("--renderer", choices=("sw", "pgs"), default="sw",
+                        help="CPU renderer or host-assisted paraLLEl-GS")
+    parser.add_argument("--pgs-host", type=Path, default=HOME / "pgs-host")
     parser.add_argument("--out", type=Path, default=HOME / "runs")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--every", type=int, default=30)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--press", action="append", default=[], metavar="FIRST:LAST:BUTTON",
                         help="inclusive presentation interval, repeatable. Buttons = " + ", ".join(BUTTONS))
-    parser.add_argument("--rumble", action="store_true", help="attempt a single race on SLES-50120")
+    parser.add_argument("--rumble", "--race", action="store_true", help="attempt a single race on SLES-50120")
     parser.add_argument("--no-video", action="store_true", help="skip VideoOut flips, keep PNG captures")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.frames is None:
-        args.frames = 2680 if args.rumble else 600
+        args.frames = (3000 if args.renderer == "pgs" else 2680) if args.rumble else 600
     if not 1 <= args.timeout <= 7200:
         parser.error("timeout must be 1..7200 seconds")
     os.umask(0o077)
     args.out.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=args.out.resolve(), prefix="game-"))
     print(folder, flush=True)
-    report = dict(boot_verified=False)
+    report = dict(boot_verified=False, renderer=args.renderer)
     try:
         run(args, folder, report)
         report["boot_verified"] = True

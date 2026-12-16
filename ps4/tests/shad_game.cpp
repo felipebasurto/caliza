@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Private shadPS4 guest. Use a disposable /data mount, no physical console services.
 #include "Config.h"
+#include "shad-pgs/guest.h"
 #include "VMManager.h"
 #include "Memory.h"
 #include "Host.h"
@@ -11,6 +12,7 @@
 #include <orbis/VideoOut.h>
 #include <orbis/libkernel.h>
 #include <cstdio>
+#include <vector>
 
 extern "C" void orbis_ps4_load_system_modules();
 extern "C" uint32_t ps4_probe_elf_crc();
@@ -40,8 +42,11 @@ bool read_plan()
 		auto& p = presses[i];
 		ok = std::fscanf(f, "%u%u%u", &p.first, &p.last, &p.mask) == 3 && p.first && p.first <= p.last && p.last <= limit;
 	}
+	unsigned bridge = 0;
+	if (ok && std::fscanf(f, "%u", &bridge) == 1)
+		ShadPGS::active = bridge == 1;
 	std::fclose(f);
-	return ok;
+	return ok && bridge <= 1;
 }
 
 // Linear VideoOut buffers let shadPS4 show the same CPU pixels as the captures.
@@ -76,13 +81,22 @@ void display(const unsigned char* pixels, int w, int h, int pitch)
 			return;
 		shown = submitted;
 	}
+	// Source dimensions normally stay fixed for hundreds of frames.
+	static unsigned columns[width];
+	static int last_width;
+	if (last_width != w)
+	{
+		for (int x = 0; x < width; ++x)
+			columns[x] = x * w / width;
+		last_width = w;
+	}
 	const unsigned index = submitted % 2;
 	auto* out = static_cast<uint32_t*>(buffers[index]);
 	for (int y = 0; y < height; ++y)
 	{
 		const auto* row = reinterpret_cast<const uint32_t*>(pixels + (y * h / height) * pitch);
 		for (int x = 0; x < width; ++x)
-			*out++ = row[x * w / width] | 0xff000000u;
+			*out++ = row[columns[x]] | 0xff000000u;
 	}
 	if (sceVideoOutSubmitFlip(handle, index, ORBIS_VIDEO_OUT_FLIP_VSYNC, submitted + 1) >= 0)
 		++submitted;
@@ -134,6 +148,118 @@ extern "C" void __wrap_orbis_present_frame(const unsigned char* pixels, int w, i
 		finish("complete");
 }
 
+namespace ShadPGS
+{
+bool active = false;
+static int channel;
+static unsigned frames;
+static std::vector<uint8_t> batch;
+static std::vector<uint8_t> pixels;
+extern "C" int sceNetInit();
+extern "C" int sceNetSocket(const char*, int, int, int);
+extern "C" int sceNetConnect(int, const void*, unsigned);
+extern "C" int sceNetSend(int, const void*, size_t, int);
+extern "C" int sceNetRecv(int, void*, size_t, int);
+
+static bool connect()
+{
+	FILE* f = std::fopen("/data/caliza/pgs.bin", "rb");
+	if (!f)
+		return false;
+	uint8_t endpoint[18];
+	const bool valid = std::fread(endpoint, 1, sizeof(endpoint), f) == sizeof(endpoint);
+	std::fclose(f);
+	if (!valid || sceNetInit() < 0)
+		return false;
+	channel = sceNetSocket("caliza_pgs", 2, 1, 0);
+	const uint8_t loopback[16] = {16, 2, endpoint[0], endpoint[1], 127, 0, 0, 1};
+	if (channel < 0 || sceNetConnect(channel, loopback, sizeof(loopback)) != 0)
+		return false;
+	batch.insert(batch.end(), endpoint + 2, endpoint + 18);
+	return true;
+}
+
+static void flush()
+{
+	for (size_t pos = 0; pos < batch.size();)
+	{
+		const int n = sceNetSend(channel, batch.data() + pos, batch.size() - pos, 0);
+		if (n <= 0)
+			return finish("pgs write failed");
+		pos += n;
+	}
+	batch.clear();
+}
+
+static void send(Op op, uint32_t value, const uint8_t* data = nullptr, size_t bytes = 0)
+{
+	const Request header{op, value};
+	const auto* ptr = reinterpret_cast<const uint8_t*>(&header);
+	batch.insert(batch.end(), ptr, ptr + sizeof(header));
+	if (bytes)
+		batch.insert(batch.end(), data, data + bytes);
+	if (batch.size() >= 128 * 1024)
+		flush();
+}
+
+static void receive(void* data, size_t bytes)
+{
+	flush();
+	for (size_t pos = 0; pos < bytes;)
+	{
+		const int n = sceNetRecv(channel, static_cast<uint8_t*>(data) + pos, bytes - pos, 0);
+		if (n <= 0)
+			return finish("pgs read failed");
+		pos += n;
+	}
+}
+
+void reset()
+{
+	send(Op::Reset, 0);
+	pixels.clear();
+}
+
+void transfer(const uint8_t* mem, uint32_t words)
+{
+	send(Op::Transfer, words, mem, size_t(words) * 16);
+}
+
+void read_fifo(uint8_t* mem, uint32_t words)
+{
+	send(Op::ReadFIFO, words);
+	receive(mem, size_t(words) * 16);
+}
+
+void vsync(const void* regs, uint32_t field, bool written)
+{
+	++frames;
+	const bool read = video || frames % stride == 0 || frames == limit;
+	send(Op::VSync, (field & Field) | (written ? Written : 0) | (read ? ReadPixels : 0), static_cast<const uint8_t*>(regs), Registers);
+	Response result{};
+	receive(&result, sizeof(result));
+	if (result.width > MaxSide || result.height > MaxSide || result.reuse > 1)
+		return finish("pgs invalid dimensions");
+	if (read && result.width && result.height)
+	{
+		const size_t bytes = result.width * result.height * 4;
+		if (result.reuse && pixels.size() != bytes)
+			return finish("pgs missing prior scanout");
+		if (!result.reuse)
+		{
+			pixels.resize(bytes);
+			receive(pixels.data(), bytes);
+		}
+		__wrap_orbis_present_frame(pixels.data(), result.width, result.height, result.width * 4);
+	}
+	else
+	{
+		static const uint8_t black[4] = {};
+		__wrap_orbis_present_frame(black, 1, 1, 4);
+	}
+}
+} // namespace ShadPGS
+
 extern "C" int __wrap_main()
 {
 	orbis_ps4_load_system_modules();
@@ -164,18 +290,26 @@ extern "C" int __wrap_main()
 		finish("plan or video init failed");
 		return 1;
 	}
+	if (ShadPGS::active && !ShadPGS::connect())
+	{
+		finish("pgs connection failed");
+		return 1;
+	}
+	const auto renderer = ShadPGS::active ? GSRendererType::Null : GSRendererType::SW;
+	std::printf("[shad-game] renderer=%s\n", ShadPGS::active ? "pgs-host" : "sw");
+	std::fflush(stdout);
 	g_orbis_sw_on_gl = false;
 	for (const char* k : {"EnableEE", "EnableIOP", "EnableVU0", "EnableVU1", "EnableFastmem", "EnableEECache"})
 		base.SetBoolValue("EmuCore/CPU/Recompiler", k, false);
 	base.SetBoolValue("EmuCore/Speedhacks", "vuThread", false);
 	base.SetBoolValue("EmuCore/GS", "VsyncEnable", false);
-	base.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(GSRendererType::SW));
+	base.SetIntValue("EmuCore/GS", "Renderer", static_cast<int>(renderer));
 	base.SetIntValue("EmuCore/GS", "extrathreads", 0);
 	base.SetStringValue("Filenames", "BIOS", "bios.bin");
 	base.SetStringValue("Pad1", "Type", "DualShock2");
 	base.SetStringValue("SPU2/Output", "OutputModule", "nullout");
 	base.SetBoolValue("DEV9/Eth", "EthEnable", false);
-	EmuConfig.GS.Renderer = GSRendererType::SW;
+	EmuConfig.GS.Renderer = renderer;
 	EmuConfig.Speedhacks.vuThread = false;
 	VMBootParameters params;
 	const char* images[] = {"/data/caliza/disc.chd", "/data/caliza/disc.iso", "/data/caliza/disc.bin"};
