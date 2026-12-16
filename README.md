@@ -10,6 +10,7 @@ Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on fi
 
 | Game | Vulkan FPS | paraLLEl-GS FPS | Vulkan VSync/s | paraLLEl-GS VSync/s | Scene and visual check |
 |---|---:|---:|---:|---:|---|
+| Burnout 3: Takedown | [33.73](screenshots/SLES-52584/lab13-vk-retry.png) | [33.46](screenshots/SLES-52584/lab13-pg-retry.png) | 34.48 | 34.39 | Throttle only, EE −1 and skip 1 on both. Same bend and barrier contact. No meaningful renderer difference. |
 | Dragon Ball Z: Budokai Tenkaichi 3 | [12.68](screenshots/SLES-54945/lab13-vk.png) | [25.04](screenshots/SLES-54945/lab13-pg.png) | 24.62 | 50.06 | Fight. Choose paraLLEl-GS for this scene. The PAL counter ran at full speed. Vulkan recovered from a missing first capture but ran at about half speed. |
 | Rumble Racing | [32.4](screenshots/SLES-50120/lab13-vk-retry.png) | [28.06](screenshots/SLES-50120/lab13-pg-retry.png) | 32.03 | 27.94 | Starting straight. Vulkan was faster. Wait 1,000 VSyncs before restoring. Earlier restores lost the track and showed only the HUD on both. |
 | The Simpsons: Hit & Run | [19.37](screenshots/SLES-51897/lab13-vk-retry.png) | [19.44](screenshots/SLES-51897/lab13-pg.png) | 19.29 | 19.37 | On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings. |
