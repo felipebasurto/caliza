@@ -48,6 +48,18 @@ FPS counts successful display presentations divided by measured wall time in the
 
 The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Both runs showed the same car at 128 km/h entering the bend. The later collision differed slightly, so this is a route comparison with no evidence of a meaningful gain. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
 
+### CPU settings · matched replays
+
+On the same PS4 and build, each pair starts at the same checkpoint with the same timed controls, MTVU on and paraLLEl-GS at native resolution. The change is EE cycle rate 0 → −1 and cycle skip 0 → 1. [Measurements and frame counter times](tuning.csv).
+
+| Game | Presented FPS · default → tuned | Emulated VSync/s · default → tuned | Review |
+|---|---:|---:|---|
+| The Simpsons: Hit & Run | [19.47](screenshots/SLES-51897/stock.png) → [35.56](screenshots/SLES-51897/tuned.png) | 19.36 → 34.11 | Homer ran farther and the camera reached the hedge. Promising, still below PAL speed. |
+| Need for Speed: Underground 2 | [12.05](screenshots/SLES-52725/stock.png) → [15.65](screenshots/SLES-52725/tuned.png) | 12.00 → 16.51 | Car and HUD stayed visible. The race still runs slowly. |
+| The Warriors | [19.82](screenshots/SLES-53443/stock.png) → [21.14](screenshots/SLES-53443/tuned.png) | 39.15 → 41.69 | Fight positions diverged. Keep defaults pending a repeat. |
+
+The frame counter measures the same 200 emulated intervals from VSync 40 to 240 after the first post-load sample. Times are interpolated between Lab probes. Presentation rates use separate 15-second or 20-second windows aligned to the first capture. The captures show the same elapsed input time, so faster runs can show a different position. One trial per configuration. Audio and longer stability remain unchecked.
+
 ## Other evidence
 
 | Game | Release | Result | Picture and sound | Performance | Setup | Source |

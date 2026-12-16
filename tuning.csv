@@ -1,0 +1,7 @@
+Game,Serial,EE rate,EE skip,Log start,Log end,Window ms,Presents,Presented FPS,VSync 40 time,VSync 240 time,VSync/s,Capture
+The Simpsons: Hit & Run,SLES-51897,0,0,14,28,15045,293,19.47,2.451091,12.784,19.36,screenshots/SLES-51897/stock.png
+The Simpsons: Hit & Run,SLES-51897,-1,1,13,27,15073,536,35.56,1.5468,7.410471,34.11,screenshots/SLES-51897/tuned.png
+Need for Speed: Underground 2,SLES-52725,0,0,4,23,20081,242,12.05,3.593333,20.265,12.0,screenshots/SLES-52725/stock.png
+Need for Speed: Underground 2,SLES-52725,-1,1,4,23,20060,314,15.65,2.800222,14.915667,16.51,screenshots/SLES-52725/tuned.png
+The Warriors,SLES-53443,0,0,4,23,20084,398,19.82,1.4274,6.535952,39.15,screenshots/SLES-53443/stock.png
+The Warriors,SLES-53443,-1,1,4,23,20060,424,21.14,1.275857,6.073455,41.69,screenshots/SLES-53443/tuned.png
