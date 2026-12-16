@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
 import contextlib
+import csv
 import io
 import json
 import os
@@ -26,6 +27,35 @@ class CommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ctl.main(args), 0)
         return json.loads(out.getvalue())
+
+    def test_tracker_is_offline_and_leaves_playability_for_review(self):
+        run = self.root / "batch-one" / "0000"
+        run.mkdir(parents=True)
+        build = "caliza-" + "a" * 40
+        sample = dict(owned=True, vm_running=True, elf_crc="73E68475", build=build, pgs=True, run="secret")
+        result = dict(game=dict(title=" =formula, title", serial="SLES-51897", id="secret"),
+                      build=build, samples=[sample], inputs=[], images=[dict(file="secret")],
+                      counter_hz=19.08, verdict="boot_progress", library_ready=True, card_run="secret")
+        (run / "result.json").write_text(json.dumps(result))
+        (run / "boot.log").write_text("[boot] runtime perf: EECycleRate=0 EECycleSkip=0 vuThread=1 secret\n")
+        (self.root / "result.json").write_text('{"run": "secret"}')
+        with contextlib.redirect_stdout(io.StringIO()) as out, patch.object(ctl, "console_host") as host:
+            self.assertEqual(ctl.main(["tracker", "--root", str(self.root)]), 0)
+            host.assert_not_called()
+        self.assertNotIn("secret", out.getvalue())
+        row, = csv.DictReader(io.StringIO(out.getvalue()))
+        self.assertEqual(row["Estado"], "Por revisar")
+        self.assertEqual(row["Juego"], "'=formula, title")
+        self.assertEqual(row["CRC"], "73E68475")
+        self.assertIn("MTVU sí", row["Ajustes"])
+        self.assertEqual(row["Rendimiento"], "19.08 VSync/s")
+        self.assertEqual(row["Preferencia"], "Sin comparar")
+
+    def test_tracker_reports_malformed_results(self):
+        (self.root / "result.json").write_text("{")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ctl.main(["tracker", "--root", str(self.root)]), 1)
+            self.assertIn("result.json", err.getvalue())
 
     def test_profile(self):
         bios, disc = self.root / "bios.bin", self.root / "racing game.CHD"

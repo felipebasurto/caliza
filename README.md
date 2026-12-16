@@ -29,6 +29,8 @@
 
 **[Install Caliza](#install)** · **[Browse game tests](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue%20in%3Atitle%20%22%5BGame%5D%22)** · **[Report a game result](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** · **[Report a setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)**
 
+Check the [PS4 game tracker](https://github.com/felipebasurto/caliza/tree/game-tests#readme) for tested settings, screenshots and known slowdowns by release.
+
 Have ten minutes? Try one game at native 1× resolution and tell us the first scene you reached. A successful save and reload is just as useful as a reproducible freeze. [See how to report a test](#reporting-issues).
 
 ## How it works

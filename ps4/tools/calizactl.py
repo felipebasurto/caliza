@@ -54,6 +54,8 @@ def main(argv=None):
     add.add_argument("--disc", type=Path, required=True)
     add.add_argument("--renderer", choices=("sw", "pgs"), default="pgs")
     commands.add_parser("list", help="list local game names")
+    tracker = commands.add_parser("tracker", help="export local Lab and Gym runs as review-ready CSV")
+    tracker.add_argument("--root", type=Path, default=lab.HOME / "caliza-lab-runs")
     launch = commands.add_parser("launch", help="boot a local game, e.g. launch rumble --race")
     launch.add_argument("game", type=profile)
     launch.add_argument("options", nargs=argparse.REMAINDER, help="shad_game options, including --frames and --press")
@@ -64,6 +66,9 @@ def main(argv=None):
     ps4.add_argument("command", help="list, launch, status, logs, frame, pad, save, load, return or another Lab command")
     ps4.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.action == "tracker":
+        import caliza_tracker
+        return caliza_tracker.export(args.root, sys.stdout)
     if args.action == "connect":
         keyfile = Path.home() / ".config/caliza-lab" / (args.host + ".key")
         if args.pair:

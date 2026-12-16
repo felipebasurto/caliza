@@ -36,6 +36,12 @@ Slots 2–9 require a compatible checkpoint for that game. The CLI waits for the
 
 On Hit & Run PAL (`73E68475`) with paraLLEl-GS, `--load-slot` waits for at least 520 emulated VSyncs within the boot timeout. On PS4 the CRC became available before graphics initialization and an immediate restore showed only sky. This threshold is an empirical workaround for that executable. An explicit `load` during gameplay remains immediate.
 
+### Reviewing games for the compatibility tracker
+
+`calizactl tracker` reads completed Lab batches and Gym runs offline. It prints a CSV draft matching the [public game tracker](https://github.com/felipebasurto/caliza/tree/game-tests#readme). Use `--root` to select one batch. Manual launches without a result file need a separate note.
+
+The export keeps each attempt separate and leaves playability, picture quality, audio and preferred settings for review. The VSync counter can advance on repeated images. Check the actual scene, audio and controller response. Compare the same route on the same release before recommending settings. Review game titles for private filenames and add only approved rows to the public CSV. Never upload the evidence directory.
+
 ### Measuring an individual PS4 launch
 
 Lab 00.12 supports `--profile-ee` on a single-game `launch`, `run` or `cycle`. For example, to profile a slow scene with an existing Lab checkpoint, use the following command.
