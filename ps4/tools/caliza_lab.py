@@ -41,6 +41,9 @@ def warming_up_for_restore(status):
     # Both renderers can acknowledge an early restore yet draw only sky.
     if status["elf_crc"] == "73E68475":
         return status["frames"] < 520
+    # Rumble Racing can update the HUD without drawing the track on early loads.
+    if status["elf_crc"] == "A9908033":
+        return status["frames"] < 1000
     # Underground 2 needs a valid scanout before switching to the race.
     return status["elf_crc"] == "0197EBD0" and status["frames"] < 180
 

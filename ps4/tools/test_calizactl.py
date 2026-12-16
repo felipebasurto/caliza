@@ -115,7 +115,7 @@ class CommandTests(unittest.TestCase):
         run = "a" * 64
         game = dict(id="disk-1", serial="SLES-50120")
         sample = dict(build="test", session="abc", run=run, mode="game", owned=True,
-                      vm_running=True, elf_crc="A9908033", frames=6, shelf_frames=0, failure="")
+                      vm_running=True, elf_crc="A9908033", frames=1000, shelf_frames=0, failure="")
         calls = []
 
         def catalog(console, build):

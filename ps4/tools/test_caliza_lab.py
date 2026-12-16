@@ -187,6 +187,14 @@ class LabTests(unittest.TestCase):
                              ["status", "status", "load", "checkpoint", "checkpoint", "status",
                               "pad", "status", "status", "save", "checkpoint"])
 
+    def test_rumble_grid_restore_boundary(self):
+        for pgs in (True, False):
+            with self.subTest(pgs=pgs):
+                before = self.sample(999, elf_crc="A9908033", pgs=pgs)
+                self.assertTrue(lab.warming_up_for_restore(before))
+                self.assertFalse(lab.warming_up_for_restore(dict(before, frames=1000)))
+                self.assertFalse(lab.warming_up_for_restore(dict(before, elf_crc="12345678")))
+
     def test_hit_run_launch_waits_for_graphics_before_restore(self):
         self.args.load_slot = 2
         early = self.sample(105, elf_crc="73E68475", pgs=True)
