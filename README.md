@@ -8,6 +8,7 @@ Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD r
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
 |---|---|---:|---|---|
+| [![FIFA Street 2](screenshots/SLES-53797/scene.png)](screenshots/SLES-53797/scene.png) | **FIFA Street 2** <br>`SLES-53797` <br>Team selection | **44.03** | Quick Match accepted side and team controls. Flags and ratings visible. | paraLLEl-GS 1× · MTVU on · normal EE <br>Check a match from kick-off. |
 | [![Dragon Ball Z: Budokai Tenkaichi 3](screenshots/SLES-54945/scene.png)](screenshots/SLES-54945/scene.png) | **Dragon Ball Z: Budokai Tenkaichi 3** <br>`SLES-54945` <br>Gameplay · fight | **24.93** | Fighters, effects and HUD visible. The match timer advanced. | paraLLEl-GS 1× · MTVU on · normal EE <br>Test a full match and audio. |
 | [![Burnout 3: Takedown](screenshots/SLES-52584/scene.png)](screenshots/SLES-52584/scene.png) | **Burnout 3: Takedown** <br>`SLES-52584` <br>Gameplay · driving | **34.45** | Road, traffic barriers, boost effects and HUD visible. Acceleration worked. | paraLLEl-GS 1× · MTVU on · EE -1, skip 1 <br>Use the race checkpoint. Keep the normal speed target. |
 
