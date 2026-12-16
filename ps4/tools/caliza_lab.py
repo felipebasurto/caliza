@@ -92,11 +92,22 @@ def ftp(host):
     return client
 
 
-def installed(host):
+def installed(host, expected_size=None):
     digest = hashlib.sha256()
     with ftp(host) as client:
+        path = f"/user/app/{TITLE}/app.pkg"
+        # During an installer prompt the old package may remain for minutes.
+        # SIZE can rule it out cheaply, but only a full digest confirms success.
+        if expected_size is not None:
+            try:
+                client.voidcmd("TYPE I")
+                size = client.size(path)
+            except ftplib.error_perm:
+                size = None  # Some FTP servers permit RETR but lack SIZE.
+            if size is not None and size != expected_size:
+                return None
         try:
-            client.retrbinary(f"RETR /user/app/{TITLE}/app.pkg", digest.update, blocksize=131072)
+            client.retrbinary(f"RETR {path}", digest.update, blocksize=131072)
         except ftplib.error_perm as error:
             if str(error).startswith("550"):
                 return None
@@ -297,7 +308,7 @@ class Console:
                 info.get("app_ver"), info.get("kind")) != (TITLE, CONTENT, len(data), "Caliza Lab", meta["version"], "game"):
             raise LabError("Lodestar could not validate the Caliza Lab package")
         pair(self.host, self.keyfile)
-        current = installed(self.host)
+        current = installed(self.host, len(data))
         if current == meta["sha256"]:
             print("Already installed, SHA-256 verified")
             return
@@ -326,7 +337,7 @@ class Console:
         deadline = time.monotonic() + self.args.install_timeout
         while time.monotonic() < deadline:
             time.sleep(5)
-            if installed(self.host) == meta["sha256"]:
+            if installed(self.host, len(data)) == meta["sha256"]:
                 print("Installed, SHA-256 verified")
                 return
         raise LabError("install unconfirmed. Check PS4 notifications before retrying. No uninstall attempted.")

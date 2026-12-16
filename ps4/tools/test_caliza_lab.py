@@ -45,6 +45,32 @@ class LabTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.LabError, "stalled"):
             self.observe([self.sample(2)] * 15)
 
+    def test_ee_profile_is_launch_scoped(self):
+        self.args.profile_ee = True
+        self.args.key.write_text("a" * 64)
+        with patch.object(lab, "request", return_value=self.sample(12)) as request:
+            for action in ("launch", "launch-card"):
+                self.console.api(action, "disk")
+                self.assertEqual(request.call_args.args[3]["X-Caliza-Profile-EE"], "1")
+            with self.assertRaisesRegex(lab.LabError, "acknowledge"):
+                self.console.status()
+            self.assertNotIn("X-Caliza-Profile-EE", request.call_args.args[3])
+            request.return_value = self.sample(13, profile_ee_requested=True)
+            self.assertTrue(self.console.status()["profile_ee_requested"])
+
+    def test_size_only_rules_out_old_package(self):
+        with patch.object(lab, "ftp") as connect:
+            ftp = connect.return_value.__enter__.return_value
+            ftp.size.return_value = 10
+            self.assertIsNone(lab.installed(self.args.host, 3))
+            ftp.retrbinary.assert_not_called()
+            ftp.retrbinary.side_effect = lambda cmd, callback, **kw: callback(b"pkg")
+            ftp.size.return_value = 3
+            digest = hashlib.sha256(b"pkg").hexdigest()
+            self.assertEqual(lab.installed(self.args.host, 3), digest)
+            ftp.size.side_effect = lab.ftplib.error_perm("502 unsupported")
+            self.assertEqual(lab.installed(self.args.host, 3), digest)
+
     def test_probe_start_only_once_on_lit_static_images(self):
         self.args.probe_start = True
         self.args.capture, self.args.duration = 5, 16

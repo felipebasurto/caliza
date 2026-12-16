@@ -31,7 +31,21 @@ calizactl ps4 launch SLES-50120 --load-slot 2
 
 Slots 2–9 require a compatible checkpoint for that game. The CLI waits for the restore to finish and rechecks session ownership. If the restore fails the game may still be open. The CLI remembers the IP after a successful Lab status probe. `PS4_HOST` overrides it. For an installed Lab build without a key, `connect "$PS4_HOST" --pair` can set one over FTP. Restart Lab to read the new key and repeat `connect` if needed.
 
-For **local shadPS4 tests** build the guest and renderer as described below. Register local file paths once. Profiles under `~/.config/calizactl/games` are private to the Mac. They are separate from the PS4 catalog.
+### Measuring an individual PS4 launch
+
+Lab 00.12 supports `--profile-ee` on a single-game `launch`, `run` or `cycle`. For example, to profile a slow scene with an existing Lab checkpoint, use the following command.
+
+```sh
+calizactl ps4 launch SLES-52568 --profile-ee --load-slot 2
+```
+
+The request applies to that launch only and creates no permanent flag. The status field `profile_ee_requested` acknowledges the request. Verify the writer and sampler both started successfully in the `[eeprof] start` line and check that sample counts advance. The existing `prof` flag prevents simultaneous EE profiling. Retrieve the named `eeprof-*.bin` from the console logs over FTP after the run. Keep profiles private and use `ps4/tools/eeprof.py` with the matching unstripped ELF. Profiling adds overhead.
+
+For the PAL executable with CRC `73E68475`, Lab also writes `[lab-wait]` every 47 VSyncs on the VM thread. The two SIF triples show EE busy, IOP busy and FIFO words. The IRQ pairs count EE and IOP completions for that channel since process start. Compare consecutive samples with the corresponding disc and renderer counters. A waiting receiver is normal between packets. A snapshot alone cannot establish that a transfer is stuck.
+
+### Local shadPS4 tests
+
+Build the guest and renderer as described below. Register local file paths once. Profiles under `~/.config/calizactl/games` are private to the Mac. They are separate from the PS4 catalog.
 
 ```sh
 calizactl add rumble --bios "$BIOS" --disc "$DISC" --renderer pgs
