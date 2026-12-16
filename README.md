@@ -10,6 +10,7 @@ Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on fi
 
 | Game | Vulkan FPS | paraLLEl-GS FPS | Vulkan VSync/s | paraLLEl-GS VSync/s | Scene and visual check |
 |---|---:|---:|---:|---:|---|
+| Dragon Ball Z: Budokai Tenkaichi 3 | [12.68](screenshots/SLES-54945/lab13-vk.png) | [25.04](screenshots/SLES-54945/lab13-pg.png) | 24.62 | 50.06 | Fight. Choose paraLLEl-GS for this scene. The PAL counter ran at full speed. Vulkan recovered from a missing first capture but ran at about half speed. |
 | The Simpsons: Hit & Run | [19.37](screenshots/SLES-51897/lab13-vk-retry.png) | [19.44](screenshots/SLES-51897/lab13-pg.png) | 19.29 | 19.37 | On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings. |
 | FIFA Street 2 | [23.65](screenshots/SLES-53797/lab13-vk.png) | [24.15](screenshots/SLES-53797/lab13-pg.png) | 23.42 | 23.62 | Brazil vs England. Court, players and HUD visible on both. Small difference in match speed. |
 | God of War | [44.44](screenshots/SCES-53133/lab13-vk.png) | [44.09](screenshots/SCES-53133/lab13-pg.png) | 43.92 | 43.16 | Ship combat. Both show the HUD, enemies and blade strikes. Close result. |
