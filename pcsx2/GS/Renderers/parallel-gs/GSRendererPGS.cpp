@@ -1214,14 +1214,14 @@ void GSRendererPGS::capture_lab_frame()
 		std::vector<uint32_t> pixels;
 		if (const void* data = dev.map_host_buffer(*lab_buffer, MEMORY_ACCESS_READ_BIT))
 		{
-			pixels.resize(width * height);
-			std::memcpy(pixels.data(), data, width * height * 4);
+			const auto* rgba = static_cast<const uint32_t*>(data);
+			pixels.assign(rgba, rgba + width * height);
 			dev.unmap_host_buffer(*lab_buffer, MEMORY_ACCESS_READ_BIT);
 		}
 		lab_fence.reset();
 		lab_target.reset();
 		lab_buffer.reset();
-		lab.PublishFrame(width, height, pixels);
+		lab.PublishFrame(width, height, std::move(pixels));
 		return;
 	}
 

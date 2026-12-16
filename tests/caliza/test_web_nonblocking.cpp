@@ -242,6 +242,23 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	lab.PublishFrame(1, 1, {0xff332211});
 	Check(HttpRequest(port, "GET", "/api/lab/frame", "", headers).find("P6\n1 1\n255\n\x11\x22\x33") !=
 		std::string::npos, "GS sample serialized");
+	std::vector<uint32_t> rgba(640 * 480);
+	std::string expected = "P6\n640 480\n255\n";
+	for (size_t i = 0; i < rgba.size(); ++i)
+	{
+		rgba[i] = static_cast<uint32_t>(i) * 0x02030405u;
+		expected.append(reinterpret_cast<const char*>(&rgba[i]), 3);
+	}
+	std::string image;
+	Check(!lab.TakeRequest() && lab.RequestFrame(run) && lab.TakeRequest() && !lab.TakeRequest() &&
+		!lab.ReadFrame(run, image), "frame request is single-use, no premature read");
+	lab.PublishFrame(640, 480, std::move(rgba));
+	Check(!lab.ReadFrame(key, image) && lab.ReadFrame(run, image) && image == expected,
+		"full-size capture matches RGB reference including zeros and alpha removal");
+	Check(lab.ReadFrame(run, image) && image.empty(), "second read cannot repeat the previous image");
+	Check(lab.RequestFrame(run) && lab.TakeRequest(), "new request after capture");
+	lab.PublishFrame(640, 480, {1});
+	Check(lab.ReadFrame(run, image) && image.empty(), "invalid readback cannot leak old pixels");
 	Check(post("return", "return-to-library") && lab.TakeReturn() && !lab.TakeReturn() && !post("return", "return-to-library"),
 		"exactly one return request");
 }

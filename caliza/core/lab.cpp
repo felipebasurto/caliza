@@ -226,28 +226,46 @@ bool Controller::RequestFrame(const std::string& run)
 	return true;
 }
 
-void Controller::PublishFrame(uint32_t width, uint32_t height, const std::vector<uint32_t>& pixels)
+void Controller::PublishFrame(uint32_t width, uint32_t height, std::vector<uint32_t>&& pixels)
 {
-	// PPM keeps encoding off the GS thread. The host converts to PNG.
-	std::string image;
+	// Transfer ownership only. The HTTP worker packs RGB after releasing the lock.
+	std::lock_guard lock(m_mutex);
 	if (width && height && width <= 640 && height <= 480 && pixels.size() == width * height)
 	{
-		image = "P6\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n";
-		image.reserve(image.size() + pixels.size() * 3);
-		for (const auto pixel : pixels)
-			image.append(reinterpret_cast<const char*>(&pixel), 3);
+		m_frame = std::move(pixels);
+		m_width = width;
+		m_height = height;
 	}
-	std::lock_guard lock(m_mutex);
-	m_frame = std::move(image);
+	else
+		m_frame.clear();
 	m_pending = false;
 }
 
 bool Controller::ReadFrame(const std::string& run, std::string& frame)
 {
-	std::lock_guard lock(m_mutex);
-	if (!m_owned || m_run != run || m_pending)
-		return false;
-	frame = std::move(m_frame);
+	std::vector<uint32_t> pixels;
+	uint32_t width, height;
+	{
+		std::lock_guard lock(m_mutex);
+		if (!m_owned || m_run != run || m_pending)
+			return false;
+		pixels.swap(m_frame);
+		width = m_width;
+		height = m_height;
+	}
+	frame.clear();
+	if (pixels.empty())
+		return true;
+	frame = "P6\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n";
+	const auto offset = frame.size();
+	frame.resize(offset + 3 * pixels.size());
+	auto* rgb = reinterpret_cast<unsigned char*>(frame.data() + offset);
+	for (const auto pixel : pixels)
+	{
+		*rgb++ = static_cast<unsigned char>(pixel);
+		*rgb++ = static_cast<unsigned char>(pixel >> 8);
+		*rgb++ = static_cast<unsigned char>(pixel >> 16);
+	}
 	return true;
 }
 } // namespace caliza::lab

@@ -55,8 +55,8 @@ public:
 	void FinishCheckpoint(const std::string& error);
 	Checkpoint LastCheckpoint();
 	bool RequestFrame(const std::string& run);
-	bool TakeRequest() { return m_capture.exchange(false); }
-	void PublishFrame(uint32_t width, uint32_t height, const std::vector<uint32_t>& pixels);
+	bool TakeRequest() { return m_capture.load(std::memory_order_relaxed) && m_capture.exchange(false); }
+	void PublishFrame(uint32_t width, uint32_t height, std::vector<uint32_t>&& pixels);
 	bool ReadFrame(const std::string& run, std::string& frame);
 
 private:
@@ -75,7 +75,8 @@ private:
 	bool m_stopping = false;
 	Pad m_pad;
 	Clock::time_point m_release{};
-	std::string m_frame;
+	std::vector<uint32_t> m_frame;
+	uint32_t m_width = 0, m_height = 0;
 	bool m_pending = false;
 };
 

@@ -662,7 +662,7 @@ void GSvsync(u32 field, bool registers_written)
 		u32 width = 0, height = 0;
 		std::vector<u32> pixels;
 		GSSaveSnapshotToMemory(640, 480, true, false, &width, &height, &pixels);
-		caliza::lab::Instance().PublishFrame(width, height, pixels);
+		caliza::lab::Instance().PublishFrame(width, height, std::move(pixels));
 	}
 #endif
 }
