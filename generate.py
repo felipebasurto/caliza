@@ -33,7 +33,7 @@ for i in range(0, len(comparisons), 2):
             raise ValueError(r['Game'])
     lines.append(f"| {a['Game']} | [{a['Presented FPS']}]({a['Capture']}) | [{b['Presented FPS']}]({b['Capture']}) | {a['VSync/s']} | {b['VSync/s']} | {a['Notes']} |")
 lines.append("""
-[Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
+[Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup except for Rumble Racing, which uses 7 seconds on the starting straight before the car leaves the road. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
 
 Lab 00.13 · `11a5775` · PKG SHA-256 `f1991d2afa613f6d828f7a345785e881185a311055a4f1d80852bfa0f608b1e2`
 """)
