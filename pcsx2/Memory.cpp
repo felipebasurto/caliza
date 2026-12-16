@@ -278,6 +278,21 @@ bool SysMemory::AllocateMemoryMap()
 			unsigned long long used_code_map_size = 0;
 			unsigned long long used_code_alloc_size = 0;
 			bool used_code_direct = false;
+#ifdef CALIZA_SHAD_GAME
+			// The shadPS4 interpreter guest only needs writable scratch for the
+			// startup emitters. Do not request executable pages or probe the JIT.
+			code = reinterpret_cast<u8*>(0x900000000ULL);
+			rcc = sceKernelAllocateDirectMemory(0, total, code_size, align, ORBIS_DMEM_TYPE, &used_code_phys);
+			if (rcc == 0)
+			{
+				rcc2 = sceKernelMapDirectMemory(reinterpret_cast<void**>(&code), code_size, 0x03, 0, used_code_phys, align);
+				if (rcc2 != 0)
+					sceKernelReleaseDirectMemory(used_code_phys, code_size);
+				used_code_map_size = used_code_alloc_size = code_size;
+				used_code_direct = true;
+			}
+			s_code_memory_executable = false;
+#else
 			// vk-285-64: direct memory made executable (g_orbis_code_direct), at the address the JIT
 			// shared memory had, rounded to 2 MiB so the kernel can use large pages.
 			if (g_orbis_code_direct)
@@ -425,6 +440,7 @@ bool SysMemory::AllocateMemoryMap()
 				printf("[dbg] memmap: map code direct rc=%d addr=%p\n", rcc2, code);
 				fflush(stdout);
 			}
+#endif
 			if (rcc == 0 && rcc2 == 0)
 			{
 				s_data_memory = data;

@@ -206,22 +206,25 @@ public:
 		// because the shader stages below are stubs, so carry the pixels
 		// forward with a CPU blit now (and in DoInterlace below).
 		if (live && dTex)
-			cpu_blit(live, dTex);
+			cpu_blit(live, dTex, true);
 	}
-	static void cpu_blit(GSTexture* sTex, GSTexture* dTex)
+	static void cpu_blit(GSTexture* sTex, GSTexture* dTex, bool merge = false)
 	{
 		GSTextureCPU* src = static_cast<GSTextureCPU*>(sTex);
 		GSTextureCPU* dst = static_cast<GSTextureCPU*>(dTex);
 		if (!src || !dst)
 			return;
 		const int w = src->GetSize2().x < dst->GetSize2().x ? src->GetSize2().x : dst->GetSize2().x;
-		const int h = src->GetSize2().y < dst->GetSize2().y ? src->GetSize2().y : dst->GetSize2().y;
+		// A half-height field (e.g. PAL 512x256) fills the display. Only
+		// expand during merge, never when copying into the MAD history.
+		const bool field = merge && src->GetSize2().y * 2 == dst->GetSize2().y;
+		const int h = field ? dst->GetSize2().y : std::min(src->GetSize2().y, dst->GetSize2().y);
 		if (w <= 0 || h <= 0)
 			return;
 		for (int y = 0; y < h; y++)
 		{
 			std::memcpy(dst->m_data.data() + static_cast<size_t>(y) * dst->m_pitch,
-				src->m_data.data() + static_cast<size_t>(y) * src->m_pitch,
+				src->m_data.data() + static_cast<size_t>(field ? y / 2 : y) * src->m_pitch,
 				static_cast<size_t>(w) * 4);
 		}
 	}
@@ -232,8 +235,10 @@ public:
 		if (sTex && dTex)
 			cpu_blit(sTex, dTex);
 	}
-	void DoFXAA(GSTexture*, GSTexture*) override {}
-	void DoShadeBoost(GSTexture*, GSTexture*, const float[4]) override {}
+	// The base pipeline switches to the destination after every pass.
+	// Preserve the frame when the CPU device has no shader for that pass.
+	void DoFXAA(GSTexture* src, GSTexture* dst) override { cpu_blit(src, dst); }
+	void DoShadeBoost(GSTexture* src, GSTexture* dst, const float[4]) override { cpu_blit(src, dst); }
 	bool DoCAS(GSTexture*, GSTexture*, bool, const std::array<u32, NUM_CAS_CONSTANTS>&) override { return false; }
 	void DoStretchRect(GSTexture*, const GSVector4&, GSTexture*, const GSVector4&, ShaderConvertSelector, Filter) override {}
 	void UpdateCLUTTexture(GSTexture*, float, u32, u32, GSTexture*, u32, u32) override {}

@@ -206,3 +206,26 @@ With shadPS4 `11557f2` on macOS, both the 00.10 and 00.11 console stages were re
 The final ELF comparison used `612b0fd` and `131665c`. With 1,441,856 instructions per sample, the median of five process medians was 18,575 µs before and 13,519 µs after restricting the stdout flush to the BIOS trace. All ten buffers had SHA-256 `c56326175a2f292ab3515cc08eb059450c61b34b18dbcfc2763b91e9e2caec5a`. An earlier in-memory prototype produced noisy timings during concurrent video work. Repeat measurements on a quiet machine. Neither the absolute time nor the percentage predicts PS4 game FPS.
 
 Lab 00.11 also transfers frame ownership to the web worker before RGB packing. A full-size capture test checks every channel against the original byte representation. GPU readback, end-to-end latency and frame pacing still need a console.
+
+## Booting a PS2 disc inside shadPS4
+
+Use `shad-game` for full VM tests. It links Caliza with a separate PS4 entry point, starts the EE, IOP, VUs, CDVD, pad, SPU2 and software GS, and submits linear 640×480 VideoOut buffers. The host captures the GS output at its original resolution before display scaling. The interpreter build uses writable scratch memory for startup and skips the executable-memory probe. It bypasses the console shell, system diagnostics and bundled startup modules. Nothing is installed on a console.
+
+On the build Mac use the same PGS_SRC and CALIZA_PGS_COMMIT exports as above. Set BIOS and DISC to your own local files. The runner uses Python 3 and the official shadPS4 executable described above.
+
+```sh
+bash ps4/build-ps4-mac-arm64.sh shad-game
+python3 ps4/tools/shad_game.py --bios "$BIOS" --disc "$DISC"
+```
+
+The default run stops at 600 GS presentations or 600 seconds. Adjust with `--frames` and `--timeout`. The inputs are a standalone CHD, ISO or single-track BIN and a 4 or 8 MiB BIOS dump. Only the CHD and raw BIN paths have been exercised with Rumble Racing. Use `--press 180:191:cross --press 270:281:start` for inclusive intervals in presentation order. Intervals can overlap. Use `--no-video` to skip VideoOut updates while retaining captures. shadPS4 can still open a window.
+
+To replay the one-player race test with Rumble Racing PAL (SLES-50120, CRC A9908033), run the following command. The script presses Cross and Start through the menus and holds Cross from presentation 1960 through 2680. Input timing can vary with loading and game version.
+
+```sh
+python3 ps4/tools/shad_game.py --bios "$BIOS" --disc "$DISC" --rumble
+```
+
+Each launch creates a disposable portable profile, copies the eboot and resources, and uses private copies of the disc and BIOS. The runner tries a copy-on-write clone on macOS, checks for room before a full copy and keeps a 512 MiB reserve. Memory cards and settings are discarded on exit. Use trusted executable builds only. The runner prints the private output directory under `~/ps4-build-work/caliza-shad-game/runs`. It streams guest markers and writes `shad.log`, the input schedule, a boot trace, PNGs every 30 presentations and a final JSON report. Use `--every` for a different interval. Keep the output private.
+
+Boot verification requires a clean exit, complete guest markers, a nonzero disc CRC matching the executing ELF, at least one non-uniform RGB image and all requested captures. It checks VSync progress between samples and confirmed flips when video is enabled. Inspect the images for gameplay. A menu can satisfy the boot check. The first successful race reached the countdown, accelerated from rest and passed another car. This exercises the CPU renderer. It does not measure native PS4 performance, validate paraLLEl-GS or certify other games.

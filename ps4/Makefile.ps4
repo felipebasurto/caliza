@@ -406,6 +406,8 @@ CALIZA_CORE_SRCS += $(PCSX2)/caliza/core/lab.cpp
 endif
 ifeq ($(SHAD_TEST),1)
 CALIZA_CORE_SRCS += $(PCSX2)/ps4/tests/shad_ee.cpp
+else ifeq ($(SHAD_TEST),2)
+CALIZA_CORE_SRCS += $(PCSX2)/ps4/tests/shad_game.cpp
 endif
 CALIZA_NATIVE_SRCS := $(PCSX2)/caliza/native/draw_list.cpp $(PCSX2)/caliza/native/procedural_covers.cpp \
   $(PCSX2)/caliza/native/estratos_scene.cpp $(PCSX2)/caliza/native/vk2d_renderer.cpp \
@@ -538,6 +540,14 @@ OBJS := $(patsubst $(PCSX2)/%.cpp,$(OBJDIR)/%.o,$(filter %.cpp,$(SRCS))) \
   $(MAIN_OBJ)
 ifeq ($(PGS),1)
 OBJS += $(PGS_OBJ)
+endif
+
+# Keep interpreter-only memory allocation out of normal and Lab packages.
+ifeq ($(SHAD_TEST),2)
+OBJS := $(subst $(OBJDIR)/pcsx2/Memory.o,$(OBJDIR)/shad/Memory.o,$(OBJS))
+$(OBJDIR)/shad/Memory.o: $(PCSX2)/pcsx2/Memory.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DCALIZA_SHAD_GAME -c $< -o $@
 endif
 
 # Make does not rebuild objects when only their command-line flags change. This stamp does it for the two compile

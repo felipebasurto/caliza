@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PCSX2 PS4 port (AI-assisted): compile (Makefile.ps4), link (link/CMakeLists.txt) and package PCSX2 for the PS4.
-#   ps4/build-ps4.sh [imports|package|upload]
+#   ps4/build-ps4.sh [imports|package|upload|shad-test|shad-game]
+#     shad-test / shad-game: build a standalone test eboot for shadPS4
 #     imports: after the link, list the imported names no PS4 system library provides (PS5-only calls)
 #     package: also make the pkg (ZERU00001) in ~/pcsx2ps4-build/out
 #     upload:  package, then put the pkg in the console's /data/pkg over FTP (PS4_HOST, PS4_FTP_PORT)
@@ -16,8 +17,9 @@ OPENORBIS="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
 mode="${1:-}"
 case "$mode" in
     ""|imports|package|upload) shad=0 ;;
+    shad-game) shad=2; export CALIZA_LAB=1 ;;
     shad-test) shad=1; export CALIZA_LAB=1 ;;
-    *) echo "usage: bash ps4/build-ps4.sh [imports|package|upload|shad-test]" >&2; exit 2 ;;
+    *) echo "usage: bash ps4/build-ps4.sh [imports|package|upload|shad-test|shad-game]" >&2; exit 2 ;;
 esac
 
 # Performance experiment knobs. The environment is the interface, as with ORBIS_ORDER on PS5SX2's link scripts.
@@ -202,11 +204,13 @@ grep -E "error|Failed|missing" "$PSB/link.log" | grep -v "no version information
     echo "[build-ps4] oelf segments: 1 RW LOAD, SCE_RELRO present"
 }
 echo "[build-ps4] eboot: $eboot ($(du -h "$eboot" | cut -f1))"
-if [ "$mode" = shad-test ]; then
-    out="${CALIZA_PS4_PKG_DIR:-$PSB/out}/ee-test"
+if [ "$shad" != 0 ]; then
+    kind=ee-test
+    if [ "$shad" = 2 ]; then kind=game; fi
+    out="${CALIZA_PS4_PKG_DIR:-$PSB/out}/$kind"
     mkdir -p "$out"
     cp "$eboot" "$out/eboot.bin"
-    echo "[build-ps4] shadPS4 interpreter test only: $out/eboot.bin"
+    echo "[build-ps4] shadPS4 $kind only: $out/eboot.bin"
     exit 0
 fi
 
