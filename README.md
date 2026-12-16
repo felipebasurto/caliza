@@ -21,6 +21,7 @@ Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on fi
 | The Warriors | [19.08](screenshots/SLES-53443/lab13-vk.png) | [19.61](screenshots/SLES-53443/lab13-pg.png) | 39.07 | 39.17 | Quick Rumble. The first Vulkan capture failed, then six frames showed the fight. Similar emulation speed, different fighter positions. |
 | God of War II · EE −1, skip 1 | [26.37](screenshots/SCES-54206/lab13-vk-tuned.png) | [28.91](screenshots/SCES-54206/lab13-pg-tuned.png) | 29.28 | 27.31 | Arena combat. Higher VSync rate than stock on both. Green first capture persists. Neither reached full PAL speed. |
 | God of War · EE −1, skip 1 | [43.37](screenshots/SCES-53133/lab13-vk-tuned.png) | [42.88](screenshots/SCES-53133/lab13-pg-tuned.png) | 42.88 | 42.35 | Ship combat. No benefit over the original CPU settings in this replay. Keep the standard rate. |
+| Need for Speed: Underground 2 · EE −1, skip 1 | [13.07](screenshots/SLES-52725/lab13-vk-tuned.png) | [16.29](screenshots/SLES-52725/lab13-pg-tuned.png) | 30.08 | 17.08 | The race advanced faster on Vulkan, but movement remained choppy. paraLLEl-GS displayed more frames while progressing more slowly. |
 
 [Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup except for Rumble Racing, which uses 7 seconds on the starting straight before the car leaves the road. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
 
