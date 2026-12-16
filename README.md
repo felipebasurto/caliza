@@ -2,6 +2,20 @@
 
 [Search the full test log](tests.csv) · [Frame timings](timings.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
+
+
+## Vulkan and paraLLEl-GS on PS4 · Lab 00.13
+
+Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on firmware 14.00. Click an FPS value for its original screenshot. The last two numbers measure emulation speed, with 50 VSync/s as the PAL target.
+
+| Game | Vulkan FPS | paraLLEl-GS FPS | Vulkan VSync/s | paraLLEl-GS VSync/s | Scene and visual check |
+|---|---:|---:|---:|---:|---|
+| God of War | [44.44](screenshots/SCES-53133/lab13-vk.png) | [44.09](screenshots/SCES-53133/lab13-pg.png) | 43.92 | 43.16 | Ship combat. Both show the HUD, enemies and blade strikes. Close result. |
+
+[Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
+
+Lab 00.13 · `11a5775` · PKG SHA-256 `f1991d2afa613f6d828f7a345785e881185a311055a4f1d80852bfa0f608b1e2`
+
 ## On the console · 16 December 2026
 
 Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.

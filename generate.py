@@ -12,12 +12,38 @@ lines = ["""# Caliza · PS2 games on PS4
 
 [Search the full test log](tests.csv) · [Frame timings](timings.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
-## On the console · 16 December 2026
+"""]
+with (root / "renderers.csv").open(newline="", encoding="utf-8") as stream:
+    comparisons = list(csv.DictReader(stream))
+lines.append("""
+## Vulkan and paraLLEl-GS on PS4 · Lab 00.13
+
+Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on firmware 14.00. Click an FPS value for its original screenshot. The last two numbers measure emulation speed, with 50 VSync/s as the PAL target.
+
+| Game | Vulkan FPS | paraLLEl-GS FPS | Vulkan VSync/s | paraLLEl-GS VSync/s | Scene and visual check |
+|---|---:|---:|---:|---:|---|""")
+for i in range(0, len(comparisons), 2):
+    a, b = comparisons[i:i+2]
+    if (a['Renderer'], b['Renderer']) != ('vk', 'pg') or any(a[k] != b[k] for k in ('Game','Serial','EE rate','EE skip','MTVU','Notes')):
+        raise ValueError('Mismatched renderer pair')
+    for r in (a, b):
+        fps = int(r['Presents']) * 1000 / int(r['Window ms'])
+        vs = 200 / (float(r['VSync 240 time']) - float(r['VSync 40 time']))
+        if abs(fps - float(r['Presented FPS'])) > .0051 or abs(vs - float(r['VSync/s'])) > .0051 or not (root / r['Capture']).is_file():
+            raise ValueError(r['Game'])
+    lines.append(f"| {a['Game']} | [{a['Presented FPS']}]({a['Capture']}) | [{b['Presented FPS']}]({b['Capture']}) | {a['VSync/s']} | {b['VSync/s']} | {a['Notes']} |")
+lines.append("""
+[Renderer measurements](renderers.csv) · Display FPS covers 14–18 seconds after startup. VSync/s uses emulated intervals 40–240 after restore, interpolated from counter samples. These short runs can diverge under timed input. Treat close results as ties. Audio and long sessions remain unchecked.
+
+Lab 00.13 · `11a5775` · PKG SHA-256 `f1991d2afa613f6d828f7a345785e881185a311055a4f1d80852bfa0f608b1e2`
+""")
+
+lines.append("""## On the console · 16 December 2026
 
 Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
-|---|---|---:|---|---|"""]
+|---|---|---:|---|---|""")
 for row in rows:
     if None in row or any(v is None or '|' in v or '\n' in v for v in row.values()):
         raise ValueError(f"Check row {row}")
