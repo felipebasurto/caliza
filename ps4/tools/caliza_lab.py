@@ -2,6 +2,7 @@
 """Deploy Caliza Lab through Lodestar and run repeatable PS4 tests on a trusted LAN."""
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import codecs
 import ftplib
 import hashlib
 import http.client
@@ -17,9 +18,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
+LOGS = {"boot": "boot.log", "emu": "emulog.txt", "stderr": "stderr.log"}
+CONTROL = ("pad", "frame", "save", "load", "return")
 TITLE = "ZERU00001"
 CONTENT = "IV0000-ZERU00001_00-CALIZA0000000000"
 HOME = Path.home() / "ps4-build-work"
@@ -128,6 +132,46 @@ def pair(host, keyfile):
             client.retrbinary("RETR key", remote.write)
         if not secrets.compare_digest(remote.getvalue(), key):
             raise LabError("PS4 already paired with another key. No replacement attempted.")
+
+
+def validate_card(data):
+    if len(data) not in (8 * 2048 * 528, 16 * 2048 * 528) or not data.startswith(b"Sony PS2 Memory Card Format "):
+        raise LabError("expected a formatted 8 or 16 MiB PS2 card with ECC")
+
+
+def read_card(client, name):
+    buf = io.BytesIO()
+
+    def receive(chunk):
+        if buf.tell() + len(chunk) > 16 * 2048 * 528:
+            raise LabError("unexpected card size")
+        buf.write(chunk)
+
+    client.retrbinary("RETR " + name, receive, blocksize=131072)
+    data = buf.getvalue()
+    validate_card(data)
+    return data
+
+
+def seed_card(host, run, path):
+    with path.open("rb") as f:
+        data = f.read(16 * 2048 * 528 + 1)
+    validate_card(data)
+    with ftp(host) as client:
+        client.cwd("/data/caliza/lab")
+        try:
+            client.cwd("cards")
+        except ftplib.error_perm:
+            client.mkd("cards")
+            client.cwd("cards")
+        # Never replace Mcd001.ps2. Each launch gets a new random name.
+        name = run + ".ps2"
+        if name in {Path(p).name for p in client.nlst()}:
+            raise LabError("test card already exists")
+        client.storbinary("STOR " + name, io.BytesIO(data), blocksize=131072)
+        if read_card(client, name) != data:
+            raise LabError("test card readback mismatch")
+    return hashlib.sha256(data).hexdigest()
 
 
 def png(ppm):
@@ -288,12 +332,136 @@ class Console:
             return {"file": path.name, "dark": dark, "sha256": hashlib.sha256(image).hexdigest()}
         raise LabError("frame timeout")
 
+    def checkpoint(self, action, slot):
+        job = self.api(action, str(slot))
+        if job.get("accepted") is not True or not job.get("id"):
+            raise LabError(f"{action} not queued")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            time.sleep(.15)
+            state = self.api("checkpoint")
+            if state["id"] != job["id"]:
+                raise LabError("checkpoint request changed")
+            if state["pending"] is False:
+                if state["error"]:
+                    raise LabError(state["error"])
+                return {"action": action, "slot": slot, "id": job["id"]}
+        raise LabError("checkpoint completion unconfirmed")
+
+    def log_chunk(self, source, offset):
+        data = self.api(f"logs?source={source}&offset={offset}", raw=True)
+        header, sep, payload = data.partition(b"\n")
+        if not sep or not re.fullmatch(rb"[0-9]+ [0-9]+", header):
+            raise LabError("invalid log header")
+        start, size = map(int, header.split())
+        if start != (offset if offset <= size else 0) or len(payload) != min(32768, size - start):
+            raise LabError("invalid log range")
+        return start, size, payload
+
+    def follow(self, stop, folder=None, live=True, once=False):
+        offsets = dict.fromkeys(LOGS, 0)
+        decoders = {key: codecs.getincrementaldecoder("utf-8")("replace") for key in offsets}
+        limits = {}
+        # Poll in round-robin order so a verbose renderer cannot starve the other files.
+        while True:
+            final = stop.is_set()
+            backlog = False
+            for source, offset in offsets.items():
+                if once and source in limits and offset >= limits[source]:
+                    continue
+                for attempt in range(3):
+                    try:
+                        start, size, chunk = self.log_chunk(source, offset)
+                        break
+                    except (OSError, http.client.HTTPException):
+                        if attempt == 2 or stop.wait(.2):
+                            raise
+                if once:
+                    size = limits[source] = min(size, limits.get(source, size))
+                    chunk = chunk[:max(0, size - start)]
+                if start < offset:
+                    decoders[source].reset()
+                    if live:
+                        print(f"[{source}] log restarted", flush=True)
+                if chunk:
+                    if folder:
+                        with (folder / LOGS[source]).open("ab") as out:
+                            out.write(chunk)
+                    if live:
+                        text = decoders[source].decode(chunk)
+                        # Avoid forwarding terminal escape sequences from game metadata.
+                        text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
+                        if text:
+                            print(f"[{source}] {text}", end="" if text.endswith("\n") else "\n", flush=True)
+                offsets[source] = start + len(chunk)
+                backlog |= offsets[source] < size
+            if final:
+                if backlog:
+                    raise LabError("logs incomplete at end of run")
+                return
+            if not backlog:
+                if once:
+                    return
+                stop.wait(.35)
+
+    def record_logs(self, stop, folder, result):
+        try:
+            self.follow(stop, folder, self.args.live)
+        except (LabError, OSError, ValueError, http.client.HTTPException) as error:
+            result["log_error"] = str(error)
+
+    def send_launch(self, game, result):
+        if self.args.card:
+            result["card_sha256"] = seed_card(self.host, self.run, self.args.card)
+            result["card_run"] = self.run
+            self.send("launch-card", game["id"])
+        else:
+            self.send("launch", game["id"])
+
+    def launch(self, game, build):
+        self.run = secrets.token_hex(32)
+        result = {}
+        self.send_launch(game, result)
+        deadline = time.monotonic() + self.args.boot_timeout
+        while time.monotonic() < deadline:
+            s = self.status(build)
+            if s["session"] != self.session or s["run"] != self.run:
+                raise LabError(s["failure"] or "session or launch changed")
+            if s["owned"] and s["mode"] == "game" and s["vm_running"] and s["elf_crc"] != "00000000":
+                if self.args.crc and self.args.crc != s["elf_crc"]:
+                    raise LabError("unexpected game executable")
+                return dict(s, **result)
+            time.sleep(.25)
+        raise LabError("game boot timeout")
+
+    def control(self, build):
+        args = self.args
+        s = self.status(build)
+        if not s["owned"] or s["run"] != args.run_id:
+            raise LabError("this game does not belong to the requested Lab run")
+        self.session, self.run = s["session"], s["run"]
+        if args.action == "return":
+            self.send("return", "return-to-library")
+            return self.wait_menu(build, self.session)
+        if not s["vm_running"] or s["mode"] != "game" or s["elf_crc"] == "00000000":
+            raise LabError("game is not running")
+        if args.action == "pad":
+            body = script([dict(at=0, buttons=args.buttons, sticks=args.sticks, ms=args.ms)])[0][1]
+            self.send("pad", body)
+            return {"sent": body}
+        if args.action == "frame":
+            args.out.mkdir(parents=True, mode=0o700, exist_ok=True)
+            path = args.out / f"frame-{time.time_ns()}.png"
+            return dict(self.capture(path), path=str(path.resolve()))
+        return self.checkpoint(args.action, args.slot)
+
     def observe(self, build, steps, result, folder):
         start = time.monotonic()
         baseline = previous = None
         next_step = 0
         next_frame = 0
-        while time.monotonic() - start < self.args.boot_timeout + self.args.duration:
+        deadline = start + self.args.boot_timeout + self.args.duration
+        while time.monotonic() < deadline:
             s = self.status(build)
             now = time.monotonic()
             result["samples"].append(dict(s, seconds=round(now - start, 3)))
@@ -308,6 +476,11 @@ class Console:
                 continue
             if not re.fullmatch("[0-9A-F]{8}", s["elf_crc"]) or (self.args.crc and self.args.crc != s["elf_crc"]):
                 raise LabError("unexpected game executable")
+            if self.args.load_slot and "loaded" not in result:
+                result["loaded"] = self.checkpoint("load", self.args.load_slot)
+                # Re-sample the live VM before starting the timer or sending any input.
+                deadline += time.monotonic() - now
+                continue
             if previous:
                 if (previous["elf_crc"], previous["game_sequence"]) != (s["elf_crc"], s["game_sequence"]):
                     raise LabError("game or ELF changed during test")
@@ -342,6 +515,8 @@ class Console:
                 result["counter_hz"] = round((s["frames"] - baseline[1]) / (now - baseline[0]), 2)
                 if next_step != len(steps):
                     raise LabError("script not completed")
+                if self.args.save_slot:
+                    result["saved"] = self.checkpoint("save", self.args.save_slot)
                 if result["images"] and all(f["dark"] for f in result["images"]):
                     return "dark_samples"
                 if len(result["images"]) > 1 and len({f["sha256"] for f in result["images"]}) == 1:
@@ -363,12 +538,18 @@ class Console:
         self.run = secrets.token_hex(32)
         result = {"build": build, "game": game, "verdict": "inconclusive", "samples": [], "inputs": [], "images": []}
         folder.mkdir(mode=0o700)
+        stop = threading.Event()
+        logger = threading.Thread(target=self.record_logs, args=(stop, folder, result), daemon=True)
         try:
-            self.send("launch", game["id"])
+            self.send_launch(game, result)
+            logger.start()
             result["verdict"] = self.observe(build, steps, result, folder)
-        except (LabError, OSError, http.client.HTTPException, ValueError, KeyError) as error:
+        except (LabError, *ftplib.all_errors, http.client.HTTPException, ValueError, KeyError) as error:
             result["error"] = str(error)
         finally:
+            stop.set()
+            if logger.ident is not None:
+                logger.join()
             save(folder / "result.json", result)
             try:
                 current = self.status(build)
@@ -401,7 +582,8 @@ def save(path, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=address)
-    parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby"])
+    parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby",
+                                           "logs", "launch", "pull-card", *CONTROL])
     parser.add_argument("--pkg", type=Path, default=DEFAULT_PKG)
     parser.add_argument("--key", type=Path)
     parser.add_argument("--port", type=int, default=8844)
@@ -410,6 +592,16 @@ def main():
     parser.add_argument("--boot-timeout", type=int, default=90)
     parser.add_argument("--duration", type=int, default=60)
     parser.add_argument("--capture", type=int, default=0, help="sample the GS every N seconds (0 disables readbacks)")
+    parser.add_argument("--card", type=Path, help="use a fresh copy of this PS2 card in slot 1 for a single launch")
+    parser.add_argument("--live", action="store_true", help="also print logs during a batch")
+    parser.add_argument("--once", action="store_true", help="read available logs and exit")
+    parser.add_argument("--run-id", help="run returned by launch, required for interactive game control")
+    parser.add_argument("--buttons", nargs="+", choices=BUTTONS, default=[])
+    parser.add_argument("--sticks", nargs=4, type=int, default=[128] * 4)
+    parser.add_argument("--ms", type=int, default=120)
+    parser.add_argument("--slot", type=int, choices=range(2, 10))
+    parser.add_argument("--save-slot", type=int, choices=range(2, 10), help="save a new checkpoint at the end of one test")
+    parser.add_argument("--load-slot", type=int, choices=range(2, 10), help="restore before starting one test")
     parser.add_argument("--script", type=Path)
     parser.add_argument("--crc", type=str.upper)
     parser.add_argument("--out", type=Path, default=HOME / "caliza-lab-runs")
@@ -422,6 +614,17 @@ def main():
         parser.error("invalid timeout, duration, capture interval or port")
     if args.action in ("run", "cycle") and not (args.game or args.all):
         parser.error("select --game SERIAL or --all")
+    if args.card and (args.action not in ("run", "cycle", "launch") or len(args.game or []) != 1):
+        parser.error("--card requires one game with run, cycle or launch")
+    if (args.action in CONTROL or args.run_id is not None) and not re.fullmatch("[a-f0-9]{64}", args.run_id or ""):
+        parser.error("use --run-id from launch or status")
+    if args.action in ("save", "load") and not args.slot:
+        parser.error("specify --slot 2..9")
+    if args.action == "launch" and len(args.game or []) != 1:
+        parser.error("launch requires one --game")
+    if (args.save_slot or args.load_slot) and (len(args.game or []) != 1 or args.action not in ("run", "cycle")
+                                               or args.save_slot == args.load_slot):
+        parser.error("checkpoint options require run/cycle, one game and distinct slots")
     if args.crc and (not args.game or len(args.game) != 1 or not re.fullmatch("[0-9A-F]{8}", args.crc)
                      or args.crc == "00000000"):
         parser.error("--crc requires one game and a nonzero 8-digit hexadecimal CRC")
@@ -437,8 +640,30 @@ def main():
     if args.action == "status":
         print(json.dumps(console.status(), indent=2))
         return 0
+    if args.action == "logs":
+        s = console.status()
+        console.session, console.run = s["session"], s["run"]
+        try:
+            console.follow(threading.Event(), once=args.once)
+        except KeyboardInterrupt:
+            pass
+        return 0
     meta, data = package(args.pkg)
     build = meta["build"]
+    if args.action == "pull-card":
+        console.wait_menu(build, timeout=5)
+        with ftp(args.host) as client:
+            client.cwd("/data/caliza/lab/cards")
+            data = read_card(client, (args.run_id or "Mcd001") + ".ps2")
+        console.wait_menu(build, timeout=5)
+        args.out.mkdir(parents=True, mode=0o700, exist_ok=True)
+        path = Path(tempfile.mkdtemp(prefix="card-", dir=args.out)) / "slot1.ps2"
+        path.write_bytes(data)
+        print(json.dumps({"path": str(path.resolve()), "sha256": hashlib.sha256(data).hexdigest()}))
+        return 0
+    if args.action in CONTROL:
+        print(json.dumps(console.control(build), indent=2))
+        return 0
     if args.action == "standby":
         console.wait_menu(build, timeout=5)
         console.wake("standby")
@@ -465,6 +690,9 @@ def main():
                 raise LabError(f"unknown or ambiguous game {wanted!r}, use list and the exact id")
             selected.append(matches[0])
         games = selected
+    if args.action == "launch":
+        print(json.dumps(console.launch(games[0], build), indent=2))
+        return 0
     args.out.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="batch-", dir=args.out))
     print("Private evidence:", root, flush=True)
@@ -473,10 +701,12 @@ def main():
         result = console.test(game, build, steps, root / f"{i:04d}")
         summary.append({k: v for k, v in result.items() if k != "samples"})
         save(root / "summary.json", summary)
-        print(game["title"], result["verdict"], result.get("error", ""), result.get("recovery_error", ""), flush=True)
+        print(game["title"], result["verdict"],
+              *(result[k] for k in ("error", "recovery_error", "image_error", "log_error") if k in result), flush=True)
         if not result["library_ready"]:
             break
-    return int(any(r["verdict"] != "boot_progress" or not r["library_ready"] or "image_error" in r for r in summary))
+    return int(any(r["verdict"] != "boot_progress" or not r["library_ready"] or "image_error" in r or "log_error" in r
+                   for r in summary))
 
 
 if __name__ == "__main__":

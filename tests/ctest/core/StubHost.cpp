@@ -4,6 +4,7 @@
 
 #ifdef CALIZA_LAB
 #include "caliza/core/lab.h"
+#include "pcsx2/Config.h"
 #endif
 #include "pcsx2/Achievements.h"
 #include "pcsx2/CDVD/CDVD.h"
@@ -278,6 +279,33 @@ void OrbisEEProfStart(); // vk-285-8 (the port's orbis_eeprof.cpp): once, on thi
 void OrbisWidescreenTick(); // vk-285-12 (pcsx2/OrbisWidescreen.cpp)
 #endif
 void OrbisKbdMousePump(); // vk-285-72 (the port's ProsperoKbdMouse.cpp)
+#ifdef CALIZA_LAB
+// Same CPU-thread vsync boundary and synchronous streaming writer as the pad hotkeys.
+static std::string RunLabCheckpoint(const caliza::lab::Checkpoint& job)
+{
+	const std::string serial = VMManager::GetDiscSerial();
+	const u32 crc = VMManager::GetDiscCRC();
+	if (VMManager::GetState() != VMState::Running || !VMManager::GetCurrentCRC() || !crc ||
+		serial.empty() || serial.find_first_of("/\\") != std::string::npos ||
+		EmuFolders::Savestates != "/data/caliza/lab/states")
+		return "Lab game or state directory is not ready";
+	if (job.save)
+	{
+		if (VMManager::HasSaveStateInSlot(serial.c_str(), crc, job.slot))
+			return "Checkpoint already exists, choose another slot";
+		std::string error;
+		VMManager::SaveStateToSlot(job.slot, false, [&error](const std::string& reason) { error = reason; });
+		if (error.empty() && !VMManager::HasSaveStateInSlot(serial.c_str(), crc, job.slot))
+			return "Checkpoint file missing after save";
+		return error;
+	}
+	Error error;
+	if (!VMManager::LoadStateFromSlot(job.slot, false, &error))
+		return error.GetDescription().empty() ? "Checkpoint load failed" : error.GetDescription();
+	return {};
+}
+#endif
+
 void Host::PumpMessagesOnCPUThread()
 {
 #ifdef CALIZA_LAB
@@ -324,6 +352,15 @@ void Host::PumpMessagesOnCPUThread()
 			break;
 		}
 	}
+#ifdef CALIZA_LAB
+	caliza::lab::Checkpoint job;
+	if (!pending && caliza::lab::Instance().TakeCheckpoint(job))
+	{
+		const auto error = RunLabCheckpoint(job);
+		std::printf("[lab] %s slot %d: %s\n", job.save ? "save" : "load", job.slot, error.empty() ? "ok" : error.c_str());
+		caliza::lab::Instance().FinishCheckpoint(error);
+	}
+#endif
 	if (req == 1)
 	{
 		bool failed = false;

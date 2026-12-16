@@ -2132,8 +2132,10 @@ std::string Pcsx2Config::FullpathToBios() const
 std::string Pcsx2Config::FullpathToMcd(uint slot) const
 {
 #ifdef CALIZA_LAB
-	if (caliza::lab::Instance().Owned())
-		return Path::Combine("/data/caliza/lab/cards", FileMcd_GetDefaultName(slot));
+	auto& lab = caliza::lab::Instance();
+	if (lab.Owned())
+		return Path::Combine("/data/caliza/lab/cards",
+			slot == 0 && lab.Seeded() ? lab.Run() + ".ps2" : FileMcd_GetDefaultName(slot));
 #endif
 	return Path::Combine(EmuFolders::MemoryCards, Mcd[slot].Filename);
 }

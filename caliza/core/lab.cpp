@@ -53,7 +53,7 @@ bool Controller::Catalog(Snapshot& snapshot)
 	return true;
 }
 
-bool Controller::Launch(const std::string& id, const std::string& run)
+bool Controller::Launch(const std::string& id, const std::string& run, bool seeded)
 {
 	std::lock_guard lock(m_mutex);
 	if (!m_menu || m_command || m_exit || !ValidKey(run) || id.empty())
@@ -70,6 +70,7 @@ bool Controller::Launch(const std::string& id, const std::string& run)
 	if (!m_command)
 		return false;
 	m_run = run;
+	m_seeded = seeded;
 	m_error.clear();
 	return true;
 }
@@ -95,7 +96,7 @@ std::string Controller::Failure()
 bool Controller::Return(const std::string& run)
 {
 	std::lock_guard lock(m_mutex);
-	if (!m_owned || m_stopping || m_run != run)
+	if (!m_owned || m_stopping || m_checkpoint.pending || m_run != run)
 		return false;
 	m_release = {};
 	m_stopping = true;
@@ -121,7 +122,7 @@ bool Controller::Press(const std::string& run, const std::string& body)
 		std::any_of(fields + 1, fields + 5, [](unsigned f) { return f > 255; }))
 		return false;
 	std::lock_guard lock(m_mutex);
-	if (!m_owned || m_stopping || m_run != run)
+	if (!m_owned || m_stopping || m_checkpoint.pending || m_run != run)
 		return false;
 	m_pad = {fields[0], uint8_t(fields[1]), uint8_t(fields[2]), uint8_t(fields[3]), uint8_t(fields[4])};
 	m_release = Clock::now() + std::chrono::milliseconds(fields[5]);
@@ -139,10 +140,45 @@ bool Controller::ReadPad(Pad& pad)
 	return true;
 }
 
+uint32_t Controller::RequestCheckpoint(const std::string& run, bool save, const std::string& slot)
+{
+	std::lock_guard lock(m_mutex);
+	if (!m_owned || m_stopping || m_run != run || m_checkpoint.pending || m_pending ||
+		slot.size() != 1 || slot[0] < '2' || slot[0] > '9')
+		return 0;
+	m_release = {};
+	m_frame.clear();
+	m_checkpoint = {m_checkpoint.id + 1, slot[0] - '0', save, true, {}};
+	m_queued = true;
+	return m_checkpoint.id;
+}
+
+bool Controller::TakeCheckpoint(Checkpoint& job)
+{
+	if (!m_queued.load() || !m_queued.exchange(false))
+		return false;
+	std::lock_guard lock(m_mutex);
+	job = m_checkpoint;
+	return true;
+}
+
+void Controller::FinishCheckpoint(const std::string& error)
+{
+	std::lock_guard lock(m_mutex);
+	m_checkpoint.error = error;
+	m_checkpoint.pending = false;
+}
+
+Checkpoint Controller::LastCheckpoint()
+{
+	std::lock_guard lock(m_mutex);
+	return m_checkpoint;
+}
+
 bool Controller::RequestFrame(const std::string& run)
 {
 	std::lock_guard lock(m_mutex);
-	if (!m_owned || m_stopping || m_run != run || m_pending)
+	if (!m_owned || m_stopping || m_checkpoint.pending || m_run != run || m_pending)
 		return false;
 	m_frame.clear();
 	m_pending = true;

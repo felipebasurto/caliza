@@ -638,10 +638,6 @@ void GSvsync(u32 field, bool registers_written)
 	if (g_pgs_renderer)
 	{
 		g_pgs_renderer->VSync(field, registers_written);
-#ifdef CALIZA_LAB
-		if (caliza::lab::Instance().TakeRequest())
-			caliza::lab::Instance().PublishFrame(0, 0, {});
-#endif
 		return;
 	}
 #endif

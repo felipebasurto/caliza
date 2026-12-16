@@ -16,6 +16,14 @@ struct Pad
 	uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
 };
 
+struct Checkpoint
+{
+	uint32_t id = 0;
+	int slot = 0;
+	bool save = false, pending = false;
+	std::string error;
+};
+
 class Controller
 {
 public:
@@ -24,7 +32,8 @@ public:
 	void Event(const CommandEvent& event);
 	void Detach(const ConsoleLaunchRequest& launch);
 	bool Catalog(Snapshot& snapshot);
-	bool Launch(const std::string& id, const std::string& run);
+	bool Launch(const std::string& id, const std::string& run, bool seeded = false);
+	bool Seeded() const { return Owned() && m_seeded; }
 	bool ExitMenu();
 	bool Exiting() const { return m_exit.load(); }
 	bool Owned() const { return m_owned.load(); }
@@ -34,6 +43,10 @@ public:
 	bool TakeReturn() { return m_return.exchange(false); }
 	bool Press(const std::string& run, const std::string& body);
 	bool ReadPad(Pad& pad);
+	uint32_t RequestCheckpoint(const std::string& run, bool save, const std::string& slot);
+	bool TakeCheckpoint(Checkpoint& job);
+	void FinishCheckpoint(const std::string& error);
+	Checkpoint LastCheckpoint();
 	bool RequestFrame(const std::string& run);
 	bool TakeRequest() { return m_capture.exchange(false); }
 	void PublishFrame(uint32_t width, uint32_t height, const std::vector<uint32_t>& pixels);
@@ -45,6 +58,9 @@ private:
 	CommandId m_command = 0;
 	std::string m_run, m_error;
 	std::atomic<bool> m_owned{false}, m_return{false}, m_exit{false}, m_capture{false};
+	Checkpoint m_checkpoint;
+	std::atomic<bool> m_queued{false};
+	bool m_seeded = false; // immutable once m_owned is published
 	bool m_stopping = false;
 	Pad m_pad;
 	Clock::time_point m_release{};

@@ -32,6 +32,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <limits.h>
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "OrbisPaths.h" // vk-285-33 (the port's include-orbis)
 
 static constexpr int MCD_SIZE = 1024 * 8 * 16; // Legacy PSX card default size
@@ -890,6 +893,14 @@ uint FileMcd_ConvertToSlot(uint port, uint slot)
 
 void FileMcd_SetType()
 {
+#ifdef CALIZA_LAB
+	// A seeded launch uses its private copy even if the personal card is disabled.
+	if (caliza::lab::Instance().Seeded())
+	{
+		EmuConfig.Mcd[0].Enabled = true;
+		EmuConfig.Mcd[0].Filename = FileMcd_GetDefaultName(0);
+	}
+#endif
 	// detect inserted memory card types
 	for (uint slot = 0; slot < 8; ++slot)
 	{

@@ -5,6 +5,7 @@
 
 #ifdef CALIZA_LAB
 #include "caliza/core/lab.h"
+#include <charconv>
 #endif
 #include "fe_web.h"
 #include "fe_modern_controls.h"
@@ -839,6 +840,44 @@ static bool SameSite(const std::string& host, const std::string& origin, const s
 }
 
 #ifdef CALIZA_LAB
+// One bounded read per request keeps the single web worker available for input.
+// The first line is the byte position and file size. The payload is raw log data.
+static bool LabLog(const std::string& dir, const std::string& query, std::string& body)
+{
+	const auto source = QueryValue(query, "source");
+	const char* name = source == "boot" ? "/boot.log" : source == "emu" ? "/emulog.txt" :
+		source == "stderr" ? "/stderr.log" : nullptr;
+	const auto offset = QueryValue(query, "offset");
+	size_t start = 0;
+	const auto parsed = std::from_chars(offset.data(), offset.data() + offset.size(), start);
+	if (!name || dir.empty() || parsed.ec != std::errc{} || parsed.ptr != offset.data() + offset.size())
+		return false;
+	FILE* fp = std::fopen((dir + name).c_str(), "rb");
+	if (!fp)
+	{
+		if (errno != ENOENT)
+			return false;
+		body = "0 0\n";
+		return true;
+	}
+	const long size = std::fseek(fp, 0, SEEK_END) == 0 ? std::ftell(fp) : -1;
+	if (size < 0)
+	{
+		std::fclose(fp);
+		return false;
+	}
+	if (start > size_t(size))
+		start = 0;
+	const size_t count = std::min<size_t>(size_t(size) - start, 32768);
+	std::string chunk(count, '\0');
+	const bool ok = !count || (std::fseek(fp, long(start), SEEK_SET) == 0 &&
+		std::fread(chunk.data(), 1, count, fp) == count);
+	std::fclose(fp);
+	if (ok)
+		body = std::to_string(start) + " " + std::to_string(size) + "\n" + chunk;
+	return ok;
+}
+
 void WebServer::ApiLab(const Request& req, Response& res)
 {
 	// Pairing is deliberately out of band. Never echo a key in a URL, log,
@@ -863,6 +902,25 @@ void WebServer::ApiLab(const Request& req, Response& res)
 	res.body = Error("wrong session, launch or state");
 	if (req.lab_session != m_probe_session)
 		return;
+	res.cache = "no-store";
+	if (req.method == "GET" && req.path == "/api/lab/logs")
+	{
+		if ((!req.lab_run.empty() && req.lab_run != lab.Run()) || !LabLog(m_cfg.logs_dir.empty() ? m_cfg.top_dir : m_cfg.logs_dir, req.query, res.body))
+			return;
+		res.status = 200;
+		res.type = "application/octet-stream";
+		return;
+	}
+	if (req.method == "GET" && req.path == "/api/lab/checkpoint")
+	{
+		if (!lab.Owned() || req.lab_run != lab.Run())
+			return;
+		const auto job = lab.LastCheckpoint();
+		res.status = 200;
+		res.body = "{\"id\":" + std::to_string(job.id) + ",\"pending\":" + (job.pending ? "true" : "false") +
+			",\"error\":" + Json(job.error) + "}";
+		return;
+	}
 	if (req.method == "GET" && req.path == "/api/lab/games")
 	{
 		caliza::Snapshot snapshot;
@@ -905,9 +963,29 @@ void WebServer::ApiLab(const Request& req, Response& res)
 	}
 	if (req.method != "POST")
 		return;
+	if ((req.path == "/api/lab/save" || req.path == "/api/lab/load") && m_cfg.probe_running())
+	{
+		const auto id = lab.RequestCheckpoint(req.lab_run, req.path == "/api/lab/save", req.body);
+		if (id)
+		{
+			res.status = 202;
+			res.body = "{\"accepted\":true,\"id\":" + std::to_string(id) + "}";
+		}
+		return;
+	}
 	bool queued = false;
 	if (req.path == "/api/lab/launch")
 		queued = lab.Launch(req.body, req.lab_run);
+	else if (req.path == "/api/lab/launch-card" && caliza::lab::ValidKey(req.lab_run))
+	{
+		// The catalog ID stays the only request body. Never accept a card path.
+		const std::string dir = m_cfg.top_dir + "/lab/cards";
+		struct stat st{};
+		if (!lstat(dir.c_str(), &st) && S_ISDIR(st.st_mode) &&
+			!lstat((dir + "/" + req.lab_run + ".ps2").c_str(), &st) && S_ISREG(st.st_mode) &&
+			(st.st_size == 8 * 1024 * 2 * 528 || st.st_size == 16 * 1024 * 2 * 528))
+			queued = lab.Launch(req.body, req.lab_run, true);
+	}
 	else if (req.path == "/api/lab/exit" && req.body == "exit-menu")
 		queued = lab.ExitMenu();
 	else if (req.path == "/api/lab/return" && req.body == "return-to-library")

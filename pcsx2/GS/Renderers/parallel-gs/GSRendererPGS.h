@@ -82,6 +82,12 @@ private:
 	void event_swapchain_destroyed() override;
 	bool present(bool frame_is_duped);
 	Vulkan::ImageHandle fsr_render_target;
+#ifdef CALIZA_LAB
+	void capture_lab_frame();
+	Vulkan::ImageHandle lab_target;
+	Vulkan::BufferHandle lab_buffer;
+	Vulkan::Fence lab_fence;
+#endif
 #ifdef ORBIS_VULKAN
 	void prepare_pause_overlay();
 	void draw_pause_overlay(Vulkan::CommandBuffer &cmd);

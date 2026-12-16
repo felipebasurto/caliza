@@ -130,7 +130,7 @@ struct LabBackend final : caliza::Backend
 	caliza::FolderListing BrowseFolder(const std::string&, const std::string&, uint32_t, uint32_t) override { return {}; }
 };
 
-void TestLab(uint16_t port, const std::string& probe)
+void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 {
 	const std::string key(64, 'a'), run(64, 'b');
 	const auto pos = probe.find("\"session\":\"") + 11;
@@ -148,6 +148,7 @@ void TestLab(uint16_t port, const std::string& probe)
 		std::to_string(port) + "\r\n").find("403") != std::string::npos, "browser access rejected");
 	Check(HttpRequest(port, "GET", "/api/lab/games", "", auth).find("409") != std::string::npos, "stale session rejected");
 	Check(HttpRequest(port, "GET", "/api/lab/games", "", headers).find("TEST-12345") != std::string::npos, "native catalog");
+	Check(!post("launch-card", "catalog-disc"), "missing test card rejects launch");
 	Check(!post("launch", "/tmp/unlisted.iso") && post("launch", "catalog-disc") && !post("launch", "catalog-disc"),
 		"only one catalog launch");
 	Check(!post("exit", "exit-menu") && !post("return", "return-to-library"), "no exit during handoff");
@@ -155,7 +156,14 @@ void TestLab(uint16_t port, const std::string& probe)
 	event.command = 42;
 	event.status = caliza::CommandStatus::Failed;
 	lab.Event(event);
-	Check(!lab.Failure().empty() && post("launch", "catalog-disc"), "failed launch releases command");
+	const std::string cards = root + "/lab/cards", card = cards + "/" + run + ".ps2";
+	mkdir(cards.c_str(), 0700);
+	WriteFile(card, "short");
+	Check(!post("launch-card", "catalog-disc"), "short test card rejects launch");
+	truncate(card.c_str(), 8 * 1024 * 2 * 528);
+	Check(!lab.Failure().empty() && post("launch-card", "catalog-disc") && !lab.Seeded(), "card waits for matching handoff");
+	unlink(card.c_str());
+	rmdir(cards.c_str());
 	caliza::ConsoleLaunchRequest launch;
 	launch.kind = caliza::ConsoleLaunchRequest::Kind::Game;
 	launch.command = 41;
@@ -166,14 +174,38 @@ void TestLab(uint16_t port, const std::string& probe)
 	Check(!other.Owned() && !other.Return(run), "unrelated user launch stays private");
 	launch.command = 42;
 	lab.Detach(launch);
-	Check(lab.Owned() && !lab.Return(key), "return scoped to run");
+	Check(lab.Owned() && lab.Seeded() && !lab.Return(key), "return scoped to run");
 	Check(!post("pad", "1 128 128 128 128 100") && !post("pad", "8 256 128 128 128 150") &&
 		!post("pad", "8 128 128 128 128 99999") && post("pad", "8 128 0 128 128 100"), "bounded input only");
 	caliza::lab::Pad pad;
 	Check(lab.ReadPad(pad) && pad.buttons == 8 && pad.ly == 0, "input reaches pad");
 	std::this_thread::sleep_for(std::chrono::milliseconds(110));
 	Check(!lab.ReadPad(pad), "input expires without client");
-	Check(post("frame", "") && lab.TakeRequest() && !post("frame", ""), "one outstanding readback");
+	const auto get = [&](const std::string& action) {
+		return HttpRequest(port, "GET", "/api/lab/" + action, "", headers);
+	};
+	Check(get("logs?source=../lab/key&offset=0").find("409") != std::string::npos &&
+		get("logs?source=boot&offset=-1").find("409") != std::string::npos, "logs restricted to known sources and byte offsets");
+	WriteFile(root + "/boot.log", std::string(32768, 'a') + "END");
+	const auto chunk = get("logs?source=boot&offset=0");
+	Check(chunk.find("0 32771\n") != std::string::npos && chunk.find("END") == std::string::npos &&
+		get("logs?source=boot&offset=32768").find("32768 32771\nEND") != std::string::npos, "bounded incremental log reads");
+	WriteFile(root + "/boot.log", "ABC");
+	Check(get("logs?source=boot&offset=32771").find("0 3\nABC") != std::string::npos, "log truncation resets cursor");
+	unlink((root + "/boot.log").c_str());
+	caliza::lab::Checkpoint job;
+	Check(!post("save", "1") && !post("load", "10") && !post("load", "../") &&
+		!lab.RequestCheckpoint(key, true, "2"), "only private slots on the same launch");
+	Check(post("save", "2") && !post("return", "return-to-library") && !post("frame", "") &&
+		!post("load", "2") && !post("pad", "8 128 128 128 128 100") &&
+		lab.TakeCheckpoint(job) && job.id == 1 && job.slot == 2 && job.save && !lab.TakeCheckpoint(job) &&
+		get("checkpoint").find("\"pending\":true") != std::string::npos, "checkpoint serialized until CPU completion");
+	lab.FinishCheckpoint("busy card");
+	Check(get("checkpoint").find("busy card") != std::string::npos && post("load", "3") &&
+		lab.TakeCheckpoint(job) && !job.save && job.slot == 3 && job.id == 2, "checkpoint reports failures and can retry");
+	lab.FinishCheckpoint("");
+	Check(get("checkpoint").find("\"pending\":false,\"error\":\"\"") != std::string::npos, "load completed");
+	Check(post("frame", "") && lab.TakeRequest() && !post("frame", "") && !post("load", "2"), "one outstanding readback");
 	lab.PublishFrame(1, 1, {0xff332211});
 	Check(HttpRequest(port, "GET", "/api/lab/frame", "", headers).find("P6\n1 1\n255\n\x11\x22\x33") !=
 		std::string::npos, "GS sample serialized");
@@ -237,7 +269,7 @@ int main()
 	Check(menu_probe.find("\"shelf_frames\":24") != std::string::npos &&
 		menu_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "menu probe reports presentation progress without an ELF");
 #ifdef CALIZA_LAB
-	TestLab(server.Port(), menu_probe);
+	TestLab(server.Port(), menu_probe, root);
 	unlink((root + "/lab/key").c_str());
 	rmdir((root + "/lab").c_str());
 #else

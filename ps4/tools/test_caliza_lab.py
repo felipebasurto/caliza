@@ -16,7 +16,8 @@ class LabTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.args = SimpleNamespace(host="192.168.1.2", port=8844, key=self.root / "key", lodestar=8780,
-                                    duration=1, boot_timeout=10, crc=None, capture=0, install_timeout=10)
+                                    duration=1, boot_timeout=10, crc=None, capture=0, install_timeout=10,
+                                    save_slot=None, load_slot=None, live=False, card=None)
         self.console = lab.Console(self.args)
         self.console.session = "first"
         self.console.run = "test"
@@ -67,6 +68,78 @@ class LabTests(unittest.TestCase):
         self.assertEqual(lab.script([dict(at=1, buttons=["start", "cross"])]), [(1, "16392 128 128 128 128 120")])
         with self.assertRaises(lab.LabError):
             lab.script([dict(at=0, ms=60000)])
+
+    def test_log_cursors_and_raw_bytes(self):
+        chunk = b"a"*32768
+        with patch.object(self.console, "api", side_effect=[b"0 32769\n"+chunk, b"0 0\n", b"0 1\n\xff",
+                                                          b"32768 32770\nbc"]) as api:
+            self.console.follow(lab.threading.Event(), self.root, live=False, once=True)
+            self.assertEqual(api.call_args_list[3].args[0], "logs?source=boot&offset=32768")
+            self.assertEqual((self.root / "boot.log").read_bytes(), chunk + b"b")
+            self.assertEqual((self.root / "stderr.log").read_bytes(), b"\xff")
+        with patch.object(self.console, "api", return_value=b"0 1\ny"):
+            self.assertEqual(self.console.log_chunk("emu", 7), (0, 1, b"y"))
+        for bad in (b"3 4\n", b"broken", b"0 5\nx", b"1 1\n"):
+            with patch.object(self.console, "api", return_value=bad), self.assertRaises(lab.LabError):
+                self.console.log_chunk("boot", 3)
+
+    def test_checkpoint_roundtrip(self):
+        self.args.load_slot, self.args.save_slot = 2, 3
+        result = dict(samples=[], inputs=[], images=[])
+        samples = [self.sample(17, elf_crc="00000000"), self.sample(21), dict(accepted=True, id=1),
+                   dict(id=1, pending=True), dict(id=1, pending=False, error=""),
+                   self.sample(1, game_sequence=2), dict(accepted=True), self.sample(30, game_sequence=2),
+                   self.sample(61, game_sequence=2), dict(accepted=True, id=2), dict(id=2, pending=False, error="")]
+        with patch.object(lab.time, "sleep", self.advance), patch.object(lab.time, "monotonic", lambda: self.clock), \
+                patch.object(self.console, "api", side_effect=samples) as api:
+            verdict = self.console.observe(self.build, lab.script([dict(at=0, buttons=["start"])]), result, self.root)
+            self.assertEqual(verdict, "boot_progress")
+            self.assertEqual(result["loaded"]["slot"], 2)
+            self.assertEqual(result["saved"]["slot"], 3)
+            self.assertEqual(result["counter_hz"], 60)
+            self.assertEqual([c.args[0] for c in api.call_args_list],
+                             ["status", "status", "load", "checkpoint", "checkpoint", "status",
+                              "pad", "status", "status", "save", "checkpoint"])
+
+    def test_checkpoint_ack_is_not_success(self):
+        for state in (dict(id=2, pending=False, error=""), dict(id=1, pending=False, error="busy")):
+            with patch.object(self.console, "api", side_effect=[dict(accepted=True, id=1), state]), \
+                    patch.object(lab.time, "sleep", self.advance), self.assertRaises(lab.LabError):
+                self.console.checkpoint("save", 2)
+
+    def test_control_pinned_to_launch(self):
+        self.args.run_id = "other"
+        self.args.action, self.args.buttons, self.args.ms, self.args.sticks = "pad", ["cross"], 120, [128]*4
+        with patch.object(self.console, "status", return_value=self.sample(12)), patch.object(self.console, "send") as send:
+            with self.assertRaises(lab.LabError):
+                self.console.control(self.build)
+            send.assert_not_called()
+            self.args.run_id = "test"
+            self.console.control(self.build)
+            send.assert_called_once_with("pad", "16384 128 128 128 128 120")
+
+    def test_card_must_roundtrip_before_launch(self):
+        image = b"Sony PS2 Memory Card Format ".ljust(8 * 2048 * 528, b"\xff")
+        self.args.card = self.root / "seed.ps2"
+        self.args.card.write_bytes(image)
+        with patch.object(lab, "ftp") as ftp, patch.object(self.console, "send") as send:
+            client = ftp.return_value.__enter__.return_value
+            client.nlst.return_value = ["Mcd001.ps2"]
+            client.retrbinary.side_effect = lambda name, receive, **kwargs: receive(image[:-1] + b"x")
+            with self.assertRaisesRegex(lab.LabError, "readback mismatch"):
+                self.console.send_launch({"id": "game"}, {})
+            send.assert_not_called()
+            self.assertEqual(client.storbinary.call_args.args[0], "STOR test.ps2")
+            client.nlst.return_value = ["test.ps2"]
+            with self.assertRaisesRegex(lab.LabError, "already exists"):
+                self.console.send_launch({"id": "game"}, {})
+            client.storbinary.assert_called_once()
+            client.nlst.return_value = []
+            client.retrbinary.side_effect = lambda name, receive, **kwargs: receive(image)
+            result = {}
+            self.console.send_launch({"id": "game"}, result)
+            self.assertEqual(result["card_sha256"], hashlib.sha256(image).hexdigest())
+            send.assert_called_once_with("launch-card", "game")
 
     def test_package(self):
         path = self.root / "lab.pkg"

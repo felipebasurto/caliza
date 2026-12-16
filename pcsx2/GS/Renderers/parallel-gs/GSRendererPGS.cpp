@@ -3,6 +3,11 @@
 
 #include "GSRendererPGS.h"
 #include "PGSCacheCheckpoint.h"
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#include <algorithm>
+#include <cmath>
+#endif
 #include "GS/GSState.h"
 #include "GS.h"
 #include "math.hpp"
@@ -599,6 +604,10 @@ void GSRendererPGS::SavePipelineCache(const char *why)
 
 GSRendererPGS::~GSRendererPGS()
 {
+#ifdef CALIZA_LAB
+	if (lab_fence)
+		caliza::lab::Instance().PublishFrame(0, 0, {});
+#endif
 	// PS4 port: keep the pipelines this session compiled for the next boot. Vulkan object
 	// teardown happens after this in the member destructors, so the device is still valid.
 	pgs_save_pipeline_cache(wsi.get_device(), "renderer closed");
@@ -1103,6 +1112,10 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 	// Don't waste GPU time scanning out the same thing twice.
 	if (!frame_is_duped || !vsync.image)
 		vsync = iface.vsync(info);
+#ifdef CALIZA_LAB
+	// A static menu may skip every subsequent present, including our fence poll.
+	capture_lab_frame();
+#endif
 
 	// Experimental heuristic. If running on an iGPU / APU, we're quite wary about draining the GPU for work
 	// in GPU bound scenarios. This should keep the GPU better fed at the cost of a little more latency.
@@ -1161,6 +1174,85 @@ void GSRendererPGS::VSync(u32 field, bool registers_written)
 
 	PerformanceMetrics::Update(registers_written, stats.num_render_passes != 0, false);
 }
+
+#ifdef CALIZA_LAB
+void GSRendererPGS::capture_lab_frame()
+{
+	auto& lab = caliza::lab::Instance();
+	constexpr unsigned width = 640, height = 480;
+	auto& dev = wsi.get_device();
+	if (lab_fence)
+	{
+		if (!lab_fence->wait_timeout(0))
+			return;
+		std::vector<uint32_t> pixels;
+		if (const void* data = dev.map_host_buffer(*lab_buffer, MEMORY_ACCESS_READ_BIT))
+		{
+			pixels.resize(width * height);
+			std::memcpy(pixels.data(), data, width * height * 4);
+			dev.unmap_host_buffer(*lab_buffer, MEMORY_ACCESS_READ_BIT);
+		}
+		lab_fence.reset();
+		lab_target.reset();
+		lab_buffer.reset();
+		lab.PublishFrame(width, height, pixels);
+		return;
+	}
+
+	if (!lab.TakeRequest())
+		return;
+	if (!vsync.image || !vsync.internal_width || !vsync.internal_height || !vsync.mode_width || !vsync.mode_height)
+		return lab.PublishFrame(0, 0, {});
+
+	// Sample the scanout like present(). Neither the scanout nor VideoOut
+	// needs TRANSFER_SRC. The sRGB target encodes the linear blit for PNG.
+	float aspect = GetCurrentAspectRatioFloat(priv->smode1.CMOD == 0);
+	aspect *= (float(vsync.internal_width) / vsync.mode_width) / (float(vsync.internal_height) / vsync.mode_height);
+	if (!(aspect > 0.0f) || !std::isfinite(aspect))
+		return lab.PublishFrame(0, 0, {});
+	const float w = std::clamp(std::round(height * aspect), 1.0f, float(width));
+	const float h = std::clamp(std::round(width / aspect), 1.0f, float(height));
+
+	auto info = ImageCreateInfo::render_target(width, height, VK_FORMAT_R8G8B8A8_SRGB);
+	info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	lab_target = dev.create_image(info);
+	BufferCreateInfo buffer = {};
+	buffer.size = width * height * 4;
+	buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	buffer.domain = BufferDomain::CachedHost;
+	lab_buffer = dev.create_buffer(buffer);
+	if (!lab_target || !lab_buffer)
+	{
+		lab_target.reset();
+		lab_buffer.reset();
+		return lab.PublishFrame(0, 0, {});
+	}
+
+	auto cmd = dev.request_command_buffer();
+	cmd->image_barrier(*lab_target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+	RenderPassInfo rp = {};
+	rp.num_color_attachments = 1;
+	rp.color_attachments[0] = &lab_target->get_view();
+	rp.clear_attachments = rp.store_attachments = 1;
+	cmd->begin_render_pass(rp);
+	render_blit(*cmd, vsync.image->get_view(), std::round((width - w) / 2), std::round((height - h) / 2), w, h);
+	cmd->end_render_pass();
+	cmd->image_barrier(*lab_target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	VkBufferImageCopy copy = {};
+	copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	copy.imageExtent = {width, height, 1};
+	cmd->copy_image_to_buffer(*lab_buffer, *lab_target, 1, &copy);
+	cmd->buffer_barrier(*lab_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	dev.submit(cmd, &lab_fence);
+	if (!lab_fence)
+		lab.PublishFrame(0, 0, {});
+}
+#endif
 
 bool GSRendererPGS::present(bool frame_is_duped)
 {
