@@ -10,6 +10,7 @@ Each pair uses the same gameplay checkpoint, CPU settings and timed inputs on fi
 
 | Game | Vulkan FPS | paraLLEl-GS FPS | Vulkan VSync/s | paraLLEl-GS VSync/s | Scene and visual check |
 |---|---:|---:|---:|---:|---|
+| The Simpsons: Hit & Run | [19.37](screenshots/SLES-51897/lab13-vk-retry.png) | [19.44](screenshots/SLES-51897/lab13-pg.png) | 19.29 | 19.37 | On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings. |
 | God of War | [44.44](screenshots/SCES-53133/lab13-vk.png) | [44.09](screenshots/SCES-53133/lab13-pg.png) | 43.92 | 43.16 | Ship combat. Both show the HUD, enemies and blade strikes. Close result. |
 | God of War II | [25.98](screenshots/SCES-54206/lab13-vk.png) | [25.81](screenshots/SCES-54206/lab13-pg.png) | 24.85 | 24.85 | Arena combat. Green first capture on both. The next capture shows the arena and blade effects. Same emulation speed. |
 
