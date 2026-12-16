@@ -1,6 +1,8 @@
 Game,Serial,Renderer,EE rate,EE skip,MTVU,Log start,Log end,Window ms,Presents,Presented FPS,VSync 40 time,VSync 240 time,VSync/s,Capture,Notes
 The Simpsons: Hit & Run,SLES-51897,vk,0,0,1,15,28,14042,272,19.37,2.743,13.1126,19.29,screenshots/SLES-51897/lab13-vk-retry.png,On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings.
 The Simpsons: Hit & Run,SLES-51897,pg,0,0,1,15,28,14042,273,19.44,2.431727,12.754364,19.37,screenshots/SLES-51897/lab13-pg.png,On foot. Wait 520 VSyncs before loading on either renderer. An early Vulkan load showed only sky. Both are slow at stock CPU settings.
+FIFA Street 2,SLES-53797,vk,0,0,1,5,22,18054,427,23.65,2.660667,11.198909,23.42,screenshots/SLES-53797/lab13-vk.png,"Brazil vs England. Court, players and HUD visible on both. Small difference in match speed."
+FIFA Street 2,SLES-53797,pg,0,0,1,5,22,18054,436,24.15,2.129364,10.595571,23.62,screenshots/SLES-53797/lab13-pg.png,"Brazil vs England. Court, players and HUD visible on both. Small difference in match speed."
 God of War,SCES-53133,vk,0,0,1,4,21,18071,803,44.44,1.635,6.188909,43.92,screenshots/SCES-53133/lab13-vk.png,"Ship combat. Both show the HUD, enemies and blade strikes. Close result."
 God of War,SCES-53133,pg,0,0,1,4,21,18078,797,44.09,1.374,6.00825,43.16,screenshots/SCES-53133/lab13-pg.png,"Ship combat. Both show the HUD, enemies and blade strikes. Close result."
 God of War II,SCES-54206,vk,0,0,1,5,22,18054,469,25.98,1.757,9.805643,24.85,screenshots/SCES-54206/lab13-vk.png,Arena combat. Green first capture on both. The next capture shows the arena and blade effects. Same emulation speed.
