@@ -5427,6 +5427,13 @@ int main()
             (int)VMManager::GetState(), cpuRegs.pc, (unsigned long long)cpuRegs.cycle);
         continue;
       }
+      // Reset() defers work requested inside Execute until the JIT has exited.
+      // A failed state restore also takes this path with a partially loaded VM.
+      if (st == VMState::Resetting)
+      {
+        VMManager::Reset();
+        continue;
+      }
       if (st == VMState::Stopping && g_orbis_menu_request.load())
       {
         orbis_back_to_menu(); // returns only when the re-exec failed, with the VM running again
@@ -5437,7 +5444,7 @@ int main()
       // The pause menu's commands while paused (resume/save/load/return): PumpMessagesOnCPUThread
       // only runs inside Execute(), so without this pump the menu deadlocks on its own pause.
       OrbisPauseMenuPumpCpu();
-      std::this_thread::sleep_for(std::chrono::milliseconds(10)); // paused / resetting
+      std::this_thread::sleep_for(std::chrono::milliseconds(10)); // paused
     }
     printf("[boot] execute loop done exits=%u\n", exits);
     fflush(stdout);

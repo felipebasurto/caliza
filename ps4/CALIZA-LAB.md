@@ -316,3 +316,14 @@ The PGS schedule counts every PS2 VSync. The Rumble Racing sequence requests 3,0
 Check `pgs.log` for the GPU, GIF quadwords, render passes, readbacks, reuse and bytes returned. The JSON report records those counters and the helper hash. Verification requires both processes to finish, the guest to select the bridge, the renderer to consume work and the final VSync count to match. Neither a successful boot nor the number of GPU passes alone proves correct gameplay. Inspect the PNGs and retain a software run for comparison.
 
 On an Apple M4 with shadPS4 0.21, the SLES-50120 test reached a race and accelerated past another car. The script only holds the accelerator after the menus and eventually leaves the track. A run with `--race --no-video` took 348 seconds for 3,000 VSyncs and produced 100 captures. In two separate 300-VSync boot runs with and without video, all ten PNGs matched byte for byte. Both processed 149,085 GIF quadwords and 151 render passes. RGBA data returned to the guest fell from 333,250,560 to 11,304,960 bytes. This measures transfer volume only. Repeat timing on an idle Mac before comparing throughput.
+
+### Renderer switch regression check
+
+Use a private Lab checkpoint. On Lab 00.12, loading a paraLLEl-GS v8 graphics record on Vulkan could fail before the first gameplay frame and leave the VM in state 4 (reset pending). The loader now checks the stored layout before changing VM state. The PS4 execution loop completes deferred resets after the JIT returns.
+
+1. Save a moving scene with paraLLEl-GS. Switch the per-game renderer to Vulkan and reload the same slot. Check the boot log for the hardware renderer and a successful state load. Confirm moving geometry, HUD and controller response after the first few frames.
+2. Repeat in reverse using a new Vulkan slot. Check for texture corruption, including after camera movement. Keep the two original files unchanged.
+3. Restart from the pause menu. Check that the VM leaves state 4, the frame count advances and a return to the library opens a fresh session.
+4. For timing, use the same build, checkpoint, resolution, input script and frame range. Record VSync progress alongside display presentations. Reject runs with missing captures or failed restores.
+
+Both switch directions and deferred reset recovery require validation on a physical PS4.
