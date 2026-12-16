@@ -42,6 +42,8 @@ On Hit & Run PAL (`73E68475`) with paraLLEl-GS, `--load-slot` waits for at least
 
 The export keeps each attempt separate and leaves playability, picture quality, audio and preferred settings for review. The VSync counter can advance on repeated images. Check the actual scene, audio and controller response. Compare the same route on the same release before recommending settings. Review game titles for private filenames and add only approved rows to the public CSV. Never upload the evidence directory.
 
+After matching the screenshots to a scene, use `calizactl tracker --root /path/to/one/run --window 14 22` to replace the counter rate with presented FPS for inclusive log ticks 14 through 22. The calculation uses total presentations divided by measured time. The first tick includes library activity. Missing, paused and duplicate ticks invalidate the selected window. Keep the image, the timing range and the scene label together.
+
 ### Measuring an individual PS4 launch
 
 Lab 00.12 supports `--profile-ee` on a single-game `launch`, `run` or `cycle`. For example, to profile a slow scene with an existing Lab checkpoint, use the following command.

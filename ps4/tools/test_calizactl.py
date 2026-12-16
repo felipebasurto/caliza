@@ -44,12 +44,27 @@ class CommandTests(unittest.TestCase):
             host.assert_not_called()
         self.assertNotIn("secret", out.getvalue())
         row, = csv.DictReader(io.StringIO(out.getvalue()))
-        self.assertEqual(row["Estado"], "Por revisar")
-        self.assertEqual(row["Juego"], "'=formula, title")
+        self.assertEqual(row["Status"], "Needs review")
+        self.assertEqual(row["Game"], "'=formula, title")
         self.assertEqual(row["CRC"], "73E68475")
-        self.assertIn("MTVU sí", row["Ajustes"])
-        self.assertEqual(row["Rendimiento"], "19.08 VSync/s")
-        self.assertEqual(row["Preferencia"], "Sin comparar")
+        self.assertIn("MTVU on", row["Settings"])
+        self.assertEqual(row["Performance"], "19.08 VSync/s")
+        self.assertEqual(row["Recommendation"], "Not compared")
+
+    def test_tracker_measures_only_complete_running_windows(self):
+        from caliza_tracker import scene_fps
+        log = self.root / "boot.log"
+        def tick(t, ms, frames, state=2):
+            return (f"[threads] gpu_window_ms={ms} gpu_overlap=0 pres={frames}/0 kstate=3\n"
+                    f"[boot] t+{t}s state={state} eepc=00000000\n")
+        log.write_text(tick(1, 1000, 9999) + tick(2, 500, 10) + tick(3, 1500, 45) +
+                       tick(4, 1000, 1, 1) + tick(6, 1000, 1))
+        value, note = scene_fps(log, (2, 3))
+        self.assertEqual(value, "27.50 presented FPS")
+        self.assertIn("2.000 s", note)
+        for window in ((1, 2), (3, 2), (2, 4), (5, 6), (6, 7)):
+            with self.assertRaises(ValueError):
+                scene_fps(log, window)
 
     def test_tracker_reports_malformed_results(self):
         (self.root / "result.json").write_text("{")

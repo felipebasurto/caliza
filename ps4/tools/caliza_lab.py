@@ -608,7 +608,10 @@ class Console:
                     result["images"].append(dict(frame, seconds=round(elapsed, 3)))
                 except LabError as error:
                     result["image_error"] = str(error)
-                    next_frame = float("inf")
+                    # A concurrent state load can temporarily reject a frame.
+                    # Keep the error and recheck ownership on the next probe.
+                    if not isinstance(error, Refused) or error.status != 409:
+                        next_frame = float("inf")
                 else:
                     # Do not synthesize confirmations on unknown menus. A single
                     # Start can reveal whether a static title screen is interactive.

@@ -84,6 +84,18 @@ class LabTests(unittest.TestCase):
             else:
                 send.assert_called_once_with("pad", "8 128 128 128 128 120")
 
+    def test_frame_conflict_does_not_disable_future_captures(self):
+        self.args.duration, self.args.capture = 2, 1
+        conflict = lab.Refused("frame", 409, "checkpoint active")
+        with patch.object(self.console, "capture", side_effect=[
+                conflict, dict(sha256="one", dark=False), dict(sha256="two", dark=False)]) as capture:
+            self.assertEqual(self.observe([self.sample(i) for i in range(6)]), "boot_progress")
+            self.assertEqual(capture.call_count, 3)
+        with patch.object(self.console, "capture", side_effect=conflict) as capture:
+            with self.assertRaisesRegex(lab.LabError, "launch changed"):
+                self.observe([self.sample(1), self.sample(2, run="other")])
+            self.assertEqual(capture.call_count, 1)
+
     def test_identity_failures(self):
         for changed in [dict(session="other"), dict(run="other"), dict(owned=False), dict(build="other"),
                         dict(elf_crc="ABCD1234"), dict(game_sequence=2), dict(vm_running=False), dict(frames=1)]:

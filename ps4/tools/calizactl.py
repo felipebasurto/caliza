@@ -56,6 +56,8 @@ def main(argv=None):
     commands.add_parser("list", help="list local game names")
     tracker = commands.add_parser("tracker", help="export local Lab and Gym runs as review-ready CSV")
     tracker.add_argument("--root", type=Path, default=lab.HOME / "caliza-lab-runs")
+    tracker.add_argument("--window", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                         help="measure presented FPS for inclusive boot.log ticks, starting at t+2 or later")
     launch = commands.add_parser("launch", help="boot a local game, e.g. launch rumble --race")
     launch.add_argument("game", type=profile)
     launch.add_argument("options", nargs=argparse.REMAINDER, help="shad_game options, including --frames and --press")
@@ -68,7 +70,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "tracker":
         import caliza_tracker
-        return caliza_tracker.export(args.root, sys.stdout)
+        return caliza_tracker.export(args.root, sys.stdout, args.window)
     if args.action == "connect":
         keyfile = Path.home() / ".config/caliza-lab" / (args.host + ".key")
         if args.pair:
