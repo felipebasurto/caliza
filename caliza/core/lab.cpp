@@ -54,7 +54,8 @@ bool Controller::Catalog(Snapshot& snapshot)
 	return true;
 }
 
-bool Controller::Launch(const std::string& id, const std::string& run, bool seeded, const std::string& supervision)
+bool Controller::Launch(const std::string& id, const std::string& run, bool seeded, const std::string& supervision,
+	bool profile_ee)
 {
 	std::lock_guard lock(m_mutex);
 	if (!supervision.empty() && supervision != "gym" && supervision != "compat")
@@ -74,6 +75,7 @@ bool Controller::Launch(const std::string& id, const std::string& run, bool seed
 		return false;
 	m_run = run;
 	m_seeded = seeded;
+	m_profile_ee = profile_ee;
 	m_supervised = !supervision.empty();
 	m_compat = supervision == "compat" || (m_supervised && TryCompatibility(found->serial));
 	m_contact = Clock::now();

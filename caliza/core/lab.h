@@ -32,7 +32,9 @@ public:
 	void Event(const CommandEvent& event);
 	void Detach(const ConsoleLaunchRequest& launch);
 	bool Catalog(Snapshot& snapshot);
-	bool Launch(const std::string& id, const std::string& run, bool seeded = false, const std::string& supervision = {});
+	bool Launch(const std::string& id, const std::string& run, bool seeded = false, const std::string& supervision = {},
+		bool profile_ee = false);
+	bool ProfileEE() const { return Owned() && m_profile_ee; }
 	bool Supervised() const { return Owned() && m_supervised; }
 	bool Compatibility() const { return Owned() && m_compat; }
 	void SetPGS(bool active) { m_pgs = active; }
@@ -67,7 +69,7 @@ private:
 	std::atomic<bool> m_owned{false}, m_return{false}, m_exit{false}, m_capture{false};
 	Checkpoint m_checkpoint;
 	std::atomic<bool> m_queued{false};
-	bool m_seeded = false; // immutable once m_owned is published
+	bool m_seeded = false, m_profile_ee = false; // immutable once m_owned is published
 	bool m_supervised = false, m_compat = false;
 	std::atomic<bool> m_pgs{false};
 	Clock::time_point m_contact{}, m_stalled{};

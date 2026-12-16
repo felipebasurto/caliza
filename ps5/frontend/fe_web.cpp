@@ -748,6 +748,8 @@ void WebServer::Serve(int fd, const char* peer)
 					req.lab_run = value;
 				else if (name == "x-caliza-supervise")
 					req.supervision = value;
+				else if (name == "x-caliza-profile-ee")
+					req.lab_profile_ee = value == "1";
 #endif
 				else if (name == "host")
 					req.host = Lower(value);
@@ -900,7 +902,8 @@ void WebServer::ApiLab(const Request& req, Response& res)
 		res.body.pop_back();
 		res.body += ",\"lab_protocol\":2,\"supervision\":" +
 			Json(lab.Compatibility() ? "compat" : lab.Supervised() ? "gym" : "") +
-			",\"pgs\":" + (lab.PGS() ? "true" : "false");
+			",\"pgs\":" + (lab.PGS() ? "true" : "false") +
+			",\"profile_ee_requested\":" + (lab.ProfileEE() ? "true" : "false");
 		res.body += ",\"run\":" + Json(lab.Run()) + ",\"owned\":" + (lab.Owned() ? "true" : "false") +
 			",\"failure\":" + Json(lab.Failure()) + "}";
 		return;
@@ -982,7 +985,7 @@ void WebServer::ApiLab(const Request& req, Response& res)
 	}
 	bool queued = false;
 	if (req.path == "/api/lab/launch")
-		queued = lab.Launch(req.body, req.lab_run, false, req.supervision);
+		queued = lab.Launch(req.body, req.lab_run, false, req.supervision, req.lab_profile_ee);
 	else if (req.path == "/api/lab/launch-card" && caliza::lab::ValidKey(req.lab_run))
 	{
 		// The catalog ID stays the only request body. Never accept a card path.
@@ -991,7 +994,7 @@ void WebServer::ApiLab(const Request& req, Response& res)
 		if (!lstat(dir.c_str(), &st) && S_ISDIR(st.st_mode) &&
 			!lstat((dir + "/" + req.lab_run + ".ps2").c_str(), &st) && S_ISREG(st.st_mode) &&
 			(st.st_size == 8 * 1024 * 2 * 528 || st.st_size == 16 * 1024 * 2 * 528))
-			queued = lab.Launch(req.body, req.lab_run, true, req.supervision);
+			queued = lab.Launch(req.body, req.lab_run, true, req.supervision, req.lab_profile_ee);
 	}
 	else if (req.path == "/api/lab/exit" && req.body == "exit-menu")
 		queued = lab.ExitMenu();

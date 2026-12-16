@@ -161,7 +161,9 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	WriteFile(card, "short");
 	Check(!post("launch-card", "catalog-disc"), "short test card rejects launch");
 	truncate(card.c_str(), 8 * 1024 * 2 * 528);
-	Check(!lab.Failure().empty() && post("launch-card", "catalog-disc") && !lab.Seeded(), "card waits for matching handoff");
+	Check(!lab.Failure().empty() &&
+		HttpRequest(port, "POST", "/api/lab/launch-card", "catalog-disc", headers + "X-Caliza-Profile-EE: 1\r\n").find("202 Accepted") != std::string::npos &&
+		!lab.Seeded() && !lab.ProfileEE(), "card and EE profile wait for matching handoff");
 	unlink(card.c_str());
 	rmdir(cards.c_str());
 	caliza::ConsoleLaunchRequest launch;
@@ -169,9 +171,9 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	launch.command = 41;
 	caliza::lab::Controller other;
 	other.Attach(backend);
-	other.Launch("catalog-disc", run);
+	other.Launch("catalog-disc", run, false, {}, true);
 	other.Detach(launch);
-	Check(!other.Owned() && !other.Return(run), "unrelated user launch stays private");
+	Check(!other.Owned() && !other.ProfileEE() && !other.Return(run), "unrelated user launch stays private");
 	launch.command = 42;
 	using Controller = caliza::lab::Controller;
 	using Recovery = Controller::Recovery;
@@ -184,7 +186,7 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	const auto t = Controller::Clock::now();
 	watched.Heartbeat(run, t + 60s);
 	watched.Heartbeat(key, t + 100s);
-	Check(watched.Supervised() && watched.Compatibility() &&
+	Check(watched.Supervised() && watched.Compatibility() && !watched.ProfileEE() &&
 		watched.Watch(t + 130s, 1, true, false) == Recovery::None &&
 		watched.Watch(t + 181s, 1, true, false) == Recovery::Return, "only matching host renews watchdog");
 	Check(watched.Watch(t + 250s, 2, true, false) == Recovery::None &&
@@ -217,6 +219,8 @@ void TestLab(uint16_t port, const std::string& probe, const std::string& root)
 	const auto get = [&](const std::string& action) {
 		return HttpRequest(port, "GET", "/api/lab/" + action, "", headers);
 	};
+	Check(lab.ProfileEE() && get("status").find("\"profile_ee_requested\":true") != std::string::npos,
+		"EE profiling request acknowledged for the owned launch");
 	Check(get("logs?source=../lab/key&offset=0").find("409") != std::string::npos &&
 		get("logs?source=boot&offset=-1").find("409") != std::string::npos, "logs restricted to known sources and byte offsets");
 	WriteFile(root + "/boot.log", std::string(32768, 'a') + "END");

@@ -237,6 +237,8 @@ class Console:
                    "X-Caliza-Session": self.session, "X-Caliza-Run": self.run}
         if self.supervision and action in ("launch", "launch-card"):
             headers["X-Caliza-Supervise"] = self.supervision
+        if getattr(self.args, "profile_ee", False) and action in ("launch", "launch-card"):
+            headers["X-Caliza-Profile-EE"] = "1"
         return request(self.host, self.args.port, "/api/lab/" + action, headers,
                        None if body is None else body.encode(), raw)
 
@@ -251,6 +253,9 @@ class Console:
             raise LabError("invalid probe")
         if build and build != s["build"]:
             raise LabError("wrong running build: " + s["build"])
+        if (getattr(self.args, "profile_ee", False) and self.run and s["owned"] and s["run"] == self.run
+                and s.get("profile_ee_requested") is not True):
+            raise LabError("Lab did not acknowledge the EE profile request")
         return s
 
     def wait_menu(self, build, previous="", timeout=90):
@@ -640,6 +645,7 @@ def main(argv=None):
     parser.add_argument("--capture", type=int, default=0, help="sample the GS every N seconds (0 disables readbacks)")
     parser.add_argument("--card", type=Path, help="use a fresh copy of this PS2 card in slot 1 for a single launch")
     parser.add_argument("--live", action="store_true", help="also print logs during a batch")
+    parser.add_argument("--profile-ee", action="store_true", help="request an EE profile for one Lab launch")
     parser.add_argument("--once", action="store_true", help="read available logs and exit")
     parser.add_argument("--run-id", help="run returned by launch, required for interactive game control")
     parser.add_argument("--buttons", nargs="+", choices=BUTTONS, default=[])
@@ -655,6 +661,8 @@ def main(argv=None):
     titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
     titles.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
+    if args.profile_ee and (len(args.game or []) != 1 or args.action not in ("launch", "run", "cycle")):
+        parser.error("--profile-ee requires launch/run/cycle with one game")
     if not (1 <= args.duration <= 3600 and 1 <= args.boot_timeout <= 600 and 1 <= args.install_timeout <= 900
             and 0 <= args.capture <= 3600 and 8844 <= args.port <= 8851):
         parser.error("invalid timeout, duration, capture interval or port")

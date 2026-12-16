@@ -119,6 +119,7 @@ private:
 		std::string method, path, query, body, token;
 #ifdef CALIZA_LAB
 		std::string lab_session, lab_run, supervision;
+		bool lab_profile_ee = false;
 #endif
 		std::string host, origin, fetch_site; // vk-285-118: the Host, Origin and Sec-Fetch-Site headers (see Route)
 		std::string peer; // the client's address, for the settings log

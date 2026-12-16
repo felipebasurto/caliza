@@ -44,6 +44,11 @@
 #include "Vif_Dynarec.h"
 #include "VMManager.h"
 #include "OrbisEEProf.h"
+#if defined(ORBIS_PS4) && defined(CALIZA_LAB)
+#include "Common.h"
+#include "IopMem.h"
+#include "Sif.h"
+#endif
 #include "ps2/BiosTools.h"
 
 #include "common/Console.h"
@@ -3171,6 +3176,24 @@ void VMManager::Internal::VSyncOnCPUThread()
 	// from the web thread. BIOS-only vsyncs are not game execution.
 	s_ps4_probe_elf_crc.store(HasBootedELF() ? s_current_crc : 0, std::memory_order_relaxed);
 	s_ps4_probe_frames.fetch_add(1, std::memory_order_relaxed);
+#ifdef CALIZA_LAB
+	// SLES-51897 PAL. Sample at a consistent point on the VM thread, without
+	// consuming an interrupt or reading through a device handler. Use a prime
+	// stride to move across periodic work. IRQ counts are process totals.
+	const auto frame = ps4_probe_frames();
+	if (s_current_crc == 0x73E68475u && HasBootedELF() && frame % 47 == 0)
+	{
+		std::printf("[lab-wait] frame=%llu ee=%08x ra=%08x iop=%08x ira=%08x "
+			"events=%08x/%08x intc=%08x/%08x dmac=%08x iint=%08x/%08x "
+			"sbus=%08x/%08x sif0=%u/%u/%d sif1=%u/%u/%d irq0=%u/%u irq1=%u/%u\n",
+			static_cast<unsigned long long>(frame), cpuRegs.pc, cpuRegs.GPR.n.ra.UL[0],
+			psxRegs.pc, psxRegs.GPR.n.ra, cpuRegs.interrupt, psxRegs.interrupt,
+			psHu32(INTC_STAT), psHu32(INTC_MASK), psHu32(DMAC_STAT), psxHu32(0x1070), psxHu32(0x1074),
+			psHu32(SBUS_F220), psHu32(SBUS_F230), unsigned(sif0.ee.busy), unsigned(sif0.iop.busy),
+			sif0.fifo.size, unsigned(sif1.ee.busy), unsigned(sif1.iop.busy), sif1.fifo.size,
+			labSifIrqs[0][0], labSifIrqs[0][1], labSifIrqs[1][0], labSifIrqs[1][1]);
+	}
+#endif
 #endif
 	Pad::UpdateMacroButtons();
 

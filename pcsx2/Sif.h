@@ -175,6 +175,12 @@ struct _sif
 
 extern _sif sif0, sif1, sif2;
 
+#if defined(ORBIS_PS4) && defined(CALIZA_LAB)
+// Both processors run on the VM thread. Count even short transfers that
+// finish between VSync snapshots. Keep these out of emulated/saved state.
+inline u32 labSifIrqs[2][2] = {}; // channel, EE/IOP
+#endif
+
 extern void sifReset();
 
 extern void SIF0Dma();

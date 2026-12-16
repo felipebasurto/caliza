@@ -304,12 +304,18 @@ __fi void SIF1Dma()
 
 __fi void  sif1Interrupt()
 {
+#if defined(ORBIS_PS4) && defined(CALIZA_LAB)
+	++labSifIrqs[1][1];
+#endif
 	HW_DMA10_CHCR &= ~0x01000000; //reset TR flag
 	psxDmaInterrupt2(3);
 }
 
 __fi void  EEsif1Interrupt()
 {
+#if defined(ORBIS_PS4) && defined(CALIZA_LAB)
+	++labSifIrqs[1][0];
+#endif
 	hwDmacIrq(DMAC_SIF1);
 	sif1ch.chcr.STR = false;
 }

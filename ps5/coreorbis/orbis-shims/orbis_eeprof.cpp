@@ -37,6 +37,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "Memory.h"
+#ifdef CALIZA_LAB
+#include "caliza/core/lab.h"
+#endif
 #include "OrbisPaths.h" // vk-285-33
 #include "OrbisDeferredLog.h" // vk-285-107: OrbisEEProfMark's line
 
@@ -488,7 +491,11 @@ namespace
 // buffered when the profiler is off.
 bool WantEEProf()
 {
-	static const bool wanted = (OrbisFlag("eeprof") || OrbisFlag("eevuprof")) && !OrbisFlag("prof");
+	static const bool wanted = (OrbisFlag("eeprof") || OrbisFlag("eevuprof")
+#ifdef CALIZA_LAB
+		|| caliza::lab::Instance().ProfileEE()
+#endif
+		) && !OrbisFlag("prof");
 	return wanted;
 }
 
