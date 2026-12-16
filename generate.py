@@ -10,7 +10,7 @@ lines = ["""# Caliza · PS2 games on PS4
 
 [Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
-## On the console
+## On the console · 16 December 2026
 
 Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.
 
@@ -35,7 +35,7 @@ FPS counts successful display presentations divided by measured wall time in the
 
 ### Burnout 3 · Fast-forward check
 
-The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
+The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Both runs showed the same car at 128 km/h entering the bend. The later collision differed slightly, so this is a route comparison with no evidence of a meaningful gain. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
 
 ## Other evidence
 
@@ -47,6 +47,8 @@ for row in rows:
                       '{Performance} | {Settings} | [{Source}]({Evidence}) <br>{Build} |').format_map(row))
 lines.append("""
 Community reports and historical records stay separate from the current console run. Conflicting results are retained. The loading issue on the European Hit & Run release remains open.
+
+Tested Lab package SHA-256 · `9812fa26da9ca19ff1c3a0f3544ec4970cf1e8103c93111b562368e9e7e44190`
 
 ## Updating the tracker
 

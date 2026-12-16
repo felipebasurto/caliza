@@ -2,12 +2,13 @@
 
 [Search the full test log](tests.csv) · [Report a game](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml) · [Caliza source](https://github.com/felipebasurto/caliza)
 
-## On the console
+## On the console · 16 December 2026
 
 Physical PS4 · firmware 14.00 · Caliza Lab 00.12 (`384ebed`) · European CHD releases on USB · paraLLEl-GS 1×. Screenshots are original console captures. In-game text reflects the language saved by each game.
 
 | Scene | Game and progress | Presented FPS | Picture and controls | Settings and next check |
 |---|---|---:|---|---|
+| [![The Simpsons: Hit & Run](screenshots/SLES-51897/scene.png)](screenshots/SLES-51897/scene.png) | **The Simpsons: Hit & Run** <br>`SLES-51897` <br>Slow gameplay · running | **19.23** | House, street and HUD visible. Running input worked. | paraLLEl-GS 1× · MTVU on · normal EE <br>Use a Lab checkpoint after startup. |
 | [![Rumble Racing](screenshots/SLES-50120/grid.png)](screenshots/SLES-50120/grid.png) | **Rumble Racing** <br>`SLES-50120` <br>Gameplay · first lap | **30.72** | Cars, track, minimap and timer visible. The car accelerated across the line. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat from the grid checkpoint. |
 | [![Need for Speed: Underground 2](screenshots/SLES-52725/scene.png)](screenshots/SLES-52725/scene.png) | **Need for Speed: Underground 2** <br>`SLES-52725` <br>Quick Race menu | **23.29** | Car model and circuit selector visible. Profile creation skipped. | paraLLEl-GS 1× · MTVU on · normal EE <br>Verify a timed lap. |
 | [![God of War II](screenshots/SCES-54206/scene.png)](screenshots/SCES-54206/scene.png) | **God of War II** <br>`SCES-54206` <br>Gameplay · combat | **24.68** | Arena, enemies and HUD visible. Attacks registered. | paraLLEl-GS 1× · MTVU on · normal EE <br>Repeat without menu inputs. |
@@ -24,7 +25,7 @@ FPS counts successful display presentations divided by measured wall time in the
 
 ### Burnout 3 · Fast-forward check
 
-The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
+The same race checkpoint and throttle input produced 34.45 FPS at the usual limit and 34.56 FPS with an 8× target. Both windows lasted 9.027 seconds with zero limiter wait. Both runs showed the same car at 128 km/h entering the bend. The later collision differed slightly, so this is a route comparison with no evidence of a meaningful gain. Loading the checkpoint skips the menus. Raising the speed target made little difference on this route.
 
 ## Other evidence
 
@@ -41,6 +42,8 @@ The same race checkpoint and throttle input produced 34.45 FPS at the usual limi
 | Mortal Kombat: Shaolin Monks | USA SLUS-21087 | Unverified | Unchecked <br>Audio · Unchecked | 15–27 FPS reported | Unknown | [Legacy](https://github.com/felipebasurto/caliza/blob/5406029505dfcf51cec41f1182e5b92697138a39/ps4/COMPATIBILITY.md) <br>Legacy |
 
 Community reports and historical records stay separate from the current console run. Conflicting results are retained. The loading issue on the European Hit & Run release remains open.
+
+Tested Lab package SHA-256 · `9812fa26da9ca19ff1c3a0f3544ec4970cf1e8103c93111b562368e9e7e44190`
 
 ## Updating the tracker
 
