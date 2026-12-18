@@ -1,6 +1,27 @@
 # EE recompiler measurements · December 2026
 
-The local PS4 candidate is built from `a3a998e`. The [previous audit](MACHINE-CODE-AUDIT.md) identified EE code as a large share of two historical profiles. **There is no physical PS4 result for this candidate.** No FPS projection follows from the host tests.
+## Block integrity checks · follow-up to ac98950
+
+The [EE entry check](../pcsx2/x86/EEBlockGuard.h) compares 16 bytes at once. MOVUPS, XORPS and ORPS treat the data as raw bits. PTEST catches any difference, including a change to the sign bit alone. A four-byte remainder uses CMP. Longer tails overlap the previous vector without reading past the end. Separate immutable copies prevent later compilations of overlapping blocks from hiding changes. Copies and discard stubs use the upper end of the existing 40 MiB EE cache and reset with the code. The scalar path remains for blocks outside 32–512 bytes, page crossings and low cache space.
+
+### Local comparison
+
+Run `bash ps4/tools/bench-ee.sh /path/to/private-ee-text` on x86-64 or Rosetta. The [test](tests/ee_guard_test.inl) compares the prior scalar prologue against the current emitter on the same first 256 eligible spans from Rumble Racing PAL (SLES-50120). The sampler estimates boundaries from branches plus delay slots or page ends. It does not execute guest code or weight spans by gameplay frequency. Each timed sample checks 256 unchanged spans 10,922 times after one warm-up. Three runs of 11 alternating pairs on Apple Silicon under Rosetta gave these medians in milliseconds.
+
+| Emitter setting | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| SSE | 4.663 → 3.148 | 4.659 → 3.149 | 4.547 → 3.017 |
+| AVX | 4.777 → 3.191 | 4.696 → 3.155 | 4.789 → 3.124 |
+
+Both modes emit the same compact SSE guard. A VEX variant regressed in all three mixed runs under Rosetta and was discarded. Executed guard code shrank from 39,874 to 19,541 bytes. Total storage including references, discard stubs and identical harness jumps was 41,160 → 41,051 bytes. The 32-byte-only case uses 3.6% more total space. Cache pressure depends on block distribution.
+
+Execution checks cover 2,632,960 single-bit mutations across 121 sizes, five placements and both emitter settings, plus paired changes, restoration, protected page boundaries, discard arguments, overlapping versions and cache reuse. For PS4, compare with ac98950 on identical saves, inputs, settings, warm-up and frame ranges. Verify frame hashes, audio, EE time and cache resets after scene changes. The host timings measure only the entry checks. PS4 gameplay performance is unknown.
+
+---
+
+# Earlier integer and dispatch work
+
+The earlier local PS4 candidate was built from `a3a998e`. The [previous audit](MACHINE-CODE-AUDIT.md) identified EE code as a large share of two historical profiles. **There is no physical PS4 result for this candidate.** No FPS projection follows from the host tests.
 
 ## What changed
 

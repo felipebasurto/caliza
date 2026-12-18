@@ -18,6 +18,7 @@
 #include "x86/BaseblockEx.h"
 #include "x86/iR5900.h"
 #include "x86/EEInteger.h"
+#include "x86/EEBlockGuard.h"
 #include "x86/iR5900Analysis.h"
 #ifdef ORBIS_PS4
 #include "ps4/ps4_jit_prof.h"
@@ -111,11 +112,14 @@ static BASEBLOCK* recROM2 = nullptr; // also here
 
 static BaseBlocks recBlocks;
 static u8* recPtr = nullptr;
+// Code grows up, immutable block checks grow down. Reserve the same
+// 64 KiB margin for the last compilation and fastmem backpatch thunks.
 static u8* recPtrEnd = nullptr;
 size_t OrbisRecEEUsed(size_t* size)
 {
 	*size = HostMemoryMap::EErecSize;
-	return recPtr ? static_cast<size_t>(recPtr - SysMemory::GetEERec()) : 0;
+	return recPtr ? static_cast<size_t>(recPtr - SysMemory::GetEERec()) +
+		static_cast<size_t>(SysMemory::GetEERecEnd() - recPtrEnd) : 0;
 }
 EEINST* s_pInstCache = nullptr;
 static u32 s_nInstCacheSize = 0;
@@ -753,7 +757,7 @@ static void recReserve()
 	printf("[dbg] recReserve: eerec=%p ExposedRam=%u\n", (void*)SysMemory::GetEERec(), Ps2MemSize::ExposedRam);
 	fflush(stdout);
 	recPtr = SysMemory::GetEERec();
-	recPtrEnd = SysMemory::GetEERecEnd() - _64kb;
+	recPtrEnd = SysMemory::GetEERecEnd();
 #ifdef ORBIS_PS4
 	OrbisJitProfInit(OrbisJitKind::EE,
 		reinterpret_cast<uint64_t>(SysMemory::GetEERec()),
@@ -793,6 +797,7 @@ static void recResetRaw()
 	xSetTextPtr(R5900_TEXTPTR);
 	printf("[dbg] recreset: eerec=%p\n", (void*)SysMemory::GetEERec());
 	fflush(stdout);
+	recPtrEnd = SysMemory::GetEERecEnd();
 	xSetPtr(SysMemory::GetEERec());
 	printf("[dbg] recreset: _DynGen_Dispatchers begin\n");
 	fflush(stdout);
@@ -1177,7 +1182,7 @@ void SetBranchImm(u32 imm)
 u8* recBeginThunk()
 {
 	// if recPtr reached the mem limit reset whole mem
-	if (recPtr >= recPtrEnd)
+	if (recPtr >= recPtrEnd - _64kb)
 		eeRecNeedsReset = true;
 
 	xSetTextPtr(R5900_TEXTPTR);
@@ -1192,7 +1197,7 @@ u8* recEndThunk()
 {
 	u8* block_end = x86Ptr;
 
-	pxAssert(block_end < SysMemory::GetEERecEnd());
+	pxAssertRel(block_end < recPtrEnd, "EE thunk overlapped block checks");
 	recPtr = block_end;
 	return block_end;
 }
@@ -2309,12 +2314,7 @@ void dyna_page_reset(u32 start, u32 sz)
 
 static void memory_protect_recompiled_code(u32 startpc, u32 size)
 {
-	// Orbis bring-up: the manual-protection prologue it emits addresses host
-	// RAM with a truncated 32-bit displacement (same disease as the vmap LEA),
-	// so every RAM block takes the discard path (or faults) and dies. The BIOS
-	// boot here is write-then-execute (no in-place SMC), so skip it for now.
-	// TODO: re-enable with a movabs-based prologue once boot is stable.
-	// eerec-231 smc: manual integrity checks only (see patch_smc.py).
+	// Orbis checks RAM at block entry, including pages with write protection.
 	u32 inpage_ptr = HWADDR(startpc);
 	const u32 inpage_sz = size * 4;
 
@@ -2338,6 +2338,9 @@ static void memory_protect_recompiled_code(u32 startpc, u32 size)
 			break;
 
 		case ProtMode_Manual:
+			if (Dynarec::EEBlockGuard::Emit(PSM(inpage_ptr), inpage_sz, inpage_ptr, DispatchBlockDiscard, recPtrEnd, _64kb))
+				break;
+
 			xMOV(arg1regd, inpage_ptr);
 			xMOV(arg2regd, inpage_sz / 4);
 			//xMOV( eax, startpc );		// uncomment this to access startpc (as eax) in dyna_block_discard
@@ -2527,7 +2530,7 @@ static void recRecompile(const u32 startpc)
 	pxAssert(startpc);
 
 	// if recPtr reached the mem limit reset whole mem
-	if (recPtr >= recPtrEnd)
+	if (recPtr >= recPtrEnd - _64kb)
 		eeRecNeedsReset = true;
 	// vk-285-27: a switch of rec_nocount recompiles everything under the new rule.
 	g_orbis_rec_compiles.fetch_add(1, std::memory_order_relaxed);
@@ -3112,7 +3115,7 @@ StartRecomp:
 		}
 	}
 
-	pxAssert(xGetPtr() < SysMemory::GetEERecEnd());
+	pxAssertRel(xGetPtr() < recPtrEnd, "EE block overlapped block checks");
 
 	s_pCurBlockEx->x86size = static_cast<u32>(xGetPtr() - recPtr);
 

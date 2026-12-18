@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Optional x86-64 microbenchmark. Only recognized integer fields are consumed.
+// Optional x86-64 microbenchmark. Block guards use guest words as data.
 // No memory dereferences or control flow come from the input.
 #ifdef __x86_64__
 namespace
@@ -94,6 +94,14 @@ static void benchInteger(const char* path)
 			const u32 op[] = {9, 9, 12, 25, 49, 57, 0, 0};
 			words.push_back((op[i % 8] << 26) | (random() & 0x03ffffffu));
 		}
+	}
+
+	if (words.size() >= 128)
+	{
+		benchGuards(words, false);
+		// testBlockGuards already executed both encodings.
+		benchGuards(words, true);
+		xSetPtr(code.ptr);
 	}
 
 	for (bool address : {false, true})

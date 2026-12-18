@@ -253,11 +253,13 @@ static size_t emit_negative_long_branch(uint8_t* buf)
 
 #include "ee_integer_test.inl"
 
+#include "ee_guard_test.inl"
 #include "bench_ee_integer.inl"
 
 int main(int argc, char** argv)
 {
 	testIntegerEmitter();
+	testBlockGuards();
 #ifdef __x86_64__
 	if (argc >= 2 && std::strcmp(argv[1], "--ee-bench") == 0)
 	{
