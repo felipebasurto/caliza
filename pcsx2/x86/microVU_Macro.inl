@@ -841,9 +841,7 @@ void recLQC2()
 	}
 	else
 	{
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 		xAND(arg1regd, ~0xF);
 
 		xmmreg = vtlb_DynGenReadQuad(128, arg1regd.GetId(), alloc_cb);
@@ -877,9 +875,7 @@ void recSQC2()
 	}
 	else
 	{
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 		xAND(arg1regd, ~0xF);
 
 		vtlb_DynGenWrite(128, true, arg1regd.GetId(), ftreg);

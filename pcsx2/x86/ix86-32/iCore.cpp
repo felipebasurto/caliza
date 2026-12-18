@@ -7,6 +7,8 @@
 #include "x86/iR3000A.h"
 #include "x86/iR5900.h"
 
+#include <bit>
+
 #include "common/Console.h"
 #include "common/emitter/x86emitter.h"
 
@@ -107,72 +109,54 @@ void _flushConstReg(int reg)
 
 void _flushConstRegs(bool delete_const)
 {
-	int zero_reg_count = 0;
-	int minusone_reg_count = 0;
-	for (u32 i = 0; i < 32; i++)
-	{
-		if (!GPR_IS_CONST1(i) || g_cpuFlushedConstReg & (1u << i))
-			continue;
+	const u32 dirty = EE_CONST_PROP ? (g_cpuHasConstReg & ~g_cpuFlushedConstReg) : 0;
+	if (!dirty)
+		return;
 
-		if (g_cpuConstRegs[i].SD[0] == 0)
-			zero_reg_count++;
-		else if (g_cpuConstRegs[i].SD[0] == -1)
-			minusone_reg_count++;
-	}
-
-	// if we have more than one of zero/minus-one, precompute
-	bool rax_is_zero = false;
-	if (zero_reg_count > 1)
+	// Match the old store order and scratch use. Most exits have zero
+	// or one dirty constant, so skip the search for shared immediates.
+	u32 remaining = dirty;
+	if (!std::has_single_bit(dirty))
 	{
-		xXOR(eax, eax);
-		for (u32 i = 0; i < 32; i++)
+		u32 zeros = 0, ones = 0;
+		for (u32 bits = dirty; bits; bits &= bits - 1)
 		{
-			if (!GPR_IS_CONST1(i) || g_cpuFlushedConstReg & (1u << i))
-				continue;
-
-			if (g_cpuConstRegs[i].SD[0] == 0)
-			{
-				xMOV(ptr64[&cpuRegs.GPR.r[i].UD[0]], rax);
-				g_cpuFlushedConstReg |= 1u << i;
-				if (delete_const)
-					g_cpuHasConstReg &= ~(1u << i);
-			}
+			const s64 value = g_cpuConstRegs[std::countr_zero(bits)].SD[0];
+			if (value == 0)
+				zeros |= bits & -bits;
+			else if (value == -1)
+				ones |= bits & -bits;
 		}
-		rax_is_zero = true;
-	}
-	if (minusone_reg_count > 1)
-	{
-		if (!rax_is_zero)
-			xMOV(rax, -1);
-		else
-			xNOT(rax);
 
-		for (u32 i = 0; i < 32; i++)
+		auto store_rax = [&](u32 mask) {
+			remaining &= ~mask;
+			for (; mask; mask &= mask - 1)
+				xMOV(ptr64[&cpuRegs.GPR.r[std::countr_zero(mask)].UD[0]], rax);
+		};
+		const bool reuse_zero = (zeros & (zeros - 1)) != 0;
+		if (reuse_zero)
 		{
-			if (!GPR_IS_CONST1(i) || g_cpuFlushedConstReg & (1u << i))
-				continue;
-
-			if (g_cpuConstRegs[i].SD[0] == -1)
-			{
-				xMOV(ptr64[&cpuRegs.GPR.r[i].UD[0]], rax);
-				g_cpuFlushedConstReg |= 1u << i;
-				if (delete_const)
-					g_cpuHasConstReg &= ~(1u << i);
-			}
+			xXOR(eax, eax);
+			store_rax(zeros);
+		}
+		if (ones & (ones - 1))
+		{
+			if (reuse_zero)
+				xNOT(rax);
+			else
+				xMOV(rax, -1);
+			store_rax(ones);
 		}
 	}
 
-	// and whatever's left over..
-	for (u32 i = 0; i < 32; i++)
+	for (; remaining; remaining &= remaining - 1)
 	{
-		if (!GPR_IS_CONST1(i) || g_cpuFlushedConstReg & (1u << i))
-			continue;
-
+		const int i = std::countr_zero(remaining);
 		xWriteImm64ToMem(&cpuRegs.GPR.r[i].UD[0], rax, g_cpuConstRegs[i].UD[0]);
-		g_cpuFlushedConstReg |= 1u << i;
-		if (delete_const)
-			g_cpuHasConstReg &= ~(1u << i);
 	}
+	g_cpuFlushedConstReg |= dirty;
+	if (delete_const)
+		g_cpuHasConstReg &= ~dirty;
 }
 
 void _validateRegs()

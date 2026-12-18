@@ -59,40 +59,6 @@ REC_FUNC(SQC2);
 
 using namespace Interpreter::OpcodeImpl;
 
-static bool recHasSafeLeaBaseEncoding(int x86reg)
-{
-	return (x86reg & 7) != 4 && (x86reg & 7) != 5;
-}
-
-static int recFindResidentGPRForLea(int gprreg)
-{
-	const _x86regs* entries = x86regs;
-	for (uint i = 0; i < iREGCNT_GPR; i++)
-	{
-		if (entries[i].inuse && entries[i].type == X86TYPE_GPR && entries[i].reg == gprreg && (entries[i].mode & MODE_READ) != 0)
-			return i;
-	}
-
-	return -1;
-}
-
-static void recEmitArg1EffectiveAddress()
-{
-	if (_Rs_ != 0 && !GPR_IS_CONST1(_Rs_) && _Imm_ != 0)
-	{
-		const int x86reg = recFindResidentGPRForLea(_Rs_);
-		if (x86reg >= 0 && recHasSafeLeaBaseEncoding(x86reg))
-		{
-			xLEA(arg1regd, ptr[xAddressReg(x86reg) + _Imm_], true);
-			return;
-		}
-	}
-
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
-}
-
 //////////////////////////////////////////////////////////////////////////////////////////
 //
 static void recLoadQuad(u32 bits, bool sign)
@@ -114,9 +80,7 @@ static void recLoadQuad(u32 bits, bool sign)
 	{
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1reg, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		// force 16 byte alignment on 128 bit reads
 		xAND(arg1regd, ~0x0F);
@@ -158,7 +122,7 @@ static void recLoad(u32 bits, bool sign)
 	{
 		// Load arg1 with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		recEmitArg1EffectiveAddress();
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		x86reg = vtlb_DynGenReadNonQuad(bits, sign, false, arg1regd.GetId(), alloc_cb);
 	}
@@ -212,8 +176,7 @@ static void recStore(u32 bits)
 	{
 		if (_Rs_ != 0)
 		{
-			// TODO(Stenzek): Preload Rs when it's live. Turn into LEA.
-			recEmitArg1EffectiveAddress();
+			_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 		}
 		else
 		{
@@ -668,9 +631,7 @@ void recLDL()
 	{
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		xMOV(temp1, arg1regd);
 		xAND(arg1regd, ~0x07);
@@ -755,9 +716,7 @@ void recLDR()
 	{
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		xMOV(temp1, arg1regd);
 		xAND(arg1regd, ~0x07);
@@ -871,9 +830,7 @@ void recSDL()
 
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		_freeX86reg(ecx);
 		_freeX86reg(edx);
@@ -958,9 +915,7 @@ void recSDR()
 			_addNeededX86reg(X86TYPE_GPR, _Rs_);
 
 		// Load ECX with the source memory address that we're reading from.
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		_freeX86reg(ecx);
 		_freeX86reg(edx);
@@ -1031,9 +986,7 @@ void recLWC1()
 	else
 	{
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		vtlb_DynGenReadNonQuad(32, false, true, arg1regd.GetId(), alloc_cb);
 	}
@@ -1058,9 +1011,7 @@ void recSWC1()
 	else
 	{
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		_eeMoveGPRtoR(arg1regd, _Rs_, true, _Imm_);
 
 		vtlb_DynGenWrite(32, true, arg1regd.GetId(), regt);
 	}

@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "R5900OpcodeTables.h"
 #include "x86/iR5900.h"
+#include "x86/EEInteger.h"
 
 using namespace x86Emitter;
 
@@ -81,9 +82,14 @@ static void recADD_consts(int info)
 	pxAssert(!(info & PROCESS_EE_XMM));
 
 	const s32 cval = g_cpuConstRegs[_Rs_].SL[0];
-	recMoveTtoD(info);
-	if (cval != 0)
-		xADD(xRegister32(EEREC_D), cval);
+	if (info & PROCESS_EE_T)
+		Integer::AddImmediate(xRegister32(EEREC_D), xRegister32(EEREC_T), static_cast<s32>(cval));
+	else
+	{
+		recMoveTtoD(info);
+		if (cval != 0)
+			xADD(xRegister32(EEREC_D), cval);
+	}
 	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
 }
 
@@ -93,9 +99,14 @@ static void recADD_constt(int info)
 	pxAssert(!(info & PROCESS_EE_XMM));
 
 	const s32 cval = g_cpuConstRegs[_Rt_].SL[0];
-	recMoveStoD(info);
-	if (cval != 0)
-		xADD(xRegister32(EEREC_D), cval);
+	if (info & PROCESS_EE_S)
+		Integer::AddImmediate(xRegister32(EEREC_D), xRegister32(EEREC_S), static_cast<s32>(cval));
+	else
+	{
+		recMoveStoD(info);
+		if (cval != 0)
+			xADD(xRegister32(EEREC_D), cval);
+	}
 	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
 }
 
@@ -106,19 +117,7 @@ static void recADD_(int info)
 
 	if ((info & PROCESS_EE_S) && (info & PROCESS_EE_T))
 	{
-		if (EEREC_D == EEREC_S)
-		{
-			xADD(xRegister32(EEREC_D), xRegister32(EEREC_T));
-		}
-		else if (EEREC_D == EEREC_T)
-		{
-			xADD(xRegister32(EEREC_D), xRegister32(EEREC_S));
-		}
-		else
-		{
-			xMOV(xRegister32(EEREC_D), xRegister32(EEREC_S));
-			xADD(xRegister32(EEREC_D), xRegister32(EEREC_T));
-		}
+		Integer::AddRegisters(xRegister32(EEREC_D), xRegister32(EEREC_S), xRegister32(EEREC_T));
 	}
 	else if (info & PROCESS_EE_S)
 	{
@@ -159,9 +158,14 @@ static void recDADD_consts(int info)
 	pxAssert(!(info & PROCESS_EE_XMM));
 
 	const s64 cval = g_cpuConstRegs[_Rs_].SD[0];
-	recMoveTtoD64(info);
-	if (cval != 0)
-		xImm64Op(xADD, xRegister64(EEREC_D), rax, cval);
+	if ((info & PROCESS_EE_T) && cval == static_cast<s32>(cval))
+		Integer::AddImmediate(xRegister64(EEREC_D), xRegister64(EEREC_T), static_cast<s32>(cval));
+	else
+	{
+		recMoveTtoD64(info);
+		if (cval != 0)
+			xImm64Op(xADD, xRegister64(EEREC_D), rax, cval);
+	}
 }
 
 // t is constant
@@ -170,9 +174,14 @@ static void recDADD_constt(int info)
 	pxAssert(!(info & PROCESS_EE_XMM));
 
 	const s64 cval = g_cpuConstRegs[_Rt_].SD[0];
-	recMoveStoD64(info);
-	if (cval != 0)
-		xImm64Op(xADD, xRegister64(EEREC_D), rax, cval);
+	if ((info & PROCESS_EE_S) && cval == static_cast<s32>(cval))
+		Integer::AddImmediate(xRegister64(EEREC_D), xRegister64(EEREC_S), static_cast<s32>(cval));
+	else
+	{
+		recMoveStoD64(info);
+		if (cval != 0)
+			xImm64Op(xADD, xRegister64(EEREC_D), rax, cval);
+	}
 }
 
 // nothing is constant
@@ -182,19 +191,7 @@ static void recDADD_(int info)
 
 	if ((info & PROCESS_EE_S) && (info & PROCESS_EE_T))
 	{
-		if (EEREC_D == EEREC_S)
-		{
-			xADD(xRegister64(EEREC_D), xRegister64(EEREC_T));
-		}
-		else if (EEREC_D == EEREC_T)
-		{
-			xADD(xRegister64(EEREC_D), xRegister64(EEREC_S));
-		}
-		else
-		{
-			xMOV(xRegister64(EEREC_D), xRegister64(EEREC_S));
-			xADD(xRegister64(EEREC_D), xRegister64(EEREC_T));
-		}
+		Integer::AddRegisters(xRegister64(EEREC_D), xRegister64(EEREC_S), xRegister64(EEREC_T));
 	}
 	else if (info & PROCESS_EE_S)
 	{

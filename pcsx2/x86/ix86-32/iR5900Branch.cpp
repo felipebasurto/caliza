@@ -36,7 +36,33 @@ REC_SYS_DEL(BGEZALL, 31);
 
 #else
 
-static void recSetBranchEQ(int bne, int process)
+// A swapped slot has already executed and the comparison flushed dirty
+// state. Only the PC store and fixed cycle/event exit remain (under 80 bytes
+// including wait-loop instrumentation). Never shorten over a guest instruction.
+static void recConditionalExit(JccComparisonType skip, u32 branchTo, bool swapped)
+{
+	if (swapped)
+	{
+		xForwardJump<s8> fallthrough(skip);
+		SetBranchImm(branchTo);
+		fallthrough.SetTarget();
+	}
+	else
+	{
+		xForwardJump<s32> fallthrough(skip);
+		SaveBranchState();
+		recompileNextInstruction(true, false);
+		SetBranchImm(branchTo);
+		fallthrough.SetTarget();
+
+		pc -= 4;
+		LoadBranchState();
+		recompileNextInstruction(true, false);
+	}
+	SetBranchImm(pc);
+}
+
+static JccComparisonType recSetBranchEQ(int bne, int process)
 {
 	// TODO(Stenzek): This is suboptimal if the registers are in XMMs.
 	// If the constant register is already in a host register, we don't need the immediate...
@@ -47,7 +73,9 @@ static void recSetBranchEQ(int bne, int process)
 
 		_deleteGPRtoXMMreg(_Rt_, DELETE_REG_FLUSH_AND_FREE);
 		const int regt = _checkX86reg(X86TYPE_GPR, _Rt_, MODE_READ);
-		if (regt >= 0)
+		if (regt >= 0 && !g_cpuConstRegs[_Rs_].UD[0])
+			xTEST(xRegister64(regt), xRegister64(regt));
+		else if (regt >= 0)
 			xImm64Op(xCMP, xRegister64(regt), rax, g_cpuConstRegs[_Rs_].UD[0]);
 		else
 			xImm64Op(xCMP, ptr64[&cpuRegs.GPR.r[_Rt_].UD[0]], rax, g_cpuConstRegs[_Rs_].UD[0]);
@@ -58,7 +86,9 @@ static void recSetBranchEQ(int bne, int process)
 
 		_deleteGPRtoXMMreg(_Rs_, DELETE_REG_FLUSH_AND_FREE);
 		const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
-		if (regs >= 0)
+		if (regs >= 0 && !g_cpuConstRegs[_Rt_].UD[0])
+			xTEST(xRegister64(regs), xRegister64(regs));
+		else if (regs >= 0)
 			xImm64Op(xCMP, xRegister64(regs), rax, g_cpuConstRegs[_Rt_].UD[0]);
 		else
 			xImm64Op(xCMP, ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], rax, g_cpuConstRegs[_Rt_].UD[0]);
@@ -77,13 +107,10 @@ static void recSetBranchEQ(int bne, int process)
 			xCMP(xRegister64(regs), ptr64[&cpuRegs.GPR.r[_Rt_]]);
 	}
 
-	if (bne)
-		j32Ptr[0] = JE32(0);
-	else
-		j32Ptr[0] = JNE32(0);
+	return bne ? Jcc_Equal : Jcc_NotEqual;
 }
 
-static void recSetBranchL(int ltz)
+static JccComparisonType recSetBranchL(int ltz)
 {
 	const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
 	const int regsxmm = _checkXMMreg(XMMTYPE_GPRREG, _Rs_, MODE_READ);
@@ -94,12 +121,7 @@ static void recSetBranchL(int ltz)
 		xMOVMSKPS(eax, xRegisterSSE(regsxmm));
 		xTEST(al, 2);
 
-		if (ltz)
-			j32Ptr[0] = JZ32(0);
-		else
-			j32Ptr[0] = JNZ32(0);
-
-		return;
+		return ltz ? Jcc_Zero : Jcc_NotZero;
 	}
 
 	if (regs >= 0)
@@ -107,10 +129,7 @@ static void recSetBranchL(int ltz)
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	if (ltz)
-		j32Ptr[0] = JGE32(0);
-	else
-		j32Ptr[0] = JL32(0);
+	return ltz ? Jcc_GreaterOrEqual : Jcc_Less;
 }
 
 //// BEQ
@@ -138,29 +157,9 @@ static void recBEQ_process(int process)
 	}
 	else
 	{
-		const bool swap = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
+		const bool swapped = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
 
-		recSetBranchEQ(0, process);
-
-		if (!swap)
-		{
-			SaveBranchState();
-			recompileNextInstruction(true, false);
-		}
-
-		SetBranchImm(branchTo);
-
-		x86SetJ32(j32Ptr[0]);
-
-		if (!swap)
-		{
-			// recopy the next inst
-			pc -= 4;
-			LoadBranchState();
-			recompileNextInstruction(true, false);
-		}
-
-		SetBranchImm(pc);
+		recConditionalExit(recSetBranchEQ(0, process), branchTo, swapped);
 	}
 }
 
@@ -202,29 +201,9 @@ static void recBNE_process(int process)
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
+	const bool swapped = TrySwapDelaySlot(_Rs_, _Rt_, 0, true);
 
-	recSetBranchEQ(1, process);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	recConditionalExit(recSetBranchEQ(1, process), branchTo, swapped);
 }
 
 void recBNE()
@@ -257,13 +236,13 @@ static void recBEQL_const()
 static void recBEQL_process(int process)
 {
 	u32 branchTo = ((s32)_Imm_ * 4) + pc;
-	recSetBranchEQ(0, process);
+	xForwardJump<s32> skip(recSetBranchEQ(0, process));
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -300,12 +279,12 @@ static void recBNEL_process(int process)
 {
 	u32 branchTo = ((s32)_Imm_ * 4) + pc;
 
-	recSetBranchEQ(0, process);
+	xForwardJump<s32> skip(recSetBranchEQ(0, process));
 
 	SaveBranchState();
 	SetBranchImm(pc + 4);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	// recopy the next inst
 	LoadBranchState();
@@ -366,29 +345,8 @@ void recBLTZAL()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
-
-	recSetBranchL(1);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	recConditionalExit(recSetBranchL(1), branchTo, swapped);
 }
 
 ////////////////////////////////////////////////////
@@ -415,29 +373,8 @@ void recBGEZAL()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
-
-	recSetBranchL(0);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	recConditionalExit(recSetBranchL(0), branchTo, swapped);
 }
 
 ////////////////////////////////////////////////////
@@ -466,13 +403,13 @@ void recBLTZALL()
 		return;
 	}
 
-	recSetBranchL(1);
+	xForwardJump<s32> skip(recSetBranchL(1));
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -504,13 +441,13 @@ void recBGEZALL()
 		return;
 	}
 
-	recSetBranchL(0);
+	xForwardJump<s32> skip(recSetBranchL(0));
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -534,7 +471,7 @@ void recBLEZ()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
 	const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
 	_eeFlushAllDirty();
 
@@ -543,27 +480,7 @@ void recBLEZ()
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JG32(0);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	recConditionalExit(Jcc_Greater, branchTo, swapped);
 }
 
 //// BGTZ
@@ -583,7 +500,7 @@ void recBGTZ()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
 	const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
 	_eeFlushAllDirty();
 
@@ -592,27 +509,7 @@ void recBGTZ()
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JLE32(0);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	recConditionalExit(Jcc_LessOrEqual, branchTo, swapped);
 }
 
 ////////////////////////////////////////////////////
@@ -632,29 +529,8 @@ void recBLTZ()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
-	_eeFlushAllDirty();
-	recSetBranchL(1);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	recConditionalExit(recSetBranchL(1), branchTo, swapped);
 }
 
 ////////////////////////////////////////////////////
@@ -674,30 +550,8 @@ void recBGEZ()
 		return;
 	}
 
-	const bool swap = TrySwapDelaySlot(_Rs_, 0, 0, true);
-	_eeFlushAllDirty();
-
-	recSetBranchL(0);
-
-	if (!swap)
-	{
-		SaveBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(branchTo);
-
-	x86SetJ32(j32Ptr[0]);
-
-	if (!swap)
-	{
-		// recopy the next inst
-		pc -= 4;
-		LoadBranchState();
-		recompileNextInstruction(true, false);
-	}
-
-	SetBranchImm(pc);
+	const bool swapped = TrySwapDelaySlot(_Rs_, 0, 0, true);
+	recConditionalExit(recSetBranchL(0), branchTo, swapped);
 }
 
 ////////////////////////////////////////////////////
@@ -720,13 +574,13 @@ void recBLTZL()
 	}
 
 	_eeFlushAllDirty();
-	recSetBranchL(1);
+	xForwardJump<s32> skip(recSetBranchL(1));
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -753,13 +607,13 @@ void recBGEZL()
 	}
 
 	_eeFlushAllDirty();
-	recSetBranchL(0);
+	xForwardJump<s32> skip(recSetBranchL(0));
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -799,13 +653,13 @@ void recBLEZL()
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JG32(0);
+	xForwardJump<s32> skip(Jcc_Greater);
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);
@@ -839,13 +693,13 @@ void recBGTZL()
 	else
 		xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
 
-	j32Ptr[0] = JLE32(0);
+	xForwardJump<s32> skip(Jcc_LessOrEqual);
 
 	SaveBranchState();
 	recompileNextInstruction(true, false);
 	SetBranchImm(branchTo);
 
-	x86SetJ32(j32Ptr[0]);
+	skip.SetTarget();
 
 	LoadBranchState();
 	SetBranchImm(pc);

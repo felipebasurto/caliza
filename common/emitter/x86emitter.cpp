@@ -403,6 +403,10 @@ const xRegister32
 					displacement_size = 1; // forces [ebp]/[r13] to be encoded as [reg+0]!
 
 				ModRM(displacement_size, regfield, info.Index.Id & 7);
+				// A lone R12 uses REX.B and the same mandatory no-index
+				// SIB byte as RSP. ModRM r/m=4 alone would eat the displacement.
+				if ((info.Index.Id & 7) == ModRm_UseSib)
+					SibSB(0, Sib_EIZ, ModRm_UseSib);
 			}
 		}
 		else

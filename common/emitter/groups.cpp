@@ -189,7 +189,8 @@ namespace x86Emitter
 	{
 		pxAssert(param1.GetOperandSize() == param2.GetOperandSize());
 
-		xOpWrite0F(param1.GetPrefix16(), is_s8(imm) ? 0x6b : 0x69, param1, param2, is_s8(imm) ? 1 : param1.GetImmSize());
+		// IMUL r, r/m, imm is a one-byte opcode. The immediate follows the displacement.
+		xOpWrite(param1.GetPrefix16(), is_s8(imm) ? 0x6b : 0x69, param1, param2, is_s8(imm) ? 1 : param1.GetImmSize());
 
 		if (is_s8(imm))
 			xWrite8((u8)imm);
@@ -197,6 +198,7 @@ namespace x86Emitter
 			param1.xWriteImm(imm);
 	}
 
+	void xImpl_iMul::operator()(const xRegister64& to, const xRegister64& from) const { xOpWrite0F(0xaf, to, from); }
 	void xImpl_iMul::operator()(const xRegister32& to, const xRegister32& from) const { xOpWrite0F(0xaf, to, from); }
 	void xImpl_iMul::operator()(const xRegister32& to, const xIndirectVoid& src) const { xOpWrite0F(0xaf, to, src); }
 	void xImpl_iMul::operator()(const xRegister16& to, const xRegister16& from) const { xOpWrite0F(0x66, 0xaf, to, from); }

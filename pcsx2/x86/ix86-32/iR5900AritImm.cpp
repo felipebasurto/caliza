@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "R5900OpcodeTables.h"
 #include "x86/iR5900.h"
+#include "x86/EEInteger.h"
 
 using namespace x86Emitter;
 
@@ -56,8 +57,14 @@ static void recADDI_const(void)
 static void recADDI_(int info)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
-	recMoveStoT(info);
-	xADD(xRegister32(EEREC_T), _Imm_);
+	if (info & PROCESS_EE_S)
+		Integer::AddImmediate(xRegister32(EEREC_T), xRegister32(EEREC_S), _Imm_);
+	else
+	{
+		recMoveStoT(info);
+		if (_Imm_)
+			xADD(xRegister32(EEREC_T), _Imm_);
+	}
 	xMOVSX(xRegister64(EEREC_T), xRegister32(EEREC_T));
 }
 
@@ -78,8 +85,14 @@ static void recDADDI_const()
 static void recDADDI_(int info)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
-	recMoveStoT64(info);
-	xADD(xRegister64(EEREC_T), _Imm_);
+	if (info & PROCESS_EE_S)
+		Integer::AddImmediate(xRegister64(EEREC_T), xRegister64(EEREC_S), _Imm_);
+	else
+	{
+		recMoveStoT64(info);
+		if (_Imm_)
+			xADD(xRegister64(EEREC_T), _Imm_);
+	}
 }
 
 EERECOMPILE_CODEX(eeRecompileCodeRC1, DADDI, XMMINFO_WRITET | XMMINFO_READS | XMMINFO_64BITOP);
@@ -174,8 +187,17 @@ static void recLogicalOpI(int info, LogicalOp op)
 
 	if (_ImmU_ != 0)
 	{
-		recMoveStoT64(info);
-		xOP(xRegister64(EEREC_T), _ImmU_);
+		if (op == LogicalOp::AND && (info & PROCESS_EE_S))
+			Integer::MaskWord(xRegister32(EEREC_T), xRegister32(EEREC_S), _ImmU_);
+		else if (op == LogicalOp::AND && _ImmU_ == 0xff)
+			xMOVZX(xRegister32(EEREC_T), ptr8[&cpuRegs.GPR.r[_Rs_].UC[0]]);
+		else if (op == LogicalOp::AND && _ImmU_ == 0xffff)
+			xMOVZX(xRegister32(EEREC_T), ptr16[&cpuRegs.GPR.r[_Rs_].US[0]]);
+		else
+		{
+			recMoveStoT64(info);
+			xOP(xRegister64(EEREC_T), _ImmU_);
+		}
 	}
 	else
 	{

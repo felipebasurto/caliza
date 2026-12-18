@@ -46,7 +46,7 @@ namespace x86Emitter
 	{
 		using xImpl_Group3::operator();
 
-		// The following iMul-specific forms are valid for 16 and 32 bit register operands only!
+		void operator()(const xRegister64& to, const xRegister64& from) const;
 
 		void operator()(const xRegister32& to, const xRegister32& from) const;
 		void operator()(const xRegister32& to, const xIndirectVoid& src) const;

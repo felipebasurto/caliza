@@ -251,8 +251,20 @@ static size_t emit_negative_long_branch(uint8_t* buf)
 
 } // namespace
 
-int main()
+#include "ee_integer_test.inl"
+
+#include "bench_ee_integer.inl"
+
+int main(int argc, char** argv)
 {
+	testIntegerEmitter();
+#ifdef __x86_64__
+	if (argc >= 2 && std::strcmp(argv[1], "--ee-bench") == 0)
+	{
+		benchInteger(argc == 3 ? argv[2] : nullptr);
+		return 0;
+	}
+#endif
 	CodeRegion region;
 	if (!region.init(64 * 1024))
 		std::abort();

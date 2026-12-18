@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "R5900OpcodeTables.h"
 #include "x86/iR5900.h"
+#include "x86/EEInteger.h"
 
 using namespace x86Emitter;
 
@@ -323,23 +324,8 @@ EERECOMPILE_CODERC0(MULTU1, XMMINFO_READS | XMMINFO_READT | (_Rd_ ? XMMINFO_WRIT
 
 static void recDIVconst(int upper)
 {
-	s32 quot, rem;
-	if (g_cpuConstRegs[_Rs_].UL[0] == 0x80000000 && g_cpuConstRegs[_Rt_].SL[0] == -1)
-	{
-		quot = (s32)0x80000000;
-		rem = 0;
-	}
-	else if (g_cpuConstRegs[_Rt_].SL[0] != 0)
-	{
-		quot = g_cpuConstRegs[_Rs_].SL[0] / g_cpuConstRegs[_Rt_].SL[0];
-		rem = g_cpuConstRegs[_Rs_].SL[0] % g_cpuConstRegs[_Rt_].SL[0];
-	}
-	else
-	{
-		quot = (g_cpuConstRegs[_Rs_].SL[0] < 0) ? 1 : -1;
-		rem = g_cpuConstRegs[_Rs_].SL[0];
-	}
-	recWritebackConstHILO((u64)quot | ((u64)rem << 32), 0, upper);
+	const u64 result = Integer::FoldDivide(g_cpuConstRegs[_Rs_].UL[0], g_cpuConstRegs[_Rt_].UL[0], true);
+	recWritebackConstHILO(result, false, upper);
 }
 
 static void recDIV_const()
@@ -349,14 +335,17 @@ static void recDIV_const()
 
 static void recDIVsuper(int info, bool sign, bool upper, int process)
 {
+	if (process & PROCESS_CONSTT)
+	{
+		_eeMoveGPRtoR(eax, _Rs_);
+		Integer::DivideConstant(g_cpuConstRegs[_Rt_].UL[0], sign);
+		recWritebackHILO(info, false, upper);
+		return;
+	}
+
 	const xRegister32 divisor((info & PROCESS_EE_T) ? EEREC_T : ecx.GetId());
 	if (!(info & PROCESS_EE_T))
-	{
-		if (process & PROCESS_CONSTT)
-			xMOV(divisor, g_cpuConstRegs[_Rt_].UL[0]);
-		else
-			xMOV(divisor, ptr[&cpuRegs.GPR.r[_Rt_].UL[0]]);
-	}
+		xMOV(divisor, ptr[&cpuRegs.GPR.r[_Rt_].UL[0]]);
 
 	// can't use edx, it's part of the dividend
 	pxAssert(divisor.GetId() != edx.GetId());
@@ -381,7 +370,7 @@ static void recDIVsuper(int info, bool sign, bool upper, int process)
 		x86SetJ8(cont2);
 	}
 
-	xCMP(divisor, 0);
+	xTEST(divisor, divisor);
 	u8* cont3 = JNE8(0);
 	//divide by zero
 	xMOV(edx, eax);
@@ -436,19 +425,8 @@ EERECOMPILE_CODERC0(DIV, /*XMMINFO_READS |*/ XMMINFO_READT);
 //// DIVU
 static void recDIVUconst(int upper)
 {
-	u32 quot, rem;
-	if (g_cpuConstRegs[_Rt_].UL[0] != 0)
-	{
-		quot = g_cpuConstRegs[_Rs_].UL[0] / g_cpuConstRegs[_Rt_].UL[0];
-		rem = g_cpuConstRegs[_Rs_].UL[0] % g_cpuConstRegs[_Rt_].UL[0];
-	}
-	else
-	{
-		quot = 0xffffffff;
-		rem = g_cpuConstRegs[_Rs_].UL[0];
-	}
-
-	recWritebackConstHILO((u64)quot | ((u64)rem << 32), 0, upper);
+	const u64 result = Integer::FoldDivide(g_cpuConstRegs[_Rs_].UL[0], g_cpuConstRegs[_Rt_].UL[0], false);
+	recWritebackConstHILO(result, false, upper);
 }
 
 static void recDIVU_const()

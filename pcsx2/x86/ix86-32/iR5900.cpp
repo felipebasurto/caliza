@@ -17,6 +17,7 @@
 #include "vtlb.h"
 #include "x86/BaseblockEx.h"
 #include "x86/iR5900.h"
+#include "x86/EEInteger.h"
 #include "x86/iR5900Analysis.h"
 #ifdef ORBIS_PS4
 #include "ps4/ps4_jit_prof.h"
@@ -133,7 +134,7 @@ static EEINST* s_psaveInstInfo = nullptr;
 
 static u32 s_savenBlockCycles = 0;
 
-static void iBranchTest(u32 newpc = 0xffffffff);
+static void iBranchTest(u32 newpc = 0xffffffff, bool target_in_edx = false);
 static void ClearRecLUT(BASEBLOCK* base, int count);
 static u32 scaleblockcycles();
 static void recExitExecution();
@@ -302,7 +303,7 @@ void _eeFlushAllDirty()
 	_flushConstRegs(false);
 }
 
-void _eeMoveGPRtoR(const xRegister32& to, int fromgpr, bool allow_preload)
+void _eeMoveGPRtoR(const xRegister32& to, int fromgpr, bool allow_preload, s32 offset)
 {
 	if (fromgpr == 0)
 		xXOR(to, to);
@@ -322,12 +323,17 @@ void _eeMoveGPRtoR(const xRegister32& to, int fromgpr, bool allow_preload)
 		}
 
 		if (x86reg >= 0)
-			xMOV(to, xRegister32(x86reg));
+		{
+			R5900::Dynarec::Integer::AddImmediate(to, xRegister32(x86reg), offset);
+			return;
+		}
 		else if (xmmreg >= 0)
 			xMOVD(to, xRegisterSSE(xmmreg));
 		else
 			xMOV(to, ptr[&cpuRegs.GPR.r[fromgpr].UL[0]]);
 	}
+	if (offset)
+		xADD(to, offset);
 }
 
 void _eeMoveGPRtoR(const xRegister64& to, int fromgpr, bool allow_preload)
@@ -422,6 +428,7 @@ static void recError(u32 error);
 
 static const void* DispatcherEvent = nullptr;
 static const void* DispatcherReg = nullptr;
+static const void* DispatcherFromEDX = nullptr;
 static const void* JITCompile = nullptr;
 static const void* EnterRecompiledCode = nullptr;
 static const void* DispatchBlockDiscard = nullptr;
@@ -528,11 +535,9 @@ static const void* _DynGen_DispatcherReg()
 	// u32 addr = cpuRegs.pc;
 	// void(**base)() = (void(**)())recLUT[addr >> 16];
 	// base[addr >> 2]();
-	xMOV(eax, ptr[&cpuRegs.pc]);
-	xMOV(edx, eax);
-	xSHR(eax, 16);
-	xMOV(rcx, ptrNative[xComplexAddress(rcx, recLUT, rax * wordsize)]);
-	xJMP(ptrNative[rdx * (wordsize / 4) + rcx]);
+	xMOV(edx, ptr[&cpuRegs.pc]);
+	DispatcherFromEDX = xGetPtr();
+	R5900::Dynarec::Integer::DispatchFromEDX(recLUT);
 
 	return retval;
 }
@@ -1135,20 +1140,23 @@ static int* s_pCode;
 
 
 // Branch to a runtime variable target
-// pass the target in eax
+// JR/JALR pass a zero-extended PC in EDX. Keep the architectural store
+// for events, faults and unlinked blocks. The normal edge can skip reloading
+// it. EE register flushes use RAX for constants and reserve RDX as scratch
+// for this transfer. No helper call may intervene before the cycle check.
 void SetBranchReg()
 {
 	g_branch = 1;
 
-	xMOV(ptr32[&cpuRegs.pc], eax);
+	xMOV(ptr32[&cpuRegs.pc], edx);
 
 	// Test for jump to unaligned, only needed for register branches
 	//  since unaligned targets can't be encoded with imm
-	xTEST(eax, 3);
+	xTEST(dl, 3);
 	xForwardJNZ32 unaligned;
 
 	iFlushCall(FLUSH_EVERYTHING);
-	iBranchTest();
+	iBranchTest(0xffffffff, true);
 
 	unaligned.SetTarget();
 	xFastCall((const void*)recError, 1);
@@ -1635,7 +1643,7 @@ u32 scaleblockcycles_clear()
 //   noDispatch - When set true, then jump to Dispatcher.  Used by the recs
 //   for blocks which perform exception checks without branching (it's enabled by
 //   setting "g_branch = 2";
-static void iBranchTest(u32 newpc)
+static void iBranchTest(u32 newpc, bool target_in_edx)
 {
 	// Check the Event scheduler if our "cycle target" has been reached.
 	// Equiv code to:
@@ -1662,7 +1670,7 @@ static void iBranchTest(u32 newpc)
 		xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
 
 		if (newpc == 0xffffffff)
-			xJS(DispatcherReg);
+			xJS(target_in_edx ? DispatcherFromEDX : DispatcherReg);
 		else
 			recBlocks.Link(HWADDR(newpc), xJcc32(Jcc_Signed));
 

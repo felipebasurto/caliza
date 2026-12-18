@@ -62,6 +62,14 @@ static void recMoveSToRCX(int info)
 		xMOV(rcx, ptr64[&cpuRegs.GPR.r[_Rs_].UL[0]]);
 }
 
+static void recSignExtendTtoD(int info)
+{
+	if (info & PROCESS_EE_T)
+		xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_T));
+	else
+		xMOVSX(xRegister64(EEREC_D), ptr32[&cpuRegs.GPR.r[_Rt_].UL[0]]);
+}
+
 //// SLL
 static void recSLL_const()
 {
@@ -73,9 +81,13 @@ static void recSLLs_(int info, int sa)
 	// TODO: Use BMI
 	pxAssert(!(info & PROCESS_EE_XMM));
 
+	if (sa == 0)
+	{
+		recSignExtendTtoD(info);
+		return;
+	}
 	recMoveTtoD(info);
-	if (sa != 0)
-		xSHL(xRegister32(EEREC_D), sa);
+	xSHL(xRegister32(EEREC_D), sa);
 	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
 }
 
@@ -96,10 +108,14 @@ static void recSRLs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD(info);
 	if (sa != 0)
+	{
+		recMoveTtoD(info);
+		// Logical shift clears bit 31 and the dword write clears bits 32..63.
 		xSHR(xRegister32(EEREC_D), sa);
-	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
+	}
+	else
+		recSignExtendTtoD(info);
 }
 
 static void recSRL_(int info)
@@ -119,9 +135,13 @@ static void recSRAs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
+	if (sa == 0)
+	{
+		recSignExtendTtoD(info);
+		return;
+	}
 	recMoveTtoD(info);
-	if (sa != 0)
-		xSAR(xRegister32(EEREC_D), sa);
+	xSAR(xRegister32(EEREC_D), sa);
 	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
 }
 

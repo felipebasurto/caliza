@@ -93,12 +93,12 @@ void recJR()
 		// the next instruction may have flushed the register.. so reload it if so.
 		if (x86regs[wbreg].inuse && x86regs[wbreg].type == X86TYPE_PCWRITEBACK)
 		{
-			xMOV(eax, xRegister32(wbreg));
+			xMOV(edx, xRegister32(wbreg));
 			x86regs[wbreg].inuse = 0;
 		}
 		else
 		{
-			xMOV(eax, ptr[&cpuRegs.pcWriteback]);
+			xMOV(edx, ptr[&cpuRegs.pcWriteback]);
 		}
 	}
 	else
@@ -106,16 +106,16 @@ void recJR()
 		if (GPR_IS_DIRTY_CONST(_Rs_) || _hasX86reg(X86TYPE_GPR, _Rs_, 0))
 		{
 			const int x86reg = _allocX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
-			xMOV(eax, xRegister32(x86reg));
+			xMOV(edx, xRegister32(x86reg));
 		}
 		else
 		{
-			_eeMoveGPRtoR(eax, _Rs_);
+			_eeMoveGPRtoR(edx, _Rs_);
 		}
 	}
 
 
-	// Target passed in eax
+	// Target passed in edx
 	SetBranchReg();
 }
 
@@ -163,12 +163,12 @@ void recJALR()
 		// the next instruction may have flushed the register.. so reload it if so.
 		if (x86regs[wbreg].inuse && x86regs[wbreg].type == X86TYPE_PCWRITEBACK)
 		{
-			xMOV(eax, xRegister32(wbreg));
+			xMOV(edx, xRegister32(wbreg));
 			x86regs[wbreg].inuse = 0;
 		}
 		else
 		{
-			xMOV(eax, ptr[&cpuRegs.pcWriteback]);
+			xMOV(edx, ptr[&cpuRegs.pcWriteback]);
 		}
 	}
 	else
@@ -176,15 +176,15 @@ void recJALR()
 		if (GPR_IS_DIRTY_CONST(_Rs_) || _hasX86reg(X86TYPE_GPR, _Rs_, 0))
 		{
 			const int x86reg = _allocX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
-			xMOV(eax, xRegister32(x86reg));
+			xMOV(edx, xRegister32(x86reg));
 		}
 		else
 		{
-			_eeMoveGPRtoR(eax, _Rs_);
+			_eeMoveGPRtoR(edx, _Rs_);
 		}
 	}
 
-	// Target passed in eax
+	// Target passed in edx
 	SetBranchReg();
 }
 
