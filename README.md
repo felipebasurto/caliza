@@ -27,7 +27,9 @@
 > [!NOTE]
 > **Experimental PS4 homebrew.** You need a homebrew-capable PS4, your own PS2 BIOS and your own game dumps. Performance varies by game. Expect slowdowns, loading problems and crashes. Back up your saves before testing.
 
-**[Install Caliza](#install)** · **[Browse game tests](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue%20in%3Atitle%20%22%5BGame%5D%22)** · **[Report a game result](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** · **[Report a setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)**
+**[What’s new](CHANGELOG.md)** · **[Install Caliza](#install)** · **[Browse game tests](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue%20in%3Atitle%20%22%5BGame%5D%22)** · **[Report a game result](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** · **[Report a setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)**
+
+**Release alerts.** On GitHub choose **Watch → Custom → Releases** or subscribe to the [release feed](https://github.com/felipebasurto/caliza/releases.atom). In builds with News, press △ in Diagnostics and scan the QR code. You can also open **News** in the companion panel and turn on **Check GitHub on open** for this browser. The console itself does not need internet access for these notes.
 
 Check the [PS4 game tracker](https://github.com/felipebasurto/caliza/tree/game-tests#readme) for tested settings, screenshots and known slowdowns by release.
 

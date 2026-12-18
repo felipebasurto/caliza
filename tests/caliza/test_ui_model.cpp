@@ -421,6 +421,14 @@ void TestComputerAccess()
 	Tap(ctx, &Input::cross);
 	CHECK(ctx.model.screen() == Screen::Diagnostics);
 	CHECK(ctx.model.BuildView().items.front().value == "012345");
+	Tap(ctx, &Input::triangle);
+	CHECK(ctx.model.BuildView().title == "What's new");
+	CHECK(ctx.model.BuildView().subtitle == "http://ps4.local:8080#/news");
+	Tap(ctx, &Input::cross);
+	CHECK(!Posted(ctx, CommandType::ConfirmComputer));
+	Tap(ctx, &Input::circle);
+	CHECK(ctx.model.screen() == Screen::Diagnostics);
+	CHECK(ctx.model.BuildView().items.front().value == "012345");
 	Tap(ctx, &Input::cross);
 	Tap(ctx, &Input::cross);
 	CHECK(!Posted(ctx, CommandType::ConfirmComputer));

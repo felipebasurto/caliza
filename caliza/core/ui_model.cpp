@@ -572,7 +572,6 @@ void UiModel::SyncAfterSnapshot()
 			m_texture_index = ClampIndex(m_texture_index, static_cast<int>(TextureActions(m_snapshot.texture_packs, !detail_game->serial.empty()).size()));
 	m_controls_index = ClampIndex(m_controls_index, static_cast<int>(m_snapshot.controls.size()));
 	m_accessibility_index = ClampIndex(m_accessibility_index, 4);
-	m_diagnostics_index = ClampIndex(m_diagnostics_index, 1);
 	if (m_screen == Screen::FolderPicker)
 		m_picker.row_index = ClampIndex(m_picker.row_index, static_cast<int>(m_picker.rows.size()));
 
@@ -989,7 +988,10 @@ void UiModel::ActivateHome(int index)
 	else if (id == "accessibility")
 		m_screen = Screen::Accessibility;
 	else if (id == "diagnostics")
+	{
+		m_show_news = false;
 		m_screen = Screen::Diagnostics;
+	}
 }
 
 void UiModel::HandleLibrary(const LogicalInput& in)
@@ -1670,6 +1672,17 @@ void UiModel::ActivateAccessibility(int direction)
 
 void UiModel::HandleDiagnostics(const LogicalInput& in)
 {
+	if (m_show_news)
+	{
+		if (in.circle || in.triangle)
+			m_show_news = false;
+		return;
+	}
+	if (in.triangle)
+	{
+		m_show_news = true;
+		return;
+	}
 	if (in.circle)
 	{
 		OpenHome();
@@ -2716,6 +2729,32 @@ UiView UiModel::BuildView() const
 		}
 		case Screen::Diagnostics:
 		{
+			auto info = [&](const std::string& id, const std::string& label, const std::string& value) {
+				UiEntry entry;
+				entry.id = id;
+				entry.label = label;
+				entry.value = value;
+				entry.disabled = true;
+				view.items.push_back(entry);
+			};
+			if (m_show_news)
+			{
+				view.title = "What's new";
+				view.focus_id = "diagnostics:news";
+				info("news", "PS2 CPU", "New code checks");
+				info("math", "Division", "Corrected remainders");
+				info("tests", "Library tests", "Pair from Diagnostics");
+				info("results", "PS4 speed", "Testing needed");
+				view.items.front().focused = true;
+				view.items.front().detail = m_snapshot.diagnostics.web_panel_url.empty() ?
+					"Caliza checks several instructions at once before running PS2 code." :
+					"Caliza checks several instructions at once. Scan for details and release notes.";
+				view.subtitle = m_snapshot.diagnostics.web_panel_url;
+				if (!view.subtitle.empty())
+					view.subtitle += "#/news";
+				prompts({{PromptGlyph::Circle, "Back"}});
+				break;
+			}
 			view.title = "Diagnostics";
 			UiEntry report;
 			report.id = "report";
@@ -2738,19 +2777,11 @@ UiView UiModel::BuildView() const
 			report.focused = true;
 			view.focus_id = "diagnostics:report";
 			view.items.push_back(report);
-			auto info = [&](const std::string& id, const std::string& label, const std::string& value) {
-				UiEntry entry;
-				entry.id = id;
-				entry.label = label;
-				entry.value = value;
-				entry.disabled = true;
-				view.items.push_back(entry);
-			};
 			info("build", "Build ID", m_snapshot.diagnostics.build_id.empty() ? m_snapshot.build_tag : m_snapshot.diagnostics.build_id);
 			info("console", "Console status", m_snapshot.diagnostics.console_status.empty() ? "Unknown" : m_snapshot.diagnostics.console_status);
 			info("panel", "Web panel", m_snapshot.diagnostics.web_panel_connected ? "Connected" : "Not connected");
 			view.subtitle = m_snapshot.diagnostics.web_panel_url;
-			prompts({{PromptGlyph::Cross, status == "connected" ? "Disconnect" : "Open"}, {PromptGlyph::Circle, "Back"}});
+			prompts({{PromptGlyph::Cross, status == "connected" ? "Disconnect" : "Open"}, {PromptGlyph::Triangle, "News"}, {PromptGlyph::Circle, "Back"}});
 			break;
 		}
 		case Screen::FolderPicker:

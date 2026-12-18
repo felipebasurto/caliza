@@ -24,5 +24,6 @@ with zipfile.ZipFile(sys.argv[2], "x", zipfile.ZIP_DEFLATED) as out:
     out.writestr("Caliza.pkg", pkg)
     out.writestr("caliza.pyz", app.getvalue())
     out.write(root / "ps4/CONTROL.md", "README.md")
+    out.write(root / "CHANGELOG.md", "CHANGELOG.md")
     out.write(root / "COPYING.GPLv3", "COPYING.GPLv3")
     out.writestr("SHA256SUMS.txt", f'{meta["sha256"]}  Caliza.pkg\n{hashlib.sha256(app.getvalue()).hexdigest()}  caliza.pyz\n')

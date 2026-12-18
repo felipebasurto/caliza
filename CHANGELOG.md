@@ -4,6 +4,25 @@ All notable changes to Caliza are documented in this file.
 
 Caliza is free software under the GNU General Public License, version 3 or later (`COPYING.GPLv3`), based on modified PCSX2 code. Caliza does not include BIOS files, firmware, decryption keys, or games.
 
+## Unreleased · PS4 testing needed
+
+- **PS2 CPU performance.** Caliza checks up to four instructions at once before reusing compiled code. This check took 32–35% less time in a local test with 256 blocks sampled from Rumble Racing. Gameplay speed on PS4 is still unknown. See the [EE test method and results](ps4/EE-CODEGEN.md).
+- The EE recompiler also generates shorter code for arithmetic, addresses, jumps and division by constants. Fixed incorrect remainders for some signed divisions.
+- **News.** Press △ in Diagnostics for a summary on the TV. Scan the QR code or choose News in the companion panel for details. The panel can check GitHub for new releases and previews when opened. This is off by default and never uploads your game list or reports.
+- Fixed an intermittent hang when closing an idle library.
+
+To compare performance, use the same save, scene, settings and amount of play time. Include any change in audio, controls or loading in your game report. Back up saves before installing a preview.
+
+## [0.7.0-test.2](https://github.com/felipebasurto/caliza/releases/tag/v0.7.0-test.2) · 2026-12-18
+
+- One ZIP contains the PS4 package, computer tool and instructions. In the companion panel choose **Diagnostics → Test my library → Copy instructions** to get started. Confirm the matching six digits on the TV.
+- Review the local report before sharing. Startup checks can miss gameplay problems, including menus that animate while loading is stuck.
+
+## [0.7.0-test.1](https://github.com/felipebasurto/caliza/releases/tag/v0.7.0-test.1) · 2026-12-18
+
+- Combined play and automated library testing in one PS4 app. Added a game summary and optional recommended settings for the European releases of Hit & Run and Underground 2.
+- Reduced repeated work during video conversion, fixed a write past the RGB block and added warnings for incomplete disc images.
+
 ## [0.6.0] - 2026-12-13
 
 > Alpha build tested on host only; on-console PS4 validation is still pending. Host transport, disc-image and input-packet measurements are not gameplay claims.

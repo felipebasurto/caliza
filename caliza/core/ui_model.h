@@ -477,7 +477,7 @@ private:
 	int m_controls_index = 0;
 	bool m_controls_capture = false;
 	int m_accessibility_index = 0;
-	int m_diagnostics_index = 0;
+	bool m_show_news = false;
 	DialogState m_dialog;
 	KeyboardState m_keyboard;
 	PickerState m_picker;

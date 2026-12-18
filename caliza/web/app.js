@@ -327,7 +327,9 @@ function render(options = {}) {
   updateNav();
   const main = $("main");
   if (!main) return;
-  if (!app.booted) {
+  if (app.route.name === "news") {
+    main.innerHTML = renderNews();
+  } else if (!app.booted) {
     main.innerHTML = renderBoot();
   } else if (app.connection === "offline" && !app.state) {
     main.innerHTML = renderOffline();
@@ -349,7 +351,107 @@ function focusMainHeading() {
     if (heading) heading.focus({ preventScroll: false });
   });
 }
+// Notes are bundled. Only the opted-in browser queries public release metadata.
+const newsEdition = "2026-12-18-ee";
+const releases = "https://github.com/felipebasurto/caliza/releases";
+const newsKey = "caliza.lastReadNews";
+const checksKey = "caliza.checkReleases";
+const seenKey = "caliza.lastReadRelease";
+let readNews = false, checksEnabled = false, seenTag = "";
+let latest = null, pendingCheck = null;
+try {
+  readNews = localStorage.getItem(newsKey) === newsEdition;
+  checksEnabled = localStorage.getItem(checksKey) === "yes";
+  seenTag = localStorage.getItem(seenKey) || "";
+} catch {}
+function hasUnreadNews() {
+  return !readNews || (latest && latest.tag_name !== seenTag);
+}
+async function checkReleases() {
+  if (!checksEnabled || pendingCheck) return;
+  const controller = new AbortController();
+  pendingCheck = controller;
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const response = await fetch("https://api.github.com/repos/felipebasurto/caliza/releases?per_page=5", {
+      credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", signal: controller.signal,
+    });
+    if (!response.ok) return;
+    const entries = await response.json();
+    if (pendingCheck !== controller || !Array.isArray(entries)) return;
+    latest = entries.filter(r => r && !r.draft && typeof r.tag_name === "string" &&
+      /^v[0-9][A-Za-z0-9._-]{0,60}$/.test(r.tag_name) && Number.isFinite(Date.parse(r.published_at)))
+      .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0] || null;
+  } catch {
+    // Network failures never change the last release read.
+  } finally {
+    clearTimeout(timer);
+    if (pendingCheck === controller) {
+      pendingCheck = null;
+      if (["news", "library"].includes(app.route.name)) render();
+      else updateNav();
+    }
+  }
+}
+function toggleReleaseChecks() {
+  checksEnabled = !checksEnabled;
+  try { localStorage.setItem(checksKey, checksEnabled ? "yes" : "no"); } catch {}
+  if (checksEnabled) checkReleases();
+  else {
+    pendingCheck?.abort();
+    pendingCheck = null;
+    latest = null;
+  }
+  render();
+}
+function renderNews() {
+  const status = pendingCheck ? "Checking GitHub…" : latest ?
+    `Latest on GitHub · <a href="${releases}/tag/${latest.tag_name}" target="_blank" rel="noopener noreferrer">${latest.tag_name} (${latest.prerelease ? "Preview" : "Release"}) ↗</a>` :
+    "Could not check GitHub. Notes below are available offline.";
+  return `<section class="view news">
+    <div class="view-header"><div class="view-title">
+      <h1 data-view-heading tabindex="-1">What's new</h1>
+      <p>Notes included with this copy of Caliza.</p>
+      ${checksEnabled ? `<p role="status">${status}</p>` : ""}
+    </div></div>
+    <article class="panel panel-pad">
+      <p class="news-date">Development build · 18 December 2026</p>
+      <h2>Faster checks for PS2 code</h2>
+      <p>Games can rewrite their own instructions. Caliza now checks up to four at a time before reusing a compiled block. We also fixed incorrect remainders in some divisions with negative results.</p>
+      <p>Local tests took less time. We still need PS4 gameplay results. Try the same save, scene and settings as before and tell us about slowdowns, freezes or changes in sound.</p>
+      <a class="button ghost" href="/report.html" data-focus-id="news-report">Create a game summary</a>
+    </article>
+    <article>
+      <p class="news-date">0.7.0-test.2 · Preview</p>
+      <h2>Test your library from a computer</h2>
+      <p>Open Diagnostics on the PS4. On this panel, choose Test my library and copy the instructions. Confirm the six digits on the TV. Caliza checks startup and saves a report on your computer for you to review before sharing.</p>
+      <a href="#/diagnostics" data-focus-id="news-diagnostics">Open Diagnostics</a>
+    </article>
+    <article>
+      <p class="news-date">Future releases</p>
+      <h2>Get release notifications</h2>
+      <p>Check for new releases and previews when this browser opens the panel. GitHub receives your IP address and may see the panel address. Your library and reports stay private.</p>
+      <button type="button" class="button ghost" data-action="release-checks" data-focus-id="release-checks" aria-pressed="${checksEnabled}">Check GitHub on open · ${checksEnabled ? "On" : "Off"}</button>
+      <p>On GitHub, use Watch → Custom → Releases. Back up your saves before installing a preview. It replaces the existing app.</p>
+      <div class="header-controls">
+        <a href="${releases}" target="_blank" rel="noopener noreferrer" data-focus-id="news-releases">All releases ↗</a>
+        <a href="${releases}.atom" target="_blank" rel="noopener noreferrer" data-focus-id="news-feed">Atom feed ↗</a>
+      </div>
+    </article>
+  </section>`;
+}
+
 function updateNav() {
+  if (app.route.name === "news" && !readNews) {
+    readNews = true;
+    try { localStorage.setItem(newsKey, newsEdition); } catch {}
+  }
+  if (app.route.name === "news" && latest && latest.tag_name !== seenTag) {
+    seenTag = latest.tag_name;
+    try { localStorage.setItem(seenKey, seenTag); } catch {}
+  }
+  const badge = $("news-badge");
+  if (badge) badge.hidden = !hasUnreadNews();
   const section = app.route.name === "game" ? "library" : app.route.name;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     if (link.dataset.nav === section) link.setAttribute("aria-current", "page");
@@ -365,7 +467,7 @@ function parseRoute() {
     let id = parts.slice(1).join("/");
     try { id = decodeURIComponent(id); } catch (error) {}
     app.route = { name: "game", id };
-  } else if (["memory", "discs", "diagnostics", "library"].includes(name)) {
+  } else if (["memory", "discs", "diagnostics", "library", "news"].includes(name)) {
     app.route = { name };
   } else {
     app.route = { name: "library" };
@@ -438,7 +540,7 @@ function renderLibrary() {
   } else {
     content = '<div class="library-grid" aria-label="Games">' + games.map(gameCardHtml).join("") + '</div>';
   }
-  return '<section class="view"><div class="view-header"><div class="view-title"><h1 data-view-heading tabindex="-1">Library</h1><p>Browse the collection reported by the console. Covers and metadata load only from the live API.</p></div><div class="header-controls"><button class="icon-button" type="button" data-action="refresh-library" data-focus-id="refresh-library" aria-label="Refresh library">' + icon("refresh") + '<span>Refresh</span></button></div></div>' +
+  return '<section class="view"><div class="view-header"><div class="view-title"><h1 data-view-heading tabindex="-1">Library</h1><p>' + (!hasUnreadNews() ? 'Browse the games on your PS4.' : '<a href="#/news" data-focus-id="library-news">What’s new · ' + (latest && latest.tag_name !== seenTag ? latest.tag_name : 'PS2 performance and library tests') + '</a>') + '</p></div><div class="header-controls"><button class="icon-button" type="button" data-action="refresh-library" data-focus-id="refresh-library" aria-label="Refresh library">' + icon("refresh") + '<span>Refresh</span></button></div></div>' +
     nowPlayingHtml() +
     '<div class="toolbar panel panel-pad"><div class="search-row"><label class="search-field"><svg aria-hidden="true"><use href="#i-search"></use></svg><input class="input" id="library-search" data-focus-id="library-search" type="search" autocomplete="off" enterkeyhint="search" placeholder="Search title, serial or file" value="' + esc(app.filters.query) + '" aria-label="Search games"></label><span class="library-count">' + games.length + ' of ' + total + '</span></div><div class="filter-row" aria-label="Library filters">' + filterButtons + '</div></div>' +
     content + '</section>';
@@ -1077,6 +1179,7 @@ function bindDynamic(root) {
     el.addEventListener("click", (event) => {
       const action = el.dataset.action;
       if (action === "open-game") navigate("/game/" + enc(el.dataset.id));
+      else if (action === "release-checks") toggleReleaseChecks();
       else if (action === "refresh-library") refreshLibrary();
       else if (action === "retry-connection") { app.booted = false; app.state = null; setConnection("connecting", "Connecting"); bootstrap(); }
       else if (action === "filter-mode") { app.filters.mode = el.dataset.mode; render(); }
@@ -1258,7 +1361,7 @@ document.addEventListener("keydown", (event) => {
   if (moveFocus(dx, dy)) event.preventDefault();
 });
 function cycleSection(delta) {
-  const order = ["library", "memory", "discs", "diagnostics"];
+  const order = ["library", "memory", "discs", "diagnostics", "news"];
   const current = app.route.name === "game" ? "library" : app.route.name;
   const next = order[(order.indexOf(current) + delta + order.length) % order.length];
   navigate("/" + next);
@@ -1386,5 +1489,8 @@ window.CALIZA = {
   flushSave,
   _test: { effectiveSetting, optionLabel, bytesHuman, cardSize, parseRoute },
 };
-if (!TEST_MODE) bootstrap();
+if (!TEST_MODE) {
+  bootstrap();
+  checkReleases();
+}
 })();

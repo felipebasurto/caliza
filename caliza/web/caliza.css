@@ -1225,3 +1225,22 @@ html[data-contrast="high"] {
   .connection-pill { max-inline-size: 9.5rem; overflow: clip; }
   .choice-grid { grid-template-columns: 1fr; }
 }
+
+#news-badge {
+  margin-inline-start: auto;
+  padding: 0.1em 0.55em;
+  font-size: 0.78em;
+  background: var(--ice);
+  color: var(--basalt);
+  border-radius: 1em;
+}
+.news { max-inline-size: 54rem; }
+.news article { display: grid; justify-items: start; gap: var(--space-m); }
+.news article:not(.panel) { padding-inline: var(--space-m); }
+.news article:not(.panel) + article { padding-block-start: var(--space-l); border-block-start: 1px solid var(--line); }
+.news h2, .news p { margin: 0; }
+.news p { max-inline-size: 68ch; color: var(--muted); line-height: 1.5; }
+.news .news-date { color: var(--ice); font-weight: 700; }
+.news a:not(.button), [data-focus-id="library-news"] { color: var(--ice); text-underline-offset: 0.22em; }
+
+.news a, [data-focus-id="library-news"] { overflow-wrap: anywhere; }

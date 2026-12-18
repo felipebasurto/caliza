@@ -114,7 +114,7 @@ done
 
 echo '== web panel smoke =='
 node ps4/tools/test_lab_start.cjs
-(cd caliza/web && node smoke-test.mjs && node report-test.mjs)
+(cd caliza/web && node smoke-test.mjs && node report-test.mjs && node news-test.mjs)
 
 if command -v chdman >/dev/null 2>&1; then
   echo '== real libchdr =='
