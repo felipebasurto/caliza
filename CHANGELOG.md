@@ -6,6 +6,8 @@ Caliza is free software under the GNU General Public License, version 3 or later
 
 ## Unreleased · PS4 testing needed
 
+- **EE recompiler, round 3.** Long sequences of integer arithmetic can now use up to 12 CPU registers. Caliza also avoids saving temporary values that the game immediately replaces and simplifies some masked shifts. Several synthetic workloads ran faster on the host. A few mixed workloads showed small slowdowns. [Test results and limits](ps4/EE-CODEGEN.md) are available. Gameplay speed on PS4 remains unverified.
+
 - **EE recompiler, round 2.** Caliza reuses register analysis when compiling PS2 code and shares recovery code between compatible blocks. This saves space in the code cache and reduced compilation time on longer host test blocks. Gameplay speed still needs testing on PS4. The revised test also found that the earlier 68.5% synthetic execution gain did not reproduce consistently with full register analysis. See the [round 2 measurements](ps4/EE-CODEGEN.md).
 - **IOP correctness.** Byte and halfword writes now pass only the requested bits to memory handlers.
 

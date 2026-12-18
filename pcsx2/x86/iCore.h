@@ -98,7 +98,7 @@ extern _x86regs x86regs[iREGCNT_GPR], s_saveX86regs[iREGCNT_GPR];
 
 bool _isAllocatableX86reg(int x86reg);
 void _initX86regs();
-int _getFreeX86reg(int mode);
+int _getFreeX86reg(int mode, int type);
 int _allocX86reg(int type, int reg, int mode);
 int _checkX86reg(int type, int reg, int mode);
 bool _hasX86reg(int type, int reg, int required_mode = 0);
@@ -217,6 +217,10 @@ struct EEINST
 	// uses XMMTYPE_ flags; if type == XMMTYPE_TEMP, not used
 	u8 writeType[3], writeReg[3]; // reg written in this inst, 0 if no reg
 	u8 readType[4], readReg[4];
+	u8 discardOnRename : 5; // EE integer source overwritten before the next observer, or zero
+	u8 borrowScratch : 1;
+	u8 releaseScratch : 1;
+	u8 shiftNonnegative : 1;
 };
 
 extern EEINST* g_pCurInstInfo; // info for the cur instruction

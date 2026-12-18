@@ -20,6 +20,7 @@
 #include "x86/EEInteger.h"
 #include "x86/EEBlockGuard.h"
 #include "x86/EENextUse.h"
+#include "x86/EEOverwrite.h"
 #include "x86/iR5900Analysis.h"
 #ifdef ORBIS_PS4
 #include "ps4/ps4_jit_prof.h"
@@ -2102,6 +2103,12 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 		//If the COP0 DIE bit is disabled, cycles should be doubled.
 		s_nBlockCycles += opcode.cycles * (2 - ((cpuRegs.CP0.n.Config >> 18) & 0x1));
 		opcode.recompile();
+		if (g_pCurInstInfo->releaseScratch)
+		{
+			for (int reg : EEOverwrite::ScratchRegisters)
+				if (x86regs[reg].inuse)
+					_freeX86reg(reg);
+		}
 	}
 
 	if (!swapped_delay_slot)
@@ -2922,11 +2929,21 @@ StartRecomp:
 		_recClearInst(pcur);
 		pcur->info = 0;
 
+#if defined(ARITHMETIC_RECOMPILE) && defined(ARITHMETICIMM_RECOMPILE) && defined(SHIFT_RECOMPILE)
+		// Breakpoints and memchecks split blocks above. Dynamic patches can
+		// still replace instructions between analysis and emission.
+		const bool analyze_overwrites = n == 0 && !Patch::HasDynamicPatches();
+#else
+		constexpr bool analyze_overwrites = false;
+#endif
+		EEOverwrite overwrites;
 		for (i = s_nEndBlock; i > startpc; i -= 4)
 		{
 			cpuRegs.code = *(int*)PSM(i - 4);
 			pcur[-1] = pcur[0];
 			recBackpropBSC(cpuRegs.code, pcur - 1, pcur);
+			if (analyze_overwrites)
+				overwrites.Analyze(cpuRegs.code, *pcur);
 			pcur--;
 
 			has_cop2_instructions |= (_Opcode_ == 022 || _Opcode_ == 066 || _Opcode_ == 076);

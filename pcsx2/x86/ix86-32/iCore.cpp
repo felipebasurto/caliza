@@ -6,6 +6,7 @@
 #include "Vif.h"
 #include "x86/iR3000A.h"
 #include "x86/iR5900.h"
+#include "x86/EEOverwrite.h"
 
 #include <bit>
 
@@ -30,7 +31,7 @@ void _initX86regs()
 	g_x86checknext = 0;
 }
 
-int _getFreeX86reg(int mode)
+int _getFreeX86reg(int mode, int type)
 {
 	int tempi = -1;
 	u32 bestcount = 0x10000;
@@ -52,6 +53,15 @@ int _getFreeX86reg(int mode)
 			g_x86checknext = (reg + 1) % iREGCNT_GPR;
 			return reg;
 		}
+	}
+
+	// Borrow only after exhausting the regular pool. This path is EE-only.
+	if (type == X86TYPE_GPR && !(mode & (MODE_CALLEESAVED | MODE_COP2)) &&
+		g_pCurInstInfo && g_pCurInstInfo->borrowScratch)
+	{
+		for (int reg : EEOverwrite::ScratchRegisters)
+			if (!x86regs[reg].inuse)
+				return reg;
 	}
 
 	for (uint i = 0; i < iREGCNT_GPR; i++)
@@ -268,7 +278,7 @@ int _allocX86reg(int type, int reg, int mode)
 		}
 	}
 
-	const int regnum = _getFreeX86reg(mode);
+	const int regnum = _getFreeX86reg(mode, type);
 	xRegister64 new_reg(regnum);
 	x86regs[regnum].type = type;
 	x86regs[regnum].reg = reg;

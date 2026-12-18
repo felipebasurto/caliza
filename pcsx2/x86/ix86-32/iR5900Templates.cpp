@@ -65,8 +65,9 @@ int _eeTryRenameReg(int to, int from, int fromx86, int other, int xmminfo)
 
 	RALOG("Renaming %s to %s\n", R3000A::disRNameGPR[from], R3000A::disRNameGPR[to]);
 
-	// flush back when it's been modified
-	if (x86regs[fromx86].mode & MODE_WRITE && EEINST_LIVETEST(from))
+	// Preserve dirty sources unless this exact rename has a proven overwrite.
+	if ((x86regs[fromx86].mode & MODE_WRITE) && EEINST_LIVETEST(from) &&
+		(from == 0 || from != g_pCurInstInfo->discardOnRename))
 		_writebackX86Reg(fromx86);
 
 	// remove all references to renamed-to register

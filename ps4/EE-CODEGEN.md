@@ -1,5 +1,35 @@
 # EE recompiler measurements · December 2026
 
+## Round 3 · integer register pressure vs `8ed810e`
+
+The [backward pass](../pcsx2/x86/EEOverwrite.h) identifies a last read whose source will be overwritten by straight-line integer code. When the allocator renames that register, the old low word pair can stay out of memory. The pass stops at loads, stores, conditional writes, branches, trapping operations and unknown instructions. The global conservative writeback policy stays enabled. Blocks with breakpoint or memcheck entry and builds with dynamic patches active use the original path.
+
+A run of at least 12 eligible register arithmetic instructions may borrow RCX, RDX and RDI once the normal register pool is full. Only the listed emitters are eligible. They leave these registers untouched apart from allocator operands. RAX stays reserved. The last instruction returns all three registers and writes back dirty values before any subsequent instruction. Keep this list in sync with scratch usage if an emitter changes. An adjacent ANDI and SLL also skip sign extension when the mask proves the shifted sign bit is clear.
+
+### Host measurements
+
+The x86-64 harness used production backpropagation, priority updates and EE emitters. Execution replays the generated bodies on an Apple Silicon Mac under Rosetta. Each column gives the median of 33 paired percentage differences after warm-up in three batches of 11 alternating pairs, with the reverse comparison normalized to the same baseline. The repeat used new runs of both orders. These are synthetic inputs. The Jaguar column is LLVM MCA 17 targeting btver2, 100 iterations. Loads and stores count static 64-bit GPR accesses relative to RBX. Neither the host times nor the model measure frame rates.
+
+| Block | GPR loads / stores before → after | x86 bytes | A/A | A/B | B/A | Repeat A/B and B/A | Modeled cycles |
+|---|---|---|---:|---:|---:|---|---|
+| Pixel packing | 6 / 58 → 6 / 10 | 653 → 419 | +0.5% | −41.8% | −42.2% | −42.2%, −41.9% | 8,857 → 5,759 |
+| 12-register arithmetic | 33 / 33 → 12 / 12 | 636 → 466 | 0.0% | −19.9% | −19.3% | −19.4%, −17.4% | 9,358 → 7,260 |
+| 16-register arithmetic | 62 / 61 → 43 / 43 | 992 → 839 | −0.4% | −27.7% | −27.7% | −28.3%, −27.1% | 13,960 → 12,159 |
+| Ring | 20 / 26 → 7 / 14 | 775 → 652 | −3.2% | −17.1% | −17.4% | −16.6%, −14.5% | 11,359 → 9,909 |
+| Mixed integers | 2 / 28 → 2 / 14 | 738 → 682 | +1.0% | +1.1% | +1.8% | +3.9%, −0.1% | 8,912 → 8,212 |
+| Masks and shifts | 1 / 26 → 1 / 10 | 634 → 552 | +0.8% | +1.3% | +2.0% | −1.3%, +0.9% | 9,008 → 7,909 |
+| Six-register control | 1 / 5 → 1 / 5 | 712 → 712 | +2.3% | −0.1% | −0.3% | −0.2%, +0.3% | 10,358 → 10,358 |
+
+The ring's dirty evictions dropped from 19 to 4. Earlier runs had much higher host noise and smaller gains on this workload. The mixed integer and mask tests have possible small slowdowns on Rosetta. Verify both on hardware. Compilation timing varied with process order, so no compilation speedup is claimed. Preferring overwritten registers for eviction and folding a second operand directly from memory were discarded. The latter saved instructions but slowed the ring by about 15–17% in both orders. Borrowing registers in short runs also regressed a zero-store workload.
+
+### Correctness
+
+Run `bash ps4/tools/bench-ee.sh` for the persistent tests, including overwrite barriers, register lifetime, 2,097,152 mask/shift cases and the existing next-use differential check. A supplementary local harness compared 4,096 random blocks and 2,048 high-pressure blocks with an independent interpreter on two seeds each, including PC, full GPRs and 64 KiB of RAM. A separate protected-memory test used all three borrowed registers before memory operations. It checked the release boundary, handled 165 faults in 840 executions, resumed at the same host instruction and detected intentional RSI corruption in a negative control.
+
+PS4 gameplay, Orbis fault handling, peripheral effects, audio, image hashes and dynamic-patch titles still need hardware verification. Compare the same package pair, CRC, save, inputs, settings, warm-up and frame range. Prioritize Hit & Run PAL on foot separately from its pre-Start hang, Crash Twinsanity PAL and Burnout 3.
+
+---
+
 ## Round 2 · compilation and EE code cache vs `9d29702`
 
 The [allocator](../pcsx2/x86/EENextUse.h) remembers the next read or write of each EE integer register while the analysis window advances. It still uses the original search for the final eight instructions and for other register classes. The cache expires at block boundaries, on a changed window end or when the cursor moves backwards. The [differential test](tests/test_ee_next_use.cpp) compares 720,896 allocator counters against the original scan, including rewinds and reuse of the same analysis storage. Run `bash ps4/tools/bench-ee.sh` for this check, guard mutations and IOP argument-width tests.

@@ -88,7 +88,8 @@ static void recSLLs_(int info, int sa)
 	}
 	recMoveTtoD(info);
 	xSHL(xRegister32(EEREC_D), sa);
-	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
+	if (!g_pCurInstInfo->shiftNonnegative)
+		xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
 }
 
 static void recSLL_(int info)
