@@ -332,6 +332,18 @@ void TestRealScanCancellationAndDisconnect()
 	}
 }
 
+void TestIdleBackendShutdown()
+{
+	TempDir temp;
+	const auto options = HostBackendOptions(temp.path + "/data", temp.path + "/usb0", 0);
+	for (int i = 0; i < 64; ++i)
+	{
+		StorageBackend backend(options);
+		if (i % 2)
+			(void)backend.GetSnapshot();
+	}
+}
+
 void TestBackendSavedSourceRestartPersistence()
 {
 	TempDir temp;
@@ -727,6 +739,7 @@ int main()
 	TestSavedSourceStore();
 	TestInternalRootRejectedAsScanSource();
 	TestRealScanCancellationAndDisconnect();
+	TestIdleBackendShutdown();
 	TestBackendSavedSourceRestartPersistence();
 	TestCompressedImageHeaderValidation();
 	TestShortVolume();

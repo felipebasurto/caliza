@@ -1044,13 +1044,17 @@ public:
 		scan_engine.Start(
 			[this](const ScanJob& job, const ScanProgress& progress, const GameEntry* game) { OnScanProgress(job, progress, game); },
 			[this](const ScanJob& job, const ScanOutcome& outcome) { OnScanDone(job, outcome); });
-		stop_commands.store(false, std::memory_order_release);
 		command_thread = std::thread(&Impl::CommandMain, this);
 	}
 
 	~Impl()
 	{
-		stop_commands.store(true, std::memory_order_release);
+		{
+			// Publish under the wait mutex so shutdown cannot race the
+			// worker between checking its predicate and going to sleep.
+			std::lock_guard<std::mutex> lock(mutex);
+			stop_commands = true;
+		}
 		command_cv.notify_all();
 		if (command_thread.joinable())
 			command_thread.join();
@@ -1268,8 +1272,8 @@ private:
 			std::pair<CommandId, Command> work;
 			{
 				std::unique_lock<std::mutex> lock(mutex);
-				command_cv.wait(lock, [this] { return stop_commands.load(std::memory_order_acquire) || !commands.empty(); });
-				if (stop_commands.load(std::memory_order_acquire) && commands.empty())
+				command_cv.wait(lock, [this] { return stop_commands || !commands.empty(); });
+				if (stop_commands && commands.empty())
 					return;
 				work = std::move(commands.front());
 				commands.pop_front();
@@ -1723,7 +1727,7 @@ private:
 	std::deque<std::pair<CommandId, Command>> commands;
 	std::condition_variable command_cv;
 	std::thread command_thread;
-	std::atomic<bool> stop_commands{false};
+	bool stop_commands = false;
 	CommandId next_command = 1;
 	uint64_t next_scan_batch = 1;
 	std::map<uint64_t, ScanBatch> scan_batches;
