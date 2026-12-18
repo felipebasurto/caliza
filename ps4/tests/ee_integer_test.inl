@@ -46,6 +46,7 @@ static void testRegisterDispatch()
 	unaligned.SetTarget();
 	xMOV(eax, -1);
 	xRET();
+	assert(xGetPtr() - entry < 128); // Keep the mock exit within short branch range on encoding-only hosts.
 #ifdef __x86_64__
 	struct State { u32 pc, pad; u64 cycle, next; };
 	auto jump = reinterpret_cast<int (*)(u64, State*)>(entry);
