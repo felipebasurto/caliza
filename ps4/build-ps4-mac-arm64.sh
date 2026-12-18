@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the PS4 package in a native arm64 Linux container on Apple Silicon, cross-compiling x86_64 Orbis objects.
 set -euo pipefail
+# Ship one app. Lab requests require a separately paired key.
+export CALIZA_LAB="${CALIZA_LAB:-1}"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 mode="${1:-package}"

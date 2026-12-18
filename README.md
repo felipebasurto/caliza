@@ -207,6 +207,10 @@ bash ps4/build-ps4.sh package
 
 `python3 ps4/tools/make_brand_assets.py` generates the logo, console icon, and companion-panel marks from one source.
 
+## Automated game checks
+
+Caliza includes optional Lab controls. The [computer-side agent](ps4/AGENT-QUICKSTART.md) can launch each visible, launchable game, measure emulation progress, return to the library and prepare a private summary. Share a selected disc's results in an existing GitHub issue after reviewing them. The agent requires pairing on a trusted LAN. Normal play needs no setup. [Advanced controls and scripted routes](ps4/CALIZA-LAB.md).
+
 ## Reporting issues
 
 [Search existing reports](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue) by game or disc ID. Add a comment for the same result or symptom. Otherwise, use one of these forms.

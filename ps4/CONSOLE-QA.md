@@ -1,6 +1,6 @@
 # PS4 hardware testing
 
-For unattended batches on a private test build, see [Caliza Lab](CALIZA-LAB.md).
+For unattended batches on a paired console, see [Caliza Lab](CALIZA-LAB.md).
 
 Install the candidate PKG on a PS4 already configured to run homebrew. Enable the console's FTP server for diagnostics before opening Caliza. Use the console's IP address and the exact build tag supplied with the PKG.
 

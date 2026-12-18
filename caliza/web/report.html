@@ -74,7 +74,7 @@ function gameSessions(text) {
   const sessions = [];
   const report = /^Caliza logs report\r?$/m.test(text);
   let section = report ? null : "Boot log";
-  let build, game, previous;
+  let build, game, previous, scene;
   for (const [line] of text.matchAll(/[^\r\n]+/g)) {
     let match;
     if (report && line.startsWith("===== ")) {
@@ -94,7 +94,8 @@ function gameSessions(text) {
       ].find(([prefix]) => line.startsWith("[boot] game: " + prefix));
       const format = /\.(iso|bin|img|mdf|chd|cso|zso|elf)$/i.exec(line)?.[1].toUpperCase();
       game = { section, build, format, storage: storage?.[1], ticks: 0, cycles: 0, disc: 0, retries: 0, failures: 0, past: 0 };
-      previous = null;
+      previous = scene = null;
+      game.windows = [[], []];
       sessions.push(game);
     } else if (!game) {
       continue;
@@ -102,6 +103,8 @@ function gameSessions(text) {
       game.serial = match[1];
     } else if ((match = /^\[boot\] renderer: (hardware|software|paraLLEl-GS) /.exec(line))) {
       game.renderer = match[1];
+    } else if ((match = /^\[pgs\] super sampling X(1|2|4|8|16)(?: ordered)? \(/.exec(line))) {
+      game.pgsSamples = Number(match[1]);
     } else if ((match = /^\[dbg\] merge\[\d+\]: res=\d+,\d+ fs=\d+,\d+ mult=(\d{1,2}\.\d{2})\b/.exec(line))) {
       game.scale = Number(match[1]);
     } else if ((match = /^\[boot\] runtime perf: EECycleRate=(-?\d) EECycleSkip=(\d) vuThread=([01]) /.exec(line))) {
@@ -111,16 +114,21 @@ function gameSessions(text) {
       game.retries += Number(match[1]);
       game.failures += Number(match[2]);
       game.past += Number(match[3]);
+    } else if (line.startsWith("[scene]")) {
+      scene = /^\[scene\] ms=(\d{1,5}) vsync=(\d{1,4}) csc=(\d{1,9}) ee=(\d{1,4}) gpu=(-1|\d{1,4})$/.exec(line)?.slice(1).map(Number);
     } else if ((match = /^\[boot\] t\+(\d{1,8})s state=(\d+) eepc=[\da-f]+ eecy=(\d{1,16}) /.exec(line))) {
       // The PS4 ticker samples roughly once a second. Skip pauses, gaps and counter resets.
       const current = { time: Number(match[1]), cycles: Number(match[3]) };
       if (previous && match[2] === "2" && current.time === previous.time + 1) {
+        if (scene && scene[0] >= 500 && scene[0] <= 2500 && scene[3] <= 1000 && scene[4] <= 1000)
+          game.windows[Number(scene[2] > 0)].push(scene);
         const delta = current.cycles - previous.cycles;
         if (delta >= 0 && delta <= 4 * ps2Clock) {
           game.cycles += delta;
           game.ticks++;
         }
       }
+      scene = null;
       previous = match[2] === "2" ? current : null;
     }
   }
@@ -134,9 +142,22 @@ function summary(game) {
   if (game.serial) lines.push("Disc ID: " + game.serial);
   if (game.format || game.storage) lines.push("Source: " + [game.format, game.storage].filter(Boolean).join(" / "));
   if (game.renderer) lines.push("Renderer: " + game.renderer);
-  if (game.scale) lines.push("Last logged render scale: " + game.scale + "×");
+  if (game.pgsSamples) lines.push("Last logged paraLLEl-GS sampling: X" + game.pgsSamples);
+  else if (game.scale && game.renderer !== "paraLLEl-GS") lines.push("Last logged render scale: " + game.scale + "×");
   if (game.perf) lines.push(game.perf);
-  if (game.ticks >= 5) {
+  for (const [index, samples] of game.windows.entries()) {
+    if (!samples.length) continue;
+    const sum = (rows, col) => rows.reduce((n, row) => n + row[col], 0);
+    const busy = rows => (sum(rows, 3) / rows.length / 10).toFixed(0);
+    const gpu = samples.filter(row => row[4] >= 0);
+    const seconds = sum(samples, 0) / 1000;
+    lines.push((index ? "With IPU CSC" : "Without IPU CSC") + ": " + (sum(samples, 1) / seconds).toFixed(1) +
+      " VSync/s over " + seconds.toFixed(1) + " s, EE " + busy(samples) + "%" +
+      (gpu.length ? ", GPU " + (sum(gpu, 4) / gpu.length / 10).toFixed(0) + "%" : ""));
+  }
+  if (game.windows.some(samples => samples.length))
+    lines.push("Includes menus. VSync counts emulated intervals. Color conversion (CSC) alone does not identify a movie.");
+  else if (game.ticks >= 5) {
     const speed = 100 * game.cycles / game.ticks / ps2Clock;
     lines.push("Estimated emulation speed (EE): " + speed.toFixed(1) + "% over " + game.ticks + " running intervals (~1 s each, may include startup and menus).");
   }

@@ -74,7 +74,7 @@ LTO_FLAGS := -flto=thin
 else
 LTO_FLAGS :=
 endif
-CALIZA_LAB ?= 0
+CALIZA_LAB ?= 1
 ifeq ($(CALIZA_LAB),1)
 LAB_FLAGS := -DCALIZA_LAB -gline-tables-only
 endif

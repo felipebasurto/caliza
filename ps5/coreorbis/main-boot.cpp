@@ -25,6 +25,10 @@
 #include "Config.h"
 #include "caliza/core/disc_set.h"
 #include "ps4/include/CalizaTune.h"
+#ifdef ORBIS_PS4
+extern "C" uint64_t ps4_probe_frames();
+extern std::atomic<unsigned> g_ps4_csc_commands;
+#endif
 #include "GameDatabase.h" // vk-285-115: the GameDB's MTVU for the live apply
 #include "VMManager.h"
 #include "R5900.h"
@@ -61,7 +65,6 @@ extern volatile unsigned long long g_orbis_map_addr;
 #ifdef CALIZA_LAB
 #include "caliza/core/lab.h"
 #include "SIO/Sio.h"
-extern "C" uint64_t ps4_probe_frames();
 #endif
 #include "ps4/include/CalizaPadInput.h"
 #include "SIO/Memcard/MemoryCardFile.h" // vk-285-48: FileMcd_EmuClose/Open
@@ -5218,7 +5221,8 @@ int main()
         static bool prev_ee_cpu_valid = false;
         const double cur_ee_cpu_s = ps4_thread_cpu_seconds(0);
         double ee_busy_ms = 0.0;
-        if (prev_ee_cpu_valid && cur_ee_cpu_s >= prev_ee_cpu_s && gpu_window_ms > 0.0)
+        const bool valid_cpu_delta = prev_ee_cpu_valid && cur_ee_cpu_s >= prev_ee_cpu_s && gpu_window_ms > 0.0;
+        if (valid_cpu_delta)
           ee_busy_ms = std::clamp(((cur_ee_cpu_s - prev_ee_cpu_s) * 1000.0) * (1000.0 / gpu_window_ms), 0.0, 1000.0);
         prev_ee_cpu_s = cur_ee_cpu_s;
         prev_ee_cpu_valid = (cur_ee_cpu_s > 0.0);
@@ -5241,6 +5245,18 @@ int main()
           const double wall_dt_ms = gpu_window_ms > 0.0 ? gpu_window_ms : (ms_between(t_flags, t_lines) + ms_between(t_sleep, t_flags));
           gpu_busy_ms = static_cast<int>(std::clamp((wall_dt_ms * static_cast<double>(d_gbusy) / static_cast<double>(d_gspan)) + 0.5, 0.0, 1000.0));
         }
+
+        // Pair these deltas with the following VM state sample. The first
+        // tick has no baseline. VSync counts guest intervals, not presents.
+        static uint64_t last_frames = 0;
+        static unsigned last_csc = 0;
+        const uint64_t frames = ps4_probe_frames();
+        const unsigned csc = g_ps4_csc_commands.load(std::memory_order_relaxed);
+        if (threads_prev_valid && frames >= last_frames && valid_cpu_delta)
+          printf("[scene] ms=%.0f vsync=%llu csc=%u ee=%.0f gpu=%d\n", gpu_window_ms,
+            static_cast<unsigned long long>(frames - last_frames), csc - last_csc, ee_busy_ms, gpu_busy_ms);
+        last_frames = frames;
+        last_csc = csc;
 
         int ks_run = 0, ks_rdy = 0, ks_umtx = 0, ks_slp = 0, ks_lock = 0;
         const int ks_n = ps4_kstate_counts(&ks_run, &ks_rdy, &ks_umtx, &ks_slp, &ks_lock);

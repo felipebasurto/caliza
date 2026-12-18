@@ -159,7 +159,8 @@ def pair(host, keyfile):
     keyfile.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not keyfile.exists():
         with keyfile.open("x") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(f.fileno(), 0o600)
             f.write(secrets.token_hex(32))
     key = keyfile.read_bytes()
     if not re.fullmatch(b"[a-f0-9]{64}", key):
@@ -344,8 +345,9 @@ class Console:
         info = request(self.host, self.args.lodestar, f"/api/check?size={len(data)}", headers, data[:1048576])
         # Lodestar can mark small homebrew as unsuitable for mounting or already installed.
         # Check the decoded SFO before requesting the separate install path.
-        if (info.get("title_id"), info.get("content_id"), info.get("pkg_size"), info.get("title"),
-                info.get("app_ver"), info.get("kind")) != (TITLE, CONTENT, len(data), "Caliza Lab", meta["version"], "game"):
+        if info.get("title") not in ("Caliza", "Caliza Lab") or (
+                info.get("title_id"), info.get("content_id"), info.get("pkg_size"),
+                info.get("app_ver"), info.get("kind")) != (TITLE, CONTENT, len(data), meta["version"], "game"):
             raise LabError("Lodestar could not validate the Caliza Lab package")
         pair(self.host, self.keyfile)
         current = installed(self.host, len(data))
@@ -730,6 +732,7 @@ def main(argv=None):
     parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby",
                                            "logs", "launch", "pull-card", *CONTROL])
     parser.add_argument("--pkg", type=Path, default=DEFAULT_PKG)
+    parser.add_argument("--build", help="pin list/run to the full caliza-<commit> reported by status")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--port", type=int, default=8844)
     parser.add_argument("--lodestar", type=int, default=8780)
@@ -756,6 +759,8 @@ def main(argv=None):
     titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
     titles.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
+    if args.build and (args.action not in ("list", "run") or not re.fullmatch(r"caliza-[0-9a-f]{40}", args.build)):
+        parser.error("--build needs list/run and a full caliza-<commit>")
     if args.fps and args.action != "logs":
         parser.error("--fps requires logs")
     if args.profile_ee and (len(args.game or []) != 1 or args.action not in ("launch", "run", "cycle")):
@@ -801,7 +806,12 @@ def main(argv=None):
         except KeyboardInterrupt:
             pass
         return 0
-    meta, data = package(args.pkg)
+    # A release bundle pins the running source revision without needing
+    # a second local copy of the installer. Deployment still hashes the PKG.
+    if args.action in ("list", "run") and args.build:
+        meta, data = {"build": args.build}, None
+    else:
+        meta, data = package(args.pkg)
     build = meta["build"]
     if args.action == "pull-card":
         console.wait_menu(build, timeout=5)
@@ -854,10 +864,15 @@ def main(argv=None):
         result = console.test(game, build, steps, root / f"{i:04d}")
         summary.append({k: v for k, v in result.items() if k != "samples"})
         save(root / "summary.json", summary)
-        print(game["title"], result["verdict"],
+        print(f"Test {i+1}/{len(games)}" if args.build else game["title"], result["verdict"],
               *(result[k] for k in ("error", "recovery_error", "image_error", "log_error") if k in result), flush=True)
         if not result["library_ready"]:
             break
+    if args.build:
+        from caliza_agent import report
+        review = root / "review.md"
+        review.write_text(report(root) + "\n", encoding="utf-8")
+        print("Local summary:", review, flush=True)
     return int(any(r["verdict"] != "boot_progress" or not r["library_ready"] or "image_error" in r or "log_error" in r
                    for r in summary))
 

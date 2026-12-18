@@ -7,6 +7,8 @@
 #     upload:  package, then put the pkg in the console's /data/pkg over FTP (PS4_HOST, PS4_FTP_PORT)
 # Uses CEMUPS4's toolchain and runtime (~/cemups4) and its sysroot and Mesa build (~/cemups4-build), read only.
 set -euo pipefail
+# Ship one app. Lab requests require a separately paired key.
+export CALIZA_LAB="${CALIZA_LAB:-1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PCSX2="$(cd "$HERE/.." && pwd)"
 PORT="${PS4_PORT_DIR:-$HOME/cemups4}"
@@ -216,9 +218,6 @@ fi
 
 if [ "$mode" = package ] || [ "$mode" = upload ]; then
     title="Caliza"
-    if [ "${CALIZA_LAB:-0}" = 1 ]; then
-        title="Caliza Lab"
-    fi
     stage="$PSB/build/stage"
     rm -rf "$stage"
     mkdir -p "$stage/sce_sys"
@@ -278,11 +277,11 @@ EOF
     # a failed validation must not leave behind a package that looks deliverable.
     PKG_PREPARE_ONLY=1 SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
         DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "$title" \
-        "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" >/dev/null
+        "${CALIZA_PS4_VERSION:-00.07}" CALIZA00 "$out" >/dev/null
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --expect-commit "$build_commit" "${validator_extra[@]}"
     pkg="$(SFO_STYLE=plain NO_RIGHT_SPRX=1 SFO_ATTRIBUTE="${SFO_ATTRIBUTE:-0x00810000}" \
         DOLPHIN_PS4_MODULES_DIR=/nonexistent "$HERE/make-pkg.sh" "$stage" ZERU00001 "$title" \
-        "${CALIZA_PS4_VERSION:-00.04}" CALIZA00 "$out" | tail -1)"
+        "${CALIZA_PS4_VERSION:-00.07}" CALIZA00 "$out" | tail -1)"
     python3 "$HERE/tools/validate_package_stage.py" "$stage" --pkg "$pkg" --expect-commit "$build_commit" "${validator_extra[@]}"
     echo "[build-ps4] package: $pkg ($(du -h "$pkg" | cut -f1))"
     # Optionally a copy elsewhere (CALIZA_PS4_PKG_DIR, e.g. a Windows folder): the current package, and the one it replaces
@@ -298,7 +297,7 @@ EOF
     fi
     if [ "${CALIZA_LAB:-0}" = 1 ]; then
         digest="$(sha256sum "$pkg" | cut -d' ' -f1)"
-        printf '{"build":"%s","sha256":"%s","version":"%s"}\n' "$build_tag" "$digest" "${CALIZA_PS4_VERSION:-00.04}" > "$pkg.lab.json"
+        printf '{"build":"%s","sha256":"%s","version":"%s"}\n' "$build_tag" "$digest" "${CALIZA_PS4_VERSION:-00.07}" > "$pkg.lab.json"
         if [ -n "$keep" ]; then
             cp "$pkg.lab.json" "$keep/"
         fi

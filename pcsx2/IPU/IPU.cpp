@@ -7,6 +7,12 @@
 #include "IPU_MultiISA.h"
 #include "IPUdma.h"
 
+#ifdef ORBIS_PS4
+#include <atomic>
+// Count commands at submission, never on a FIFO retry.
+std::atomic<unsigned> g_ps4_csc_commands{0};
+#endif
+
 #include <limits.h>
 #include "Config.h"
 
@@ -517,6 +523,9 @@ __fi void IPUCMD_WRITE(u32 val)
 			break;
 
 		case SCE_IPU_CSC:
+#ifdef ORBIS_PS4
+			g_ps4_csc_commands.fetch_add(1, std::memory_order_relaxed);
+#endif
 			break;
 
 		case SCE_IPU_PACK:

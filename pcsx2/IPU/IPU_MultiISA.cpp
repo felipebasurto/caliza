@@ -1801,8 +1801,14 @@ __ri static bool ipuCSC(tIPU_CMD_CSC csc)
 			if (!getBits64((u8*)&decoder.mb8 + 8 * ipu_cmd.pos[0], 1)) return false;
 		}
 
-		ipu_csc(decoder.mb8, decoder.rgb32, 0);
-		if (csc.OFM) ipu_dither(decoder.rgb32, decoder.rgb16, csc.DTE);
+		// The output FIFO accepts at most 8 QWC. Once any output has been
+		// accepted, the saved decoder and command cursor hold the rest.
+		if (ipu_cmd.pos[1] == 0)
+		{
+			ipu_csc(decoder.mb8, decoder.rgb32, 0);
+			if (csc.OFM)
+				ipu_dither(decoder.rgb32, decoder.rgb16, csc.DTE);
+		}
 
 		if (csc.OFM)
 		{
@@ -1841,9 +1847,12 @@ __ri static bool ipuPACK(tIPU_CMD_CSC csc)
 			if (!getBits64((u8*)&decoder.rgb32 + 8 * ipu_cmd.pos[0], 1)) return false;
 		}
 
-		ipu_dither(decoder.rgb32, decoder.rgb16, csc.DTE);
-
-		if (!csc.OFM) ipu_vq(decoder.rgb16, g_ipu_indx4);
+		// RGB16 survives a save/load. The indexed scratch buffer does not,
+		// so regenerate indices on a partial indexed transfer.
+		if (ipu_cmd.pos[1] == 0)
+			ipu_dither(decoder.rgb32, decoder.rgb16, csc.DTE);
+		if (!csc.OFM)
+			ipu_vq(decoder.rgb16, g_ipu_indx4);
 
 		if (csc.OFM)
 		{
@@ -1902,10 +1911,15 @@ __fi static void ipu_csc(macroblock_8& mb8, macroblock_rgb32& rgb32, int sgn)
 	}
 	if (sgn)
 	{
-		for (i = 0; i < 16*16; i++, p += 4)
-		{
-			*(u32*)p ^= 0x808080;
-		}
+		// A threshold pass leaves p one past the block. Sign offset
+		// applies to this block's RGB channels only, after thresholding.
+		for (auto& row : rgb32.c)
+			for (auto& pixel : row)
+			{
+				pixel.r ^= 0x80;
+				pixel.g ^= 0x80;
+				pixel.b ^= 0x80;
+			}
 	}
 }
 

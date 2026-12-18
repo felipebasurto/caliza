@@ -1,6 +1,6 @@
 # Caliza Lab on PS4
 
-Lab is an opt-in PS4 build for private testing. The normal build omits the control routes. It uses the same installed title ID as Caliza (`ZERU00001`), so installing it replaces the app. Keep a known good normal PKG. The tool never uninstalls an app or deletes a game to make an update succeed. Reinstall a normal build to remove the lab API.
+Lab ships inside Caliza. Play normally without pairing, or use the [agent quick start](AGENT-QUICKSTART.md) for automatic library checks and reviewed GitHub comments. Lab routes reject requests without a valid paired key. Existing keys remain active. Use `CALIZA_LAB=0` for a build without these routes. The application ID stays `ZERU00001`. The client never uninstalls an app or deletes a game to make an update succeed.
 
 ## Command line
 

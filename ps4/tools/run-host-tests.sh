@@ -49,6 +49,8 @@ run_py console_log_analyzer ps4/tools/test_analyze_console_logs.py
 run_py run_analyzer ps4/tools/test_analyze_run.py
 run_py console_smoke_runner ps4/tools/test_smoke_console.py
 run_py caliza_lab ps4/tools/test_caliza_lab.py
+run_py caliza_agent ps4/tools/test_caliza_agent.py
+run_py ipu_output ps4/tools/test_ipu_output.py
 run_py calizactl ps4/tools/test_calizactl.py
 run_py caliza_gym ps4/tools/test_caliza_gym.py
 run_py shad_ee ps4/tools/test_shad_ee.py

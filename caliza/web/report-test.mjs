@@ -59,4 +59,19 @@ assert.equal(gameSessions("unrelated log").length, 0);
 assert.equal(gameSessions("Caliza logs report\n" + start).length, 0);
 assert.equal(gameSessions(first + "\n" + second).length, 2);
 assert.equal(gameSessions(first + "\n[boot] game: /data/private.chd")[1].ticks, 0);
+
+
+const scene = "[scene] ms=1000 vsync=25 csc=8 ee=990 gpu=-1";
+const samples = [start, tick(1, 0), scene, tick(2, 1),
+  "[scene] ms=1500 vsync=90 csc=0 ee=500 gpu=700", tick(3, 2),
+  scene, tick(4, 3, 3), scene, tick(5, 4), scene + " PRIVATE", tick(6, 5),
+  scene, tick(8, 6), tick(9, 7)].join("\n");
+const output = summary(gameSessions(samples)[0]);
+assert.match(output, /With IPU CSC: 25.0 VSync\/s over 1.0 s, EE 99%\n/);
+assert.match(output, /Without IPU CSC: 60.0 VSync\/s over 1.5 s, EE 50%, GPU 70%/);
+assert.doesNotMatch(output, /PRIVATE|Estimated emulation speed/);
+const pgs = summary(gameSessions(start + "\n[boot] renderer: paraLLEl-GS (test)\n" +
+  "[pgs] super sampling X4 (upscale_multiplier=2.0, pgsSuperSampling=2)")[0]);
+assert.match(pgs, /paraLLEl-GS sampling: X4/);
+assert.doesNotMatch(pgs, /render scale/);
 console.log("Caliza game summary tests passed");

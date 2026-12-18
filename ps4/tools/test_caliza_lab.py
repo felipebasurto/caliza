@@ -288,6 +288,7 @@ class LabTests(unittest.TestCase):
         info = dict(title_id=lab.TITLE, content_id=lab.CONTENT, title="Caliza Lab", kind="game",
                     app_ver=meta["version"], pkg_size=len(data), install=False, ok=False)
         for previous in [None, "old", meta["sha256"]]:
+            info["title"] = "Caliza" if previous else "Caliza Lab"
             with self.subTest(previous=previous), patch.object(lab, "pair"), \
                     patch.object(lab, "request", side_effect=[info, {"ok": True}]) as http, \
                     patch.object(lab, "installed", side_effect=[previous, meta["sha256"]]), \
