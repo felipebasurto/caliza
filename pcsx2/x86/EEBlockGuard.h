@@ -13,16 +13,19 @@ namespace R5900::Dynarec
 namespace EEBlockGuard
 {
 	using namespace x86Emitter;
-	// Short checks cost less as scalar immediates. Bound the unroll and
-	// preserve the old path for unusually long or page-spanning blocks.
-	constexpr u32 MinBytes = 32;
+	// Handle 4..512-byte single-page blocks with a cold discard stub at the top
+	// of the EE cache. Very short blocks (4..12 bytes) cannot safely read a
+	// 16-byte vector at page boundaries and use compact scalar checks instead.
+	constexpr u32 MinBytes = 4;
+	constexpr u32 VectorMinBytes = 16;
 	constexpr u32 MaxBytes = 512;
 
 	inline bool Emit(const void* live, u32 bytes, u32 pc, const void* discard, u8*& top, size_t reserve)
 	{
+		const bool scalar_short = bytes < VectorMinBytes;
 		// A final single word fits in a CMP immediate, saving a literal and a vector.
-		const bool word_tail = (bytes & 15) == 4;
-		const u32 vectors = (bytes + (word_tail ? 0 : 15)) / 16;
+		const bool word_tail = !scalar_short && (bytes & 15) == 4;
+		const u32 vectors = scalar_short ? 0u : (bytes + (word_tail ? 0 : 15)) / 16;
 		const u32 space = 16 + vectors * 16;
 		if (bytes < MinBytes || bytes > MaxBytes || bytes % 4 || (pc & 4095u) + bytes > 4096 ||
 			top - xGetPtr() < static_cast<sptr>(reserve + space))
@@ -39,6 +42,32 @@ namespace EEBlockGuard
 		xSetPtr(begin);
 
 		xMOV64(rax, reinterpret_cast<sptr>(live));
+		if (scalar_short)
+		{
+			if (bytes == 4)
+			{
+				s32 word;
+				std::memcpy(&word, live, 4);
+				xCMP(ptr32[rax], word);
+				xJNE(top);
+			}
+			else
+			{
+				s64 qword;
+				std::memcpy(&qword, live, 8);
+				xMOV64(r10, qword);
+				xCMP(ptr64[rax], r10);
+				xJNE(top);
+				if (bytes == 12)
+				{
+					s32 tail;
+					std::memcpy(&tail, static_cast<const u8*>(live) + 8, 4);
+					xCMP(ptr32[rax + 8], tail);
+					xJNE(top);
+				}
+			}
+			return true;
+		}
 		if (word_tail)
 		{
 			s32 word;

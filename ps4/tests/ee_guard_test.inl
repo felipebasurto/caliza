@@ -30,9 +30,10 @@ static void testBlockGuards()
 	// Invalid sizes, page crossings and cache pressure must leave both cursors intact.
 	auto* checkpoint = xGetPtr();
 	auto* original_top = top;
-	for (u32 len : {0u, 4u, 16u, 20u, 28u, 33u, 516u})
+	for (u32 len : {0u, 1u, 3u, 33u, 516u})
 		assert(!EEBlockGuard::Emit(mem + page, len, 0x4000, discard, top, 65536));
 	assert(!EEBlockGuard::Emit(mem + page, 32, 0x4ff0, discard, top, 65536));
+	assert(!EEBlockGuard::Emit(mem + page, 8, 0x4ffc, discard, top, 65536));
 	assert(!EEBlockGuard::Emit(mem + page, 32, 0x4000, discard, top, top - checkpoint - 47));
 	assert(xGetPtr() == checkpoint && top == original_top);
 	const bool previous = x86Emitter::use_avx;
