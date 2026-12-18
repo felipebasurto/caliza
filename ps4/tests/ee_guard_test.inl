@@ -116,6 +116,14 @@ static void oldGuard(const u8* live, u32 bytes, u32 pc, const void* discard)
 	xMOV(arg1regd, pc);
 	xMOV(arg2regd, bytes / 4);
 	xMOV64(rax, reinterpret_cast<sptr>(live));
+	if (bytes == 4)
+	{
+		u32 word;
+		std::memcpy(&word, live, 4);
+		xCMP(ptr32[rax], word);
+		xJNE(discard);
+		return;
+	}
 	u32 i = 0;
 	for (; i + 8 <= bytes; i += 8)
 	{
@@ -161,7 +169,7 @@ static void benchGuards(const std::vector<u32>& words, bool avx)
 			spans.emplace_back(start * 4, bytes);
 		start = i + 1;
 	}
-	for (unsigned width : {32, 36, 48, 64, 128, 256, 512, 0})
+	for (unsigned width : {4, 8, 12, 16, 20, 24, 28, 32, 36, 48, 64, 128, 256, 512, 0})
 	{
 		xSetPtr(code.ptr);
 		auto discard = xGetPtr();
@@ -208,7 +216,7 @@ static void benchGuards(const std::vector<u32>& words, bool avx)
 				auto fn = k ? b : a;
 				const auto t = std::chrono::steady_clock::now();
 				u64 sum = 0;
-				const unsigned runs = 32768 / (width ? width / 16 : 3);
+				const unsigned runs = 32768 / (width ? std::max(1u, width / 16) : 3);
 				for (unsigned i = 0; i < runs; ++i)
 					sum += fn();
 				const auto elapsed = std::chrono::steady_clock::now() - t;

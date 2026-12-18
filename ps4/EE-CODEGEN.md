@@ -1,5 +1,30 @@
 # EE recompiler measurements · December 2026
 
+## Small-block integrity guards and 9th EE GPR (`rsi`) · follow-up to 7c0632a
+
+- **4–28 byte block guards ([EEBlockGuard.h](../pcsx2/x86/EEBlockGuard.h)).** Lowered `MinBytes` from 32 to 4 so every single-page block up to 512 bytes uses a cold 16-byte discard stub at the top of the EE cache instead of executing hot `arg1reg`/`arg2reg` setup moves on every entry. Blocks of 4–12 bytes use compact scalar comparisons without reading past page boundaries; 16–28 byte blocks use the fixed 128-bit SSE guard.
+- **9th allocatable EE GPR under fastmem ([iCore.cpp](../pcsx2/x86/iCore.cpp), [iR5900LoadStore.cpp](../pcsx2/x86/ix86-32/iR5900LoadStore.cpp)).** On SysV x86-64 (PS4), fastmem loads/stores use only `arg1reg` (`rdi`) for the effective address and never touch `arg2reg` (`rsi`). Hardened the unaligned-store preload sites (`SWL`/`SWR`/`SDL`/`SDR`, `allow_preload = false`) and allowed `rsi` allocation when `CHECK_FASTMEM` is active, expanding the allocatable EE GPR pool from 8 (`r8..r15`) to 9 (`rsi, r8..r15`) and dropping REX prefixes on 32-bit `esi` operations.
+
+### Independent host and Jaguar (`btver2`) comparisons against `7c0632a`
+
+Two independent x86-64 binaries (base `7c0632a` vs candidate) executed under Apple Silicon Rosetta in three independent batches of 11 alternating pairs after warm-up, paired with `llvm-mca-21 -mtriple=x86_64 -mcpu=btver2` modeling of the emitted machine code. **No physical PS4 gameplay result is included here.**
+
+| Workload | Hot x86 bytes (base → cand) | Rosetta median (3×11 pairs) | Jaguar `btver2` MCA cycles |
+|---|---:|---:|---:|
+| Small guards (4–28 B, 256 spans) | 15,516 → 9,792 (−36.9%) | 1.8327 → 1.4591 ns/block (−20.4%) | −31.9% to −45.5% (100 iters) |
+| EE 9-live-register loop (`reg9`) | 2,252 → 1,232 (−45.3%) | 49.9458 → 15.7197 ns/iter (−68.5%) | 2,999 → 1,826 (−39.1%, 10 iters) |
+| EE 8-live-reg + zero stores (`store0`) | 1,042 → 677 (−35.0%) | 14.0291 → 7.6938 ns/iter (−45.2%) | 1,270 → 858 (−32.4%, 10 iters) |
+| EE mixed ALU/compare/mask (`intmix`) | 839 → 763 (−9.1%) | 9.1894 → 8.2558 ns/iter (−10.2%) | 1,020 → 947 (−7.2%, 10 iters) |
+| EE 6-live-reg control (`reg6`) | 752 → 712 (−5.3%) | 7.1643 → 7.1758 ns/iter (+0.2%, in noise) | 1,043 → 1,043 (0.0%, 10 iters) |
+
+### Discarded experiments
+
+- **4-lane `ORPS` tree reduction in `EEBlockGuard` (32–512 B):** Rosetta improved −5.3% on wide M4 load ports, but Jaguar `btver2` (1 load/cycle) is load-port bound (+0.0% to +0.1% cycles). Discarded.
+- **`SLT`/`SLTI` via `setcc al` without temp GPR (with and without `xor eax, eax`):** Without `xor eax, eax`, partial-register writes to `al` caused a false dependency chain (+9.35% regression on Rosetta). With `xor eax, eax` and 9 GPRs already avoiding spills on later rounds, the 4-instruction sequence regressed both Jaguar MCA (+4.0%) and Rosetta (+8.71%). Discarded.
+- **Contiguous 16-byte FIFO load inside `pcsx2/SPU2/Mixer.cpp` (`GetVoiceValues`):** Bit-exact across all 7 `spu2mix_harness` scenarios, but inlining the wrap branch across 4 `MixVoice` sites added 33 instructions to `spu2Mix` (2,220 → 2,253) and regressed real mixer throughput by +0.67% to +1.48% (A/A noise < 0.35%). Discarded.
+
+---
+
 ## Block integrity checks · follow-up to ac98950
 
 The [EE entry check](../pcsx2/x86/EEBlockGuard.h) compares 16 bytes at once. MOVUPS, XORPS and ORPS treat the data as raw bits. PTEST catches any difference, including a change to the sign bit alone. A four-byte remainder uses CMP. Longer tails overlap the previous vector without reading past the end. Separate immutable copies prevent later compilations of overlapping blocks from hiding changes. Copies and discard stubs use the upper end of the existing 40 MiB EE cache and reset with the code. The scalar path remains for blocks outside 32–512 bytes, page crossings and low cache space.

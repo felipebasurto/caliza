@@ -126,9 +126,9 @@ static void testIntegerEmitter()
 		}
 	}
 
-	// All fastmem GPRs, plus RBP with fastmem disabled. R12 and R13
-	// exercise the emitter's special base/index encodings.
-	const int regs[] = {5, 8, 9, 10, 11, 12, 13, 14, 15};
+	// All fastmem GPRs (including RSI on SysV), plus RBP with fastmem disabled.
+	// R12 and R13 exercise the emitter's special base/index encodings.
+	const int regs[] = {5, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 	for (int a : regs)
 		for (int b : regs)
 			for (int dst : regs)
@@ -139,9 +139,10 @@ static void testIntegerEmitter()
 					xPUSH(src);
 					xPUSH(other);
 					xPUSH(out);
+					xMOV(rcx, rsi);
 					xMOV(src, rdi);
 					if (b != a)
-						xMOV(other, rsi);
+						xMOV(other, rcx);
 					emit(out, src, other);
 					xMOV(rax, out);
 					xPOP(out);

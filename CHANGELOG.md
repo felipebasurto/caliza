@@ -6,7 +6,8 @@ Caliza is free software under the GNU General Public License, version 3 or later
 
 ## Unreleased · PS4 testing needed
 
-- **PS2 CPU performance.** Caliza checks up to four instructions at once before reusing compiled code. This check took 32–35% less time in a local test with 256 blocks sampled from Rumble Racing. Gameplay speed on PS4 is still unknown. See the [EE test method and results](ps4/EE-CODEGEN.md).
+- **PS2 CPU performance.** Extended the fast block integrity check down to short 4–28 byte blocks with cold discard stubs (removing hot argument setup on every entry) and made `rsi` available as a 9th general-purpose EE register when fastmem is enabled, reducing register spills and code size on register-heavy blocks. In independent host benchmarks and AMD Jaguar (`btver2`) pipeline simulations against `7c0632a`, small-block checks took 20.4% less time (−31.9% to −45.5% modeled Jaguar cycles, −36.9% hot bytes) and a 9-live-register EE loop dropped 68.5% (−39.1% modeled Jaguar cycles, −45.3% hot bytes) with bit-exact interpreter equivalence. Real PS4 gameplay speed is still unmeasured. See the [EE test method and results](ps4/EE-CODEGEN.md).
+- Caliza also checks up to four instructions at once before reusing compiled code (32–512 byte blocks). This check took 32–35% less time in a local test with 256 blocks sampled from Rumble Racing. Gameplay speed on PS4 is still unknown.
 - The EE recompiler also generates shorter code for arithmetic, addresses, jumps and division by constants. Fixed incorrect remainders for some signed divisions.
 - **News.** Press △ in Diagnostics for a summary on the TV. Scan the QR code or choose News in the companion panel for details. The panel can check GitHub for new releases and previews when opened. This is off by default and never uploads your game list or reports.
 - Fixed an intermittent hang when closing an idle library.
