@@ -301,7 +301,7 @@ int main()
 #ifdef CALIZA_LAB
 	cfg.top_dir = root;
 	mkdir((root + "/lab").c_str(), 0700);
-	WriteFile(root + "/lab/key", std::string(64, 'a'));
+
 #endif
 	cfg.settings_dir = settings;
 	cfg.gs_ini = root + "/gs.ini";
@@ -311,7 +311,8 @@ int main()
 	std::atomic<uint32_t> active_crc{0};
 	cfg.probe_frames = [] { return 100u; };
 	cfg.probe_shelf_frames = [] { return 24u; };
-	cfg.probe_running = [] { return true; };
+	std::atomic<bool> running{false};
+	cfg.probe_running = [&] { return running.load(); };
 	cfg.probe_elf_crc = [&] { return active_crc.load(); };
 
 	fe::WebServer server;
@@ -323,10 +324,34 @@ int main()
 	Check(menu_probe.find("\"shelf_frames\":24") != std::string::npos &&
 		menu_probe.find("\"elf_crc\":\"00000000\"") != std::string::npos, "menu probe reports presentation progress without an ELF");
 #ifdef CALIZA_LAB
+	const auto at = menu_probe.find("\"session\":\"") + 11;
+	const std::string session = menu_probe.substr(at, menu_probe.find('"', at) - at);
+	const std::string auth = "X-Caliza-Key: " + std::string(64, 'a') + "\r\nX-Caliza-Session: " + session + "\r\n";
+	auto request = [&](const std::string& headers) {
+		return HttpRequest(server.Port(), "POST", "/api/control/pair", "012345", headers);
+	};
+	Check(request(auth + "Origin: http://127.0.0.1:" + std::to_string(server.Port()) + "\r\n").find("403") != std::string::npos,
+		"browser cannot initiate pairing");
+	Check(request(auth).find("202 Accepted") != std::string::npos, "computer waits for local approval");
+	const auto pending = server.ComputerStatus();
+	Check(pending.find("012345/") == 0 && !server.ConfirmComputer("012345/0"), "code is bound to the exact request");
+	Check(HttpRequest(server.Port(), "GET", "/api/control/status", "", auth).find("403") != std::string::npos,
+		"pending requests have no control");
+	Check(request(std::string(auth).replace(14, 64, std::string(64, 'b'))).find("409") != std::string::npos,
+		"second computer cannot take over a request");
+	Check(server.ConfirmComputer(pending) && request(auth).find("\"paired\":true") != std::string::npos,
+		"approved computer connects without a restart");
+	Check(HttpRequest(server.Port(), "GET", "/api/control/status", "", auth).find("200 OK") != std::string::npos,
+		"paired computer can query status");
+	Check(server.ConfirmComputer("connected") && !server.ConfirmComputer(pending), "disconnect and reject replay");
+	Check(request(auth).find("202 Accepted") != std::string::npos && !server.ConfirmComputer(pending) &&
+		server.ConfirmComputer(server.ComputerStatus()), "second approval uses a new request ID");
+	running = true;
 	TestLab(server.Port(), menu_probe, root);
 	unlink((root + "/lab/key").c_str());
 	rmdir((root + "/lab").c_str());
 #else
+	running = true;
 	Check(HttpGet(server.Port(), "/api/lab/status").find("404") != std::string::npos, "no lab API on regular builds");
 #endif
 	server.SetNowPlaying(chd);

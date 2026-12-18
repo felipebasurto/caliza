@@ -410,6 +410,28 @@ void TestBootFirstRunAndPickerRestore()
 	CHECK(ctx.model.FocusIdForTest() == "bios-folder");
 }
 
+void TestComputerAccess()
+{
+	Ctx ctx;
+	ctx.backend.snap = MakeSnapshot();
+	ctx.backend.snap.diagnostics.computer_status = "012345/7";
+	SkipBoot(ctx);
+	for (int i = 0; i < 5; ++i)
+		Tap(ctx, &Input::down);
+	Tap(ctx, &Input::cross);
+	CHECK(ctx.model.screen() == Screen::Diagnostics);
+	CHECK(ctx.model.BuildView().items.front().value == "012345");
+	Tap(ctx, &Input::cross);
+	Tap(ctx, &Input::cross);
+	CHECK(!Posted(ctx, CommandType::ConfirmComputer));
+	Tap(ctx, &Input::cross);
+	ctx.backend.snap.diagnostics.computer_status = "654321/8";
+	Tap(ctx, &Input::right);
+	Tap(ctx, &Input::cross);
+	CHECK(Posted(ctx, CommandType::ConfirmComputer));
+	CHECK(!ctx.backend.posted.empty() && ctx.backend.posted.back().id == "012345/7");
+}
+
 void TestContinueOnlyWhenValid()
 {
 	Ctx ctx;
@@ -1282,6 +1304,7 @@ void TestRendererAwareSimpleSettingsAndFixedSoftwareResolution()
 
 int main()
 {
+	TestComputerAccess();
 	TestBootFirstRunAndPickerRestore();
 	TestContinueOnlyWhenValid();
 	TestLargeLibraryWindows();

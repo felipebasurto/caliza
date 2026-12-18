@@ -155,7 +155,7 @@ def installed(host, expected_size=None):
     return digest.hexdigest()
 
 
-def pair(host, keyfile):
+def local_key(keyfile):
     keyfile.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not keyfile.exists():
         with keyfile.open("x") as f:
@@ -165,6 +165,11 @@ def pair(host, keyfile):
     key = keyfile.read_bytes()
     if not re.fullmatch(b"[a-f0-9]{64}", key):
         raise LabError("invalid local key")
+    return key
+
+
+def pair(host, keyfile):
+    key = local_key(keyfile)
     with ftp(host) as client:
         for directory in ("/data/caliza", "/data/caliza/lab"):
             try:
@@ -291,7 +296,8 @@ class Console:
             headers["X-Caliza-Supervise"] = self.supervision
         if getattr(self.args, "profile_ee", False) and action in ("launch", "launch-card"):
             headers["X-Caliza-Profile-EE"] = "1"
-        return request(self.host, self.args.port, "/api/lab/" + action, headers,
+        route = "/api/control/" if getattr(self.args, "build", None) else "/api/lab/"
+        return request(self.host, self.args.port, route + action, headers,
                        None if body is None else body.encode(), raw)
 
     def send(self, action, body):
@@ -307,7 +313,7 @@ class Console:
             raise LabError("wrong running build: " + s["build"])
         if (getattr(self.args, "profile_ee", False) and self.run and s["owned"] and s["run"] == self.run
                 and s.get("profile_ee_requested") is not True):
-            raise LabError("Lab did not acknowledge the EE profile request")
+            raise LabError("Caliza did not acknowledge the EE profile request")
         return s
 
     def wait_menu(self, build, previous="", timeout=90):
@@ -553,7 +559,7 @@ class Console:
         args = self.args
         s = self.status(build)
         if not s["owned"] or s["run"] != args.run_id:
-            raise LabError("this game does not belong to the requested Lab run")
+            raise LabError("this game does not belong to the requested run")
         self.session, self.run = s["session"], s["run"]
         if args.action == "return":
             self.send("return", "return-to-library")
@@ -726,13 +732,13 @@ def save(path, result):
     tmp.replace(path)
 
 
-def main(argv=None):
+def main(argv=None, connect=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=address)
     parser.add_argument("action", choices=["deploy", "start", "status", "list", "run", "cycle", "wake", "standby",
                                            "logs", "launch", "pull-card", *CONTROL])
     parser.add_argument("--pkg", type=Path, default=DEFAULT_PKG)
-    parser.add_argument("--build", help="pin list/run to the full caliza-<commit> reported by status")
+    parser.add_argument("--build", help="pin runtime commands to the full caliza-<commit> reported by status")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--port", type=int, default=8844)
     parser.add_argument("--lodestar", type=int, default=8780)
@@ -742,7 +748,7 @@ def main(argv=None):
     parser.add_argument("--capture", type=int, default=0, help="sample the GS every N seconds (0 disables readbacks)")
     parser.add_argument("--card", type=Path, help="use a fresh copy of this PS2 card in slot 1 for a single launch")
     parser.add_argument("--live", action="store_true", help="also print logs during a batch")
-    parser.add_argument("--profile-ee", action="store_true", help="request an EE profile for one Lab launch")
+    parser.add_argument("--profile-ee", action="store_true", help="request an EE profile for one launch")
     parser.add_argument("--once", action="store_true", help="read available logs and exit")
     parser.add_argument("--fps", action="store_true", help="logs only, print PS4 presentation and thread metrics as JSON lines")
     parser.add_argument("--run-id", help="run returned by launch, required for interactive game control")
@@ -759,8 +765,8 @@ def main(argv=None):
     titles.add_argument("--game", action="append", help="exact serial or catalog ID (repeatable)")
     titles.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
-    if args.build and (args.action not in ("list", "run") or not re.fullmatch(r"caliza-[0-9a-f]{40}", args.build)):
-        parser.error("--build needs list/run and a full caliza-<commit>")
+    if args.build and (args.action not in ("list", "run", "status", "logs", "launch", *CONTROL) or not re.fullmatch(r"caliza-[0-9a-f]{40}", args.build)):
+        parser.error("--build needs a runtime command and a full caliza-<commit>")
     if args.fps and args.action != "logs":
         parser.error("--fps requires logs")
     if args.profile_ee and (len(args.game or []) != 1 or args.action not in ("launch", "run", "cycle")):
@@ -792,14 +798,16 @@ def main(argv=None):
     if any(at + int(body.split()[-1]) / 1000 > args.duration for at, body in steps):
         parser.error("input exceeds the test duration")
     console = Console(args)
+    if connect:
+        connect(console)
     if args.action == "wake":
         console.wake()
         return 0
     if args.action == "status":
-        print(json.dumps(console.status(), indent=2))
+        print(json.dumps(console.status(args.build), indent=2))
         return 0
     if args.action == "logs":
-        s = console.status()
+        s = console.status(args.build)
         console.session, console.run = s["session"], s["run"]
         try:
             console.follow(threading.Event(), once=args.once, fps=args.fps)
@@ -808,7 +816,7 @@ def main(argv=None):
         return 0
     # A release bundle pins the running source revision without needing
     # a second local copy of the installer. Deployment still hashes the PKG.
-    if args.action in ("list", "run") and args.build:
+    if args.build:
         meta, data = {"build": args.build}, None
     else:
         meta, data = package(args.pkg)

@@ -1097,9 +1097,13 @@ ShellResult RunEstratos(const OrbisFrontendPaths& paths, const char* build_tag)
 	options.hooks.dynamic_choices = [&paths](const caliza::settings::SettingDef& definition) { return DynamicChoices(paths, definition); };
 	options.hooks.list_patch_groups = [&paths](const caliza::GameEntry& game, bool cheats) { return ListPatchGroups(paths, game, cheats); };
 	options.hooks.boot_log = [](const std::string& line) { BootLog(line); };
+#ifdef CALIZA_LAB
+	options.hooks.computer_status = orbis_computer_status;
+	options.hooks.confirm_computer = orbis_confirm_computer;
+#endif
 	options.hooks.web_panel_url = [] {
 		std::string url, shown;
-		return orbis_web_browser_url(url, shown) ? shown : std::string();
+		return orbis_web_browser_url(url, shown) && url.find("127.0.0.1") == std::string::npos ? url : std::string();
 	};
 	options.hooks.fetch_online_patches = [patch_service, service_tracking](const caliza::GameEntry& game, std::string* error) {
 		if (!patch_service.begin)

@@ -209,7 +209,7 @@ bash ps4/build-ps4.sh package
 
 ## Automated game checks
 
-Caliza includes optional Lab controls. The [computer-side agent](ps4/AGENT-QUICKSTART.md) can launch each visible, launchable game, measure emulation progress, return to the library and prepare a private summary. Share a selected disc's results in an existing GitHub issue after reviewing them. The agent requires pairing on a trusted LAN. Normal play needs no setup. [Advanced controls and scripted routes](ps4/CALIZA-LAB.md).
+[Test your library from a computer](ps4/CONTROL.md) with the same Caliza download. Open Diagnostics, copy the instructions and approve the matching code on PS4. Caliza checks startup, returns to the library between games and saves a private summary. You choose which results to share. Normal play needs no setup.
 
 ## Reporting issues
 

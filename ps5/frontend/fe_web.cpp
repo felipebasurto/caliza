@@ -445,6 +445,8 @@ bool WebServer::Start(const WebConfig& cfg)
 	m_cfg = cfg;
 #ifdef CALIZA_LAB
 	m_lab_key.clear();
+	m_request_key.clear();
+	m_request_until = 0;
 	if (FILE* f = std::fopen((cfg.top_dir + "/lab/key").c_str(), "rb"))
 	{
 		char key[65];
@@ -882,15 +884,95 @@ static bool LabLog(const std::string& dir, const std::string& query, std::string
 	return ok;
 }
 
+// The console is the only approval surface. Only a short comparison
+// code and a generation number reach the menu, never the bearer key.
+std::string WebServer::ComputerStatus()
+{
+	std::lock_guard lock(m_pair_mutex);
+	if (caliza::lab::ValidKey(m_lab_key))
+		return "connected";
+	if (Now() < m_request_until)
+		return m_request_code + "/" + std::to_string(m_request_id);
+	return "ready";
+}
+
+bool WebServer::ConfirmComputer(const std::string& expected)
+{
+	std::lock_guard lock(m_pair_mutex);
+	const std::string dir = m_cfg.top_dir + "/lab";
+	const std::string path = dir + "/key";
+	struct stat st{};
+	if (m_cfg.top_dir.empty() || (mkdir(dir.c_str(), 0700) && errno != EEXIST) ||
+		lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode))
+		return false;
+	if (expected == "connected" && caliza::lab::ValidKey(m_lab_key))
+	{
+		std::string saved;
+		if (!ReadFile(path, saved) || saved != m_lab_key || unlink(path.c_str()))
+			return false;
+		m_lab_key.clear();
+		return true;
+	}
+	if (!m_lab_key.empty() || Now() >= m_request_until ||
+		expected != m_request_code + "/" + std::to_string(m_request_id) ||
+		!caliza::lab::ValidKey(m_request_key) || !lstat(path.c_str(), &st) || errno != ENOENT)
+		return false;
+	if (!WriteFileAtomic(path, m_request_key))
+		return false;
+	m_lab_key.swap(m_request_key);
+	m_request_until = 0;
+	return true;
+}
+
+void WebServer::RequestComputer(const Request& req, Response& res)
+{
+	res.status = 403;
+	res.body = Error("pairing unavailable");
+	if (req.method != "POST" || !req.origin.empty() || !req.fetch_site.empty() || m_probe_session.empty() ||
+		req.lab_session != m_probe_session || m_cfg.probe_running() || !caliza::lab::ValidKey(req.token) ||
+		req.body.size() != 6 || req.body.find_first_not_of("0123456789") != std::string::npos)
+		return;
+	std::lock_guard lock(m_pair_mutex);
+	if (!m_lab_key.empty())
+	{
+		if (m_lab_key == req.token)
+		{
+			res.status = 200;
+			res.body = "{\"paired\":true}";
+		}
+		return;
+	}
+	if (Now() < m_request_until && (m_request_key != req.token || m_request_code != req.body))
+	{
+		res.status = 409;
+		res.body = Error("another computer is waiting");
+		return;
+	}
+	if (Now() >= m_request_until)
+	{
+		m_request_key = req.token;
+		m_request_code = req.body;
+		++m_request_id;
+		m_request_until = Now() + 90;
+	}
+	res.status = 202;
+	res.body = "{\"paired\":false}";
+}
+
 void WebServer::ApiLab(const Request& req, Response& res)
 {
 	// Pairing is deliberately out of band. Never echo a key in a URL, log,
 	// probe, browser asset or report. Only scripts on a trusted LAN use this.
-	if (!caliza::lab::ValidKey(m_lab_key) || req.token != m_lab_key || !req.origin.empty() ||
+	bool authorized;
+	{
+		std::lock_guard lock(m_pair_mutex);
+		authorized = caliza::lab::ValidKey(m_lab_key) && req.token == m_lab_key;
+	}
+	if (!authorized || !req.origin.empty() ||
 		!req.fetch_site.empty() || m_probe_session.empty())
 	{
 		res.status = 403;
-		res.body = Error("lab access denied");
+		res.body = Error("control access denied");
 		return;
 	}
 	auto& lab = caliza::lab::Instance();
@@ -1045,6 +1127,14 @@ void WebServer::Route(const Request& req, Response& res)
 		return;
 	}
 #ifdef CALIZA_LAB
+	if (req.path == "/api/control/pair")
+		return RequestComputer(req, res);
+	if (req.path.compare(0, 13, "/api/control/") == 0)
+	{
+		Request compatible = req;
+		compatible.path = "/api/lab/" + req.path.substr(13);
+		return ApiLab(compatible, res);
+	}
 	if (req.path.compare(0, 9, "/api/lab/") == 0)
 		return ApiLab(req, res);
 #endif
@@ -1217,7 +1307,11 @@ void WebServer::ApiProbe(Response& res)
 		",\"vm_running\":" + (m_cfg.probe_running() ? "true" : "false") +
 		",\"game_sequence\":" + std::to_string(game_sequence) + elf +
 		",\"frames\":" + std::to_string(m_cfg.probe_frames()) +
-		",\"shelf_frames\":" + std::to_string(m_cfg.probe_shelf_frames()) + "}";
+		",\"shelf_frames\":" + std::to_string(m_cfg.probe_shelf_frames()) +
+#ifdef CALIZA_LAB
+		",\"control\":true"
+#endif
+		"}";
 }
 
 void WebServer::ApiGames(Response& res)

@@ -1,6 +1,7 @@
-# Caliza Lab on PS4
+# Caliza developer controls on PS4
 
-Lab ships inside Caliza. Play normally without pairing, or use the [agent quick start](AGENT-QUICKSTART.md) for automatic library checks and reviewed GitHub comments. Lab routes reject requests without a valid paired key. Existing keys remain active. Use `CALIZA_LAB=0` for a build without these routes. The application ID stays `ZERU00001`. The client never uninstalls an app or deletes a game to make an update succeed.
+For everyday use see [Test your library](CONTROL.md). Existing keys remain active. Use `CALIZA_LAB=0` for a build without these routes. The application ID stays `ZERU00001`. The client never uninstalls an app or deletes a game to make an update succeed. The historical names below refer to internal tools and older builds.
+
 
 ## Command line
 

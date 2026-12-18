@@ -347,6 +347,7 @@ public:
 			out.diagnostics.web_panel_connected = !out.diagnostics.web_panel_url.empty();
 			out.diagnostics.console_status = out.diagnostics.web_panel_connected ? "companion panel available" : "companion panel unavailable";
 		}
+		out.diagnostics.computer_status = std::move(overlay.computer_status);
 		out.projection_revision = overlay.revision;
 		out.revision = std::max(base + overlay.revision, high_water);
 		return true;
@@ -382,7 +383,7 @@ private:
 		std::string selected_game_id;
 		bool pause_trigger_chosen = false;
 		std::string projection_problem;
-		std::string web_panel_url;
+		std::string web_panel_url, computer_status;
 		std::vector<OperationStatus> operations;
 		TexturePacks texture_packs;
 		std::vector<GamePatchEntry> game_patches;
@@ -653,6 +654,10 @@ private:
 				return RuntimeCommand(command);
 			case CommandType::SelectGame:
 				return SelectGame(command);
+			case CommandType::ConfirmComputer:
+				if (!m_options.hooks.confirm_computer || !m_options.hooks.confirm_computer(command.id))
+					return Failure("Computer access unchanged. Check the request and try again.");
+				return Success(command.id == "connected" ? "Computer disconnected" : "Computer connected");
 			case CommandType::GenerateReport:
 				return Unsupported("native report generation; use the existing diagnostics/web service");
 			default:
@@ -1958,6 +1963,8 @@ private:
 		}
 		if (m_options.hooks.web_panel_url)
 			out.web_panel_url = m_options.hooks.web_panel_url();
+		if (m_options.hooks.computer_status)
+			out.computer_status = m_options.hooks.computer_status();
 		out.projection_problem = m_folder_projection_error;
 		out.vm.state = VmState::Idle;
 		out.vm.message.clear();

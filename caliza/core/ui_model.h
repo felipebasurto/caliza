@@ -273,6 +273,7 @@ private:
 	enum class PendingAction
 	{
 		None,
+		ConfirmComputer,
 		ResetControlBindings,
 		ResetSetting,
 		ReturnToLibrary,

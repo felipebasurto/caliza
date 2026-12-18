@@ -76,6 +76,8 @@ struct ConsoleSettingsHooks
 	BiosStatus bios_status;
 	DynamicChoices dynamic_choices;
 	WebPanelUrl web_panel_url;
+	std::function<std::string()> computer_status;
+	std::function<bool(const std::string&)> confirm_computer;
 	BootLog boot_log;
 	ListPatchGroups list_patch_groups;
 	FetchOnlinePatches fetch_online_patches;

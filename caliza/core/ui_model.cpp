@@ -1675,9 +1675,18 @@ void UiModel::HandleDiagnostics(const LogicalInput& in)
 		OpenHome();
 		return;
 	}
-	// Only the report action is focusable; metadata rows are informational and never swallow focus.
-	if (in.cross)
-		SetToast("Native report collection is not available yet; use the web panel");
+	if (!in.cross)
+		return;
+	const auto& status = m_snapshot.diagnostics.computer_status;
+	if (status == "connected")
+		OpenDialog(PendingAction::ConfirmComputer, "Disconnect computer?",
+			"Remote access stops until you approve a new connection.", "Disconnect", true, status);
+	else if (status.find('/') != std::string::npos)
+		OpenDialog(PendingAction::ConfirmComputer, "Connect computer?",
+			"Check code " + status.substr(0, 6) + " on your computer. Allow it to launch games, send input and read logs on this network?",
+			"Allow", false, status);
+	else
+		SetToast("Open the web panel on your computer");
 }
 
 void UiModel::ActivateDiagnostics()
@@ -2031,6 +2040,9 @@ void UiModel::ExecuteDialogAction(const DialogState& dialog)
 {
 	switch (dialog.action)
 	{
+		case PendingAction::ConfirmComputer:
+			Post(CommandType::ConfirmComputer, dialog.id);
+			break;
 		case PendingAction::ResetControlBindings:
 			Post(CommandType::ResetControlBindings);
 			break;
@@ -2711,6 +2723,17 @@ UiView UiModel::BuildView() const
 			report.value = "Web panel";
 			report.detail = "Reports are collected from the companion panel on another device";
 			report.disabled = true;
+			const auto& status = m_snapshot.diagnostics.computer_status;
+			if (!status.empty())
+			{
+				const bool pending = status.find('/') != std::string::npos;
+				report.label = pending ? "Connect computer" : "Computer access";
+				report.value = pending ? status.substr(0, 6) : status == "connected" ? "Paired" : "Waiting";
+				report.disabled = status == "ready";
+				report.detail = pending ? "Match this code on your computer before allowing control." :
+					status == "connected" ? "Press X to disconnect this computer." :
+					"Open the web panel on your computer and choose Diagnostics.";
+			}
 			report.icon = EntryIcon::Diagnostics;
 			report.focused = true;
 			view.focus_id = "diagnostics:report";
@@ -2727,7 +2750,7 @@ UiView UiModel::BuildView() const
 			info("console", "Console status", m_snapshot.diagnostics.console_status.empty() ? "Unknown" : m_snapshot.diagnostics.console_status);
 			info("panel", "Web panel", m_snapshot.diagnostics.web_panel_connected ? "Connected" : "Not connected");
 			view.subtitle = m_snapshot.diagnostics.web_panel_url;
-			prompts({{PromptGlyph::Cross, "Open"}, {PromptGlyph::Circle, "Back"}});
+			prompts({{PromptGlyph::Cross, status == "connected" ? "Disconnect" : "Open"}, {PromptGlyph::Circle, "Back"}});
 			break;
 		}
 		case Screen::FolderPicker:

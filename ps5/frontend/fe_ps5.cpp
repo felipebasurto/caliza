@@ -1377,6 +1377,18 @@ bool orbis_web_start(const OrbisFrontendPaths& paths, const char* build_tag)
 	return true;
 }
 
+#ifdef CALIZA_LAB
+std::string orbis_computer_status()
+{
+	return g_web ? g_web->ComputerStatus() : std::string();
+}
+
+bool orbis_confirm_computer(const std::string& expected)
+{
+	return g_web && g_web->ConfirmComputer(expected);
+}
+#endif
+
 void orbis_web_now_playing(const std::string& image_path)
 {
 	if (g_web)

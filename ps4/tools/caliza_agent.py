@@ -11,6 +11,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import secrets
+import time
+from urllib.parse import urlsplit
 
 import caliza_lab as lab
 
@@ -87,7 +90,7 @@ def report(root, serial=None):
         rows.append(f"| {disc} | {build[7:19]} | {renderer} | {state} | {hz} | {plain} | {csc} |")
     if not rows:
         raise ValueError("no matching completed tests")
-    return "\n".join(["### Caliza Lab · PS4 automated checks",
+    return "\n".join(["### Caliza · PS4 automated checks",
         "Boot progress alone cannot confirm gameplay, graphics or sound. Rates are emulated VSync/s, including menus.",
         "Log windows show rate, duration and EE/GPU load. CSC means IPU color conversion activity, which can occur outside movies.",
         "", "| Disc | Build | Renderer | Observation | Run | Without CSC | With CSC |",
@@ -115,37 +118,104 @@ def share(body, issue, approval):
                    input=json.dumps({"body": body}).encode(), check=True)
 
 
+PINNED_BUILD = None
+
+
+def endpoint(value):
+    url = urlsplit(value if "://" in value else "http://" + value)
+    port = url.port if url.port is not None else 8844
+    if (url.scheme != "http" or url.username is not None or not url.hostname or
+            url.path not in ("", "/") or url.query or not 8844 <= port <= 8851):
+        raise argparse.ArgumentTypeError("use the HTTP address shown in Diagnostics")
+    return lab.address(url.hostname), port
+
+
+def connect(console):
+    host, port = console.host, console.args.port
+    probe = lab.request(host, port, "/api/probe", {})
+    if probe.get("build") != console.args.build or not probe.get("session"):
+        raise ValueError("use Caliza.pkg and caliza.pyz from the same download")
+    key = lab.local_key(console.keyfile).decode("ascii")
+    if probe.get("vm_running") or probe.get("mode") != "menu":
+        try:
+            console.status(console.args.build)
+        except lab.Refused:
+            raise ValueError("return to the library to connect this computer") from None
+        return
+    code = f"{secrets.randbelow(1000000):06d}"
+    headers = {"X-Caliza-Key": key, "X-Caliza-Session": probe["session"]}
+    deadline = time.monotonic() + 85
+    printed = False
+    while time.monotonic() < deadline:
+        try:
+            reply = lab.request(host, port, "/api/control/pair", headers, code.encode())
+        except lab.Refused as error:
+            if error.status == 409:
+                raise ValueError("another request is pending, wait 90 seconds") from None
+            raise ValueError("check Computer access in Diagnostics and disconnect any previous computer") from None
+        if reply.get("paired") is True:
+            return
+        if reply.get("paired") is not False:
+            raise ValueError("unexpected pairing response")
+        if not printed:
+            print(f"On PS4, open Diagnostics > Connect computer. Only allow if the code is {code}.",
+                  file=sys.stderr, flush=True)
+            printed = True
+        time.sleep(1)
+    raise ValueError("connection timed out, run the command again")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("pair").add_argument("host", type=lab.address)
-    sub = commands.add_parser("test")
-    sub.add_argument("host", type=lab.address)
-    group = sub.add_mutually_exclusive_group(required=True)
-    group.add_argument("--all", action="store_true")
-    group.add_argument("--game", action="append")
-    sub.add_argument("--duration", type=int, default=60)
-    sub.add_argument("--out", type=Path, default=Path.home() / "Caliza-tests")
+    for action in ("test", "list", "status", "launch", "logs", *lab.CONTROL):
+        sub = commands.add_parser(action)
+        sub.add_argument("address", type=endpoint, help="PS4 address from Diagnostics")
+        if action == "test":
+            group = sub.add_mutually_exclusive_group(required=True)
+            group.add_argument("--all", action="store_true")
+            group.add_argument("--game", action="append")
+            sub.add_argument("--duration", type=int, default=60)
+            sub.add_argument("--script", type=Path)
+        if action == "launch":
+            sub.add_argument("--game", required=True)
+        if action in lab.CONTROL:
+            sub.add_argument("--run-id", required=True)
+        if action == "pad":
+            sub.add_argument("--buttons", nargs="+", choices=lab.BUTTONS)
+            sub.add_argument("--sticks", nargs=4, type=int)
+            sub.add_argument("--ms", type=int)
+        if action in ("save", "load"):
+            sub.add_argument("--slot", required=True, type=int)
+        if action == "logs":
+            sub.add_argument("--once", action="store_true")
+            sub.add_argument("--fps", action="store_true")
+        if action in ("test", "frame"):
+            sub.add_argument("--out", type=Path, default=Path.home() / "Caliza-tests")
     view = commands.add_parser("report")
     view.add_argument("batch", type=Path)
     view.add_argument("--serial")
     view.add_argument("--issue", type=int)
     view.add_argument("--approve")
     args = parser.parse_args(argv)
-    if args.action == "pair":
-        lab.pair(args.host, Path.home() / ".config/caliza-lab" / (args.host + ".key"))
-        print("Paired. Turn off FTP and start Caliza.")
-        return 0
-    if args.action == "test":
-        stamp = Path(__file__).with_name("BUILD.txt")
-        if not stamp.is_file():
-            raise ValueError("use the agent ZIP from the matching Caliza release")
-        build = stamp.read_text().strip()
-        if not BUILD.fullmatch(build):
-            raise ValueError("invalid agent build stamp")
-        games = ["--all"] if args.all else [s for game in args.game for s in ("--game", game)]
-        return lab.main([args.host, "run", "--build", build, "--duration", str(args.duration),
-                         "--out", str(args.out), *games])
+    if args.action != "report":
+        if not PINNED_BUILD or not BUILD.fullmatch(PINNED_BUILD):
+            raise ValueError("run caliza.pyz from the matching Caliza download")
+        host, port = args.address
+        forwarded = [host, "run" if args.action == "test" else args.action,
+                     "--build", PINNED_BUILD, "--port", str(port)]
+        for name, value in vars(args).items():
+            if name in ("action", "address") or value is None or value is False:
+                continue
+            flag = "--" + name.replace("_", "-")
+            if name == "game" and isinstance(value, list):
+                for game in value:
+                    forwarded.extend([flag, game])
+            else:
+                forwarded.append(flag)
+                if value is not True:
+                    forwarded.extend(map(str, value if isinstance(value, list) else [value]))
+        return lab.main(forwarded, connect=connect)
     if args.issue is not None and not args.serial:
         parser.error("select the game for this public issue with --serial")
     if args.approve and args.issue is None:
@@ -160,9 +230,14 @@ def main(argv=None):
     return 0
 
 
-if __name__ == "__main__":
+def cli():
     try:
         sys.exit(main())
     except (lab.LabError, *ftplib.all_errors, http.client.HTTPException, ValueError, KeyError,
             TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Caliza: {error}")
+
+
+
+if __name__ == "__main__":
+    cli()

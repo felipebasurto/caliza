@@ -110,6 +110,7 @@ enum class CommandType
 	ReturnToLibrary,
 	ChangeDisc,
 	OpenCompanionPanel,
+	ConfirmComputer,
 	GenerateReport,
 	SelectGame, // selects the game scope used by the settings projection; empty clears it
 };
@@ -288,6 +289,7 @@ struct DiagnosticsStatus
 	std::string build_id;
 	std::string console_status;
 	std::string web_panel_url;
+	std::string computer_status; // Empty if unavailable, ready, connected or code/request-id.
 	bool web_panel_connected = false;
 	bool probe_available = false;
 	bool report_available = false;

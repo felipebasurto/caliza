@@ -109,6 +109,10 @@ bool orbis_web_qr(std::vector<unsigned char>& modules, int& size, std::string& s
 // the LAN one, else the loopback one; `shown` is the short "<ip>:<port>" (no access token, safe to log). False
 // without a web server.
 bool orbis_web_browser_url(std::string& url, std::string& shown);
+#ifdef CALIZA_LAB
+std::string orbis_computer_status();
+bool orbis_confirm_computer(const std::string& expected);
+#endif
 // How many requests the page's server has had, and how long ago the last one came (-1 while none has).
 void orbis_web_request_stats(uint64_t& count, double& age_s);
 // Log the next `n` requests to boot.log (who loads the page).

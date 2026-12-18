@@ -2,12 +2,12 @@
 
 ## What to check
 
-Run the same disc, settings, route and time window as before. Start from Play for loading issues. Keep original logs private. [Lab](AGENT-QUICKSTART.md) checks boot progress. The companion panel's Game test summary also supports manual sessions. Compare wall time, audio and input alongside VSync/s. Color conversion commands (CSC) are a clue to workload, not proof of video playback.
+Run the same disc, settings, route and time window as before. Start from Play for loading issues. Keep original logs private. [Caliza](CONTROL.md) checks boot progress. The companion panel's Game test summary also supports manual sessions. Compare wall time, audio and input alongside VSync/s. Color conversion commands (CSC) are a clue to workload, not proof of video playback.
 
 | Report | Evidence and next check |
 |---|---|
 | [#17](https://github.com/felipebasurto/caliza/issues/17) Crash Twinsanity | Both regions boot with complete images. The reported PAL run at 1× still spent about 996 ms/s on the EE thread. Keep the existing XGKick fix. Check the same route with normal EE before testing 75%. |
-| [#17](https://github.com/felipebasurto/caliza/issues/17) Hit & Run PAL | Loading stalled after sector 761867 on one setup. A different PS4 reached gameplay. Check Start separately from the street. Only after reaching gameplay, try the optional per-game Recommended preset (75% EE, mild skip, native, MTVU). Prior matched Lab captures improved from 19.36 to 34.11 VSync/s, still below 50. |
+| [#17](https://github.com/felipebasurto/caliza/issues/17) Hit & Run PAL | Loading stalled after sector 761867 on one setup. A different PS4 reached gameplay. Check Start separately from the street. Only after reaching gameplay, try the optional per-game Recommended preset (75% EE, mild skip, native, MTVU). Prior matched captures improved from 19.36 to 34.11 VSync/s, still below 50. |
 | [#18](https://github.com/felipebasurto/caliza/issues/18) Ratchet & Clank 2 | 10–25 FPS on early gameplay, little renderer difference. Keep EETiming for DMA. Check early EE/GPU load. paraLLEl-GS uses supersampling, so a change can leave display dimensions unchanged. |
 | [#19](https://github.com/felipebasurto/caliza/issues/19) Siren 2 | Repeat the camera turn in the tutorial. Isolate the widescreen patch for distortion only. Keep the XGKick fix. Check movie pacing separately. |
 | [#20](https://github.com/felipebasurto/caliza/issues/20) Gregory Horror Show | Strongest control for reported movie slowdown. Compare intro and tutorial separately, with audio. |

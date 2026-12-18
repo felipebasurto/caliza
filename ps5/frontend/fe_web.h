@@ -93,6 +93,10 @@ public:
 
 	bool Start(const WebConfig& cfg);
 	void Stop();
+#ifdef CALIZA_LAB
+	std::string ComputerStatus();
+	bool ConfirmComputer(const std::string& expected);
+#endif
 
 	uint16_t Port() const { return m_port; }
 	const std::string& Token() const { return m_token; } // "" since vk-285-118 (the host harness sends it to the 1.50 page)
@@ -151,7 +155,11 @@ private:
 	void ApiProbe(Response& res);
 #ifdef CALIZA_LAB
 	void ApiLab(const Request& req, Response& res);
-	std::string m_lab_key;
+	std::mutex m_pair_mutex;
+	std::string m_lab_key, m_request_key, m_request_code;
+	double m_request_until = 0;
+	uint64_t m_request_id = 0;
+	void RequestComputer(const Request& req, Response& res);
 #endif
 	void ApiGames(Response& res);
 	void ApiAchievements(Response& res);
