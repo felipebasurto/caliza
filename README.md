@@ -29,6 +29,8 @@
 
 **[What’s new](CHANGELOG.md)** · **[Install Caliza](#install)** · **[Browse game tests](https://github.com/felipebasurto/caliza/issues?q=is%3Aissue%20in%3Atitle%20%22%5BGame%5D%22)** · **[Report a game result](https://github.com/felipebasurto/caliza/issues/new?template=game-report.yml)** · **[Report a setup problem](https://github.com/felipebasurto/caliza/issues/new?template=caliza-bug.yml)**
 
+**[Caliza 0.7.0 is out](https://github.com/felipebasurto/caliza/releases/tag/v0.7.0)** · See [nine PAL game profiles and PS4 results](ps4/PROFILES-07.md). Try Vulkan for Rumble Racing and Underground 2. Keep normal CPU speed with paraLLEl-GS for Dragon Ball Z.
+
 **Release alerts.** On GitHub choose **Watch → Custom → Releases** or subscribe to the [release feed](https://github.com/felipebasurto/caliza/releases.atom). In builds with News, press △ in Diagnostics and scan the QR code. You can also open **News** in the companion panel and turn on **Check GitHub on open** for this browser. The console itself does not need internet access for these notes.
 
 Check the [PS4 game tracker](https://github.com/felipebasurto/caliza/tree/game-tests#readme) for tested settings, screenshots and known slowdowns by release.

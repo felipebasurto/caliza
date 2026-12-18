@@ -2741,14 +2741,14 @@ UiView UiModel::BuildView() const
 			{
 				view.title = "What's new";
 				view.focus_id = "diagnostics:news";
-				info("news", "PS2 CPU", "New code checks");
-				info("math", "Division", "Corrected remainders");
+				info("news", "Caliza 0.7.0", "9 games tested on PS4");
+				info("math", "PS2 CPU", "Faster code checks");
 				info("tests", "Library tests", "Pair from Diagnostics");
-				info("results", "PS4 speed", "Testing needed");
+				info("results", "Game profiles", "PAL recommendations");
 				view.items.front().focused = true;
 				view.items.front().detail = m_snapshot.diagnostics.web_panel_url.empty() ?
-					"Caliza checks several instructions at once before running PS2 code." :
-					"Caliza checks several instructions at once. Scan for details and release notes.";
+					"Try Vulkan for Rumble Racing and Underground 2." :
+					"Scan for game settings, PS4 results and known slowdowns.";
 				view.subtitle = m_snapshot.diagnostics.web_panel_url;
 				if (!view.subtitle.empty())
 					view.subtitle += "#/news";

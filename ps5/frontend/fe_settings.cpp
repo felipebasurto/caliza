@@ -436,7 +436,7 @@ std::string FilterPresetForPlatform(const std::string& preset)
 		const size_t eq = t.find('=');
 		const std::string key = Lower(Trim(t.substr(0, eq)));
 		const std::string value = eq == std::string::npos ? "" : Trim(t.substr(eq + 1));
-		if ((key == "emucore/speedhacks/eecyclerate" && value != "-1") ||
+		if ((key == "emucore/speedhacks/eecyclerate" && value != "-1" && value != "0") ||
 			(key == "upscale_multiplier" && value != "1"))
 			continue;
 		out += line + "\n";

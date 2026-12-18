@@ -352,7 +352,7 @@ function focusMainHeading() {
   });
 }
 // Notes are bundled. Only the opted-in browser queries public release metadata.
-const newsEdition = "2026-12-18-ee";
+const newsEdition = "2026-12-18-v070";
 const releases = "https://github.com/felipebasurto/caliza/releases";
 const newsKey = "caliza.lastReadNews";
 const checksKey = "caliza.checkReleases";
@@ -415,10 +415,11 @@ function renderNews() {
       ${checksEnabled ? `<p role="status">${status}</p>` : ""}
     </div></div>
     <article class="panel panel-pad">
-      <p class="news-date">Development build · 18 December 2026</p>
-      <h2>Faster checks for PS2 code</h2>
-      <p>Games can rewrite their own instructions. Caliza now checks up to four at a time before reusing a compiled block. We also fixed incorrect remainders in some divisions with negative results.</p>
-      <p>Local tests took less time. We still need PS4 gameplay results. Try the same save, scene and settings as before and tell us about slowdowns, freezes or changes in sound.</p>
+      <p class="news-date">0.7.0 · 18 December 2026</p>
+      <h2>Nine games tested on PS4</h2>
+      <p>Caliza spends less time moving temporary values between the CPU and memory. In our PS4 tests, God of War reached 47 FPS on the ship. The Warriors and Underground 2 ran slower with paraLLEl-GS than in our previous tests.</p>
+      <p>Try Vulkan for Rumble Racing and Underground 2. In Underground 2 the race advanced faster, but motion still looked choppy. For Dragon Ball Z: Budokai Tenkaichi 3, keep paraLLEl-GS and normal CPU speed.</p>
+      <p><a href="${releases}/tag/v0.7.0" target="_blank" rel="noopener noreferrer">See all nine PAL settings and release notes ↗</a></p>
       <a class="button ghost" href="/report.html" data-focus-id="news-report">Create a game summary</a>
     </article>
     <article>

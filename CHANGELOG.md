@@ -4,20 +4,17 @@ All notable changes to Caliza are documented in this file.
 
 Caliza is free software under the GNU General Public License, version 3 or later (`COPYING.GPLv3`), based on modified PCSX2 code. Caliza does not include BIOS files, firmware, decryption keys, or games.
 
-## Unreleased · PS4 testing needed
+## Unreleased
 
-- **EE recompiler, round 3.** Long sequences of integer arithmetic can now use up to 12 CPU registers. Caliza also avoids saving temporary values that the game immediately replaces and simplifies some masked shifts. Several synthetic workloads ran faster on the host. A few mixed workloads showed small slowdowns. [Test results and limits](ps4/EE-CODEGEN.md) are available. Gameplay speed on PS4 remains unverified.
+- The Recommended button now includes nine PAL profiles. The offline News screen includes results from the 0.7.0 console tests. These updates were made after the 0.7.0 package was built.
 
-- **EE recompiler, round 2.** Caliza reuses register analysis when compiling PS2 code and shares recovery code between compatible blocks. This saves space in the code cache and reduced compilation time on longer host test blocks. Gameplay speed still needs testing on PS4. The revised test also found that the earlier 68.5% synthetic execution gain did not reproduce consistently with full register analysis. See the [round 2 measurements](ps4/EE-CODEGEN.md).
-- **IOP correctness.** Byte and halfword writes now pass only the requested bits to memory handlers.
+## [0.7.0](https://github.com/felipebasurto/caliza/releases/tag/v0.7.0) · 2026-12-18
 
-- **PS2 CPU performance.** Extended the fast block integrity check down to short 4–28 byte blocks with cold discard stubs (removing hot argument setup on every entry) and made `rsi` available as a 9th general-purpose EE register when fastmem is enabled, reducing register spills and code size on register-heavy blocks. In independent host benchmarks and AMD Jaguar (`btver2`) pipeline simulations against `7c0632a`, small-block checks took 20.4% less time (−31.9% to −45.5% modeled Jaguar cycles, −36.9% hot bytes) and a 9-live-register EE loop dropped 68.5% (−39.1% modeled Jaguar cycles, −45.3% hot bytes) with bit-exact interpreter equivalence. Real PS4 gameplay speed is still unmeasured. See the [EE test method and results](ps4/EE-CODEGEN.md).
-- Caliza also checks up to four instructions at once before reusing compiled code (32–512 byte blocks). This check took 32–35% less time in a local test with 256 blocks sampled from Rumble Racing. Gameplay speed on PS4 is still unknown.
-- The EE recompiler also generates shorter code for arithmetic, addresses, jumps and division by constants. Fixed incorrect remainders for some signed divisions.
-- **News.** Press △ in Diagnostics for a summary on the TV. Scan the QR code or choose News in the companion panel for details. The panel can check GitHub for new releases and previews when opened. This is off by default and never uploads your game list or reports.
+- **Nine games on PS4.** [Game settings and measurements](ps4/PROFILES-07.md) include a Vulkan comparison for Rumble Racing and Underground 2. In matched paraLLEl-GS trials, God of War improved from 44 to 47 FPS. The Warriors fell from 19.6 to 18.7 FPS, and Underground 2 fell from 13.3 to 12.0. These comparisons span multiple changes since the December 16 test build.
+- **PS2 CPU.** Caliza checks several instructions at once before reusing compiled code, reuses register analysis and avoids unnecessary writes to memory. Long arithmetic sequences can use up to 12 CPU registers. Fixed incorrect signed remainders and narrowed IOP memory writes.
+- **Computer controls.** Pair from Diagnostics to run automatic library checks and review reports locally before sharing them.
+- **News.** Press Triangle in Diagnostics or open News in the companion panel. Browser checks for releases and previews are optional.
 - Fixed an intermittent hang when closing an idle library.
-
-To compare performance, use the same save, scene, settings and amount of play time. Include any change in audio, controls or loading in your game report. Back up saves before installing a preview.
 
 ## [0.7.0-test.2](https://github.com/felipebasurto/caliza/releases/tag/v0.7.0-test.2) · 2026-12-18
 
