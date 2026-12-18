@@ -430,7 +430,7 @@ void recSWL()
 	_freeX86reg(arg1regd);
 	_freeX86reg(arg2regd);
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
+	_eeMoveGPRtoR(arg1regd, _Rs_, false);
 	if (_Imm_ != 0)
 		xADD(arg1regd, _Imm_);
 
@@ -506,7 +506,7 @@ void recSWR()
 	_freeX86reg(arg1regd);
 	_freeX86reg(arg2regd);
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
+	_eeMoveGPRtoR(arg1regd, _Rs_, false);
 	if (_Imm_ != 0)
 		xADD(arg1regd, _Imm_);
 
@@ -813,12 +813,12 @@ void recSDL()
 		u32 shift = ((adr & 0x7) + 1) * 8;
 		if (shift == 64)
 		{
-			_eeMoveGPRtoR(arg2reg, _Rt_);
+			_eeMoveGPRtoR(arg2reg, _Rt_, false);
 		}
 		else
 		{
 			vtlb_DynGenReadNonQuad_Const(64, false, false, aligned, RETURN_READ_IN_RAX);
-			_eeMoveGPRtoR(arg2reg, _Rt_);
+			_eeMoveGPRtoR(arg2reg, _Rt_, false);
 			sdlrhelper_const(shift, xSHL, 64 - shift, xSHR, rax, arg2reg);
 		}
 		vtlb_DynGenWrite_Const(64, false, aligned, arg2regd.GetId());
@@ -837,7 +837,7 @@ void recSDL()
 		_freeX86reg(arg2regd);
 		const xRegister32 temp1(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
 		const xRegister64 temp2(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
-		_eeMoveGPRtoR(arg2reg, _Rt_);
+		_eeMoveGPRtoR(arg2reg, _Rt_, false);
 
 		xMOV(temp1, arg1regd);
 		xMOV(temp2, arg2reg);
@@ -898,12 +898,12 @@ void recSDR()
 		u32 shift = (adr & 0x7) * 8;
 		if (shift == 0)
 		{
-			_eeMoveGPRtoR(arg2reg, _Rt_);
+			_eeMoveGPRtoR(arg2reg, _Rt_, false);
 		}
 		else
 		{
 			vtlb_DynGenReadNonQuad_Const(64, false, false, aligned, RETURN_READ_IN_RAX);
-			_eeMoveGPRtoR(arg2reg, _Rt_);
+			_eeMoveGPRtoR(arg2reg, _Rt_, false);
 			sdlrhelper_const(64 - shift, xSHR, shift, xSHL, rax, arg2reg);
 		}
 
@@ -922,7 +922,7 @@ void recSDR()
 		_freeX86reg(arg2regd);
 		const xRegister32 temp1(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
 		const xRegister64 temp2(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
-		_eeMoveGPRtoR(arg2reg, _Rt_);
+		_eeMoveGPRtoR(arg2reg, _Rt_, false);
 
 		xMOV(temp1, arg1regd);
 		xMOV(temp2, arg2reg);

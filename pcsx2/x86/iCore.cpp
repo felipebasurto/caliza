@@ -37,11 +37,13 @@ bool _isAllocatableX86reg(int x86reg)
 	if (x86reg <= 2)
 		return false;
 
-	// We keep the first two argument registers free.
-	// On windows, this is ecx/edx, and it's taken care of above, but on Linux, it uses rsi/rdi.
-	// The issue is when we do a load/store, the address register overlaps a cached register.
-	// TODO(Stenzek): Rework loadstores to handle this and allow caching.
-	if (x86reg == arg1reg.GetId() || x86reg == arg2reg.GetId())
+	// Keep arg1reg (rdi on SysV) free for fastmem addresses. On SysV with
+	// fastmem enabled, arg2reg (rsi) is unused by fastmem loads/stores and
+	// explicitly freed before clobbering in slowmem/unaligned-store paths,
+	// expanding the EE GPR pool from 8 to 9 registers without REX on esi.
+	if (x86reg == arg1reg.GetId())
+		return false;
+	if (!CHECK_FASTMEM && x86reg == arg2reg.GetId())
 		return false;
 
 	// arg3reg is also used for dispatching without fastmem
