@@ -251,7 +251,43 @@ static size_t emit_negative_long_branch(uint8_t* buf)
 
 } // namespace
 
+#include "pcsx2/x86/IOPStore.h"
 #include "ee_integer_test.inl"
+
+static void testIOPStoreValues()
+{
+	CodeRegion code;
+	if (!code.init(4096))
+		std::abort();
+	xSetPtr(code.ptr);
+	xSetTextPtr(nullptr);
+	for (int reg : {-1, 5, 6, 8, 15})
+	{
+		for (int bits : {8, 16, 32})
+		{
+			auto entry = reinterpret_cast<u32 (*)()>(xGetPtr());
+			constexpr u32 value = 0x98765432;
+			auto* data = reinterpret_cast<u32*>(code.ptr + 4080);
+			*data = value;
+			if (reg >= 0)
+			{
+				xPUSH(xRegister64(reg));
+				xMOV(xRegister32(reg), value);
+			}
+			xMOV(eax, 0xabcdef00);
+			R3000A::Dynarec::EmitStoreValue(bits, reg, data);
+			xMOV(eax, arg2regd);
+			if (reg >= 0)
+				xPOP(xRegister64(reg));
+			xRET();
+#ifdef __x86_64__
+			assert(entry() == (value & (0xffffffffu >> (32 - bits))));
+#else
+			(void)entry;
+#endif
+		}
+	}
+}
 
 #include "ee_guard_test.inl"
 #include "bench_ee_integer.inl"
@@ -259,6 +295,7 @@ static size_t emit_negative_long_branch(uint8_t* buf)
 int main(int argc, char** argv)
 {
 	testIntegerEmitter();
+	testIOPStoreValues();
 	testBlockGuards();
 #ifdef __x86_64__
 	if (argc >= 2 && std::strcmp(argv[1], "--ee-bench") == 0)

@@ -1,5 +1,38 @@
 # EE recompiler measurements · December 2026
 
+## Round 2 · compilation and EE code cache vs `9d29702`
+
+The [allocator](../pcsx2/x86/EENextUse.h) remembers the next read or write of each EE integer register while the analysis window advances. It still uses the original search for the final eight instructions and for other register classes. The cache expires at block boundaries, on a changed window end or when the cursor moves backwards. The [differential test](tests/test_ee_next_use.cpp) compares 720,896 allocator counters against the original scan, including rewinds and reuse of the same analysis storage. Run `bash ps4/tools/bench-ee.sh` for this check, guard mutations and IOP argument-width tests.
+
+A separate x86-64 harness under Rosetta compiled 12 synthetic instruction streams using the EE backpropagation pass, register allocator and instruction emitters. All 12 had byte-identical output with both search algorithms. The table shows the change in compilation time per block. Each column gives the median of 33 paired percentage differences after warm-up, in three alternating batches of 11. The reverse order is normalized to the same baseline. The harness includes instruction analysis and code emission. It excludes block discovery, game execution and cache invalidation.
+
+| Input | EE instructions | A/A | A/B | B/A | Repeated A/B | Repeated B/A |
+|---|---:|---:|---:|---:|---:|---:|
+| Short control | 5 | −5.6% | −0.5% | −2.4% | −0.7% | −6.0% |
+| Low pressure | 100 | −4.1% | −7.2% | −13.4% | −13.2% | −9.9% |
+| Nine live registers | 176 | +2.2% | −23.1% | −23.0% | −24.3% | −28.3% |
+| Mixed integers | 78 | +1.9% | −16.2% | −19.4% | −19.8% | −23.8% |
+| Loads and XOR | 76 | +5.6% | −19.7% | −17.9% | −25.3% | −21.8% |
+| Masks and shifts | 82 | +3.9% | −42.0% | −43.9% | −37.2% | −47.6% |
+
+Host scheduling caused large outliers in individual batches. Treat small differences as inconclusive. The original ninth-register benchmark used simplified liveness. With production lookahead the same synthetic loop has 21 GPR loads with eight host registers and one with nine. Its execution-time improvement from the earlier test did not reproduce consistently under this setup. These counts describe the emitted block and give no measure of how frequently a game executes it.
+
+The [entry guard](../pcsx2/x86/EEBlockGuard.h) keeps private immutable reference bytes and shares only the failure path. The path recovers the physical PC from the live pointer in RAX plus a per-mapping offset. Matching length, offset and dispatch target are required. The table is cleared with the EE cache. It costs about 2 KiB outside the code cache on x86-64.
+
+| 256 guards including test body | `7c0632a` | `9d29702` | Round 2 | Hot bytes vs `9d29702` |
+|---|---:|---:|---:|---:|
+| 4–28 bytes | 16,287 | 18,499 | 14,515 | 9,792 unchanged |
+| Mixed | 48,304 | 49,127 | 45,335 | 24,100 unchanged |
+| Medium | 80,659 | 80,659 | 76,819 | 39,184 unchanged |
+
+A 40 MiB test cache with a 64 KiB reserve plus 1 KiB of headroom and a three-byte return body first filled at 579,606 vs 744,469 short guards. One million emissions per distribution still caused 1, 4 and 7 resets respectively on both versions. All 1,004 sampled mutations per distribution triggered the expected discard PC and size, then passed again after restoration. This isolates guard storage. Real block bodies, invalidations and compilation rates depend on the title.
+
+The IOP emitter now zero-extends byte and halfword writes before calling C. A host test caught upper bits reaching a callback and checked 18 cases including dirty RSI. A supplementary EE memory test ran 840 executions across fastmem off, on, marked-faulting and patched accesses. It trapped 165 protected-page faults, generated production backpatches and restarted the test block with restored input. Removing the RSI save in the test produced a register mismatch. Actual console fault resumption, guest exceptions and peripheral side effects remain unverified.
+
+Rejected alternatives included using EAX for zero stores, caching the shortest searches and replacing constant-register AND masks with MOVZX. Smaller code or fewer spills alone did not establish faster execution. No new PS4 frame times or FPS were measured. Prioritize Hit & Run PAL on foot separately from the pre-Start hang, Crash Twinsanity PAL and Burnout 3 with identical settings, saves, inputs, warm-up, frame range, audio and image checks.
+
+---
+
 ## Small-block integrity guards and 9th EE GPR (`rsi`) · follow-up to 7c0632a
 
 - **4–28 byte block guards ([EEBlockGuard.h](../pcsx2/x86/EEBlockGuard.h)).** Lowered `MinBytes` from 32 to 4 so every single-page block up to 512 bytes uses a cold 16-byte discard stub at the top of the EE cache instead of executing hot `arg1reg`/`arg2reg` setup moves on every entry. Blocks of 4–12 bytes use compact scalar comparisons without reading past page boundaries; 16–28 byte blocks use the fixed 128-bit SSE guard.

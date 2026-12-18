@@ -4,6 +4,7 @@
 #include <ctime>
 
 #include "iR3000A.h"
+#include "IOPStore.h"
 #include "IopMem.h"
 #include "IopDma.h"
 #include "IopGte.h"
@@ -1059,7 +1060,7 @@ static void rpsxCalcAddressOperand()
 		xADD(arg1regd, _Imm_);
 }
 
-static void rpsxCalcStoreOperand()
+static void rpsxCalcStoreOperand(int bits)
 {
 	int rt;
 	if (PSX_IS_CONST1(_Rt_))
@@ -1067,12 +1068,9 @@ static void rpsxCalcStoreOperand()
 	else
 		rt = _checkX86reg(X86TYPE_PSX, _Rt_, MODE_READ);
 
+	// Save a dirty source in ESI at full width before narrowing it.
 	_freeX86reg(arg2regd);
-
-	if (rt >= 0)
-		xMOV(arg2regd, xRegister32(rt));
-	else
-		xMOV(arg2regd, ptr32[&psxRegs.GPR.r[_Rt_]]);
+	R3000A::Dynarec::EmitStoreValue(bits, rt, &psxRegs.GPR.r[_Rt_]);
 }
 
 static void rpsxLoad(int size, bool sign)
@@ -1192,7 +1190,7 @@ static void rpsxLW()
 static void rpsxSB()
 {
 	rpsxCalcAddressOperand();
-	rpsxCalcStoreOperand();
+	rpsxCalcStoreOperand(8);
 	_psxFlushCall(FLUSH_FULLVTLB);
 	xFastCall((void*)iopMemWrite8);
 }
@@ -1200,7 +1198,7 @@ static void rpsxSB()
 static void rpsxSH()
 {
 	rpsxCalcAddressOperand();
-	rpsxCalcStoreOperand();
+	rpsxCalcStoreOperand(16);
 	_psxFlushCall(FLUSH_FULLVTLB);
 	xFastCall((void*)iopMemWrite16);
 }
@@ -1216,7 +1214,7 @@ static void rpsxSW()
 	}
 
 	rpsxCalcAddressOperand();
-	rpsxCalcStoreOperand();
+	rpsxCalcStoreOperand(32);
 	_psxFlushCall(FLUSH_FULLVTLB);
 	xFastCall((void*)iopMemWrite32);
 }

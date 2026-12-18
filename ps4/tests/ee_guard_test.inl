@@ -37,6 +37,7 @@ static void testBlockGuards()
 	assert(!EEBlockGuard::Emit(mem + page, 32, 0x4000, discard, top, top - checkpoint - 47));
 	assert(xGetPtr() == checkpoint && top == original_top);
 	const bool previous = x86Emitter::use_avx;
+	EEBlockGuard::DiscardStubs stubs;
 	sptr first_size = 0;
 	for (const bool avx : {false, true})
 	{
@@ -49,7 +50,7 @@ static void testBlockGuards()
 				u8* live = mem + page + offset;
 				const u32 pc = 0x184000 + offset;
 				[[maybe_unused]] auto entry = reinterpret_cast<GuardFunction>(xGetPtr());
-				if (!EEBlockGuard::Emit(live, size, pc, discard, top, 65536))
+				if (!EEBlockGuard::Emit(live, size, pc, discard, top, 65536, &stubs))
 					std::abort();
 				xXOR(eax, eax);
 				xRET();
@@ -79,15 +80,40 @@ static void testBlockGuards()
 		else
 			assert(xGetPtr() - begin == first_size);
 	}
+	// Only the mismatch stub may be shared. A new generation needs a new
+	// stub even if it reuses the same addresses. Check modulo-32 PC recovery.
+	for (unsigned pass = 0; pass < 2; ++pass)
+	{
+		stubs = {};
+		auto* before = top;
+		for (u32 offset : {0u, 4u, 8u})
+		{
+			const u32 pc = 0xfffffff8u + offset;
+			[[maybe_unused]] auto entry = reinterpret_cast<GuardFunction>(xGetPtr());
+			auto* data = mem + page + offset;
+			if (!EEBlockGuard::Emit(data, 4, pc, discard, top, 65536, &stubs))
+				std::abort();
+			assert(top == before - 16);
+			xXOR(eax, eax);
+			xRET();
+#ifdef __x86_64__
+			assert(entry() == 0);
+			*data ^= 1;
+			assert(entry() == ((1ULL << 32) | pc));
+			*data ^= 1;
+#endif
+		}
+	}
 	// Two versions of overlapping code must never share mutable references.
 	u8* live = mem + page;
 	for (unsigned pass = 0; pass < 2; ++pass)
 	{
 		auto* start = xGetPtr();
 		u8* end = top;
+		stubs = {};
 		auto compile = [&](u32 pc) {
 			auto fn = reinterpret_cast<GuardFunction>(xGetPtr());
-			if (!EEBlockGuard::Emit(live, 36, pc, discard, top, 65536))
+			if (!EEBlockGuard::Emit(live, 36, pc, discard, top, 65536, &stubs))
 				std::abort();
 			xXOR(eax, eax);
 			xRET();
@@ -179,6 +205,7 @@ static void benchGuards(const std::vector<u32>& words, bool avx)
 		if (!blocks)
 			continue;
 		auto emit = [&](bool fast) {
+			EEBlockGuard::DiscardStubs stubs;
 			xAlignPtr(64);
 			auto start = xGetPtr();
 			u8* top = code.ptr + code.size;
@@ -192,7 +219,7 @@ static void benchGuards(const std::vector<u32>& words, bool avx)
 				auto begin = xGetPtr();
 				if (fast)
 				{
-					if (!EEBlockGuard::Emit(live, size, pc, discard, top, 65536))
+					if (!EEBlockGuard::Emit(live, size, pc, discard, top, 65536, &stubs))
 						std::abort();
 				}
 				else

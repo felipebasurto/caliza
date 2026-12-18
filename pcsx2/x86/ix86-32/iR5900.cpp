@@ -19,6 +19,7 @@
 #include "x86/iR5900.h"
 #include "x86/EEInteger.h"
 #include "x86/EEBlockGuard.h"
+#include "x86/EENextUse.h"
 #include "x86/iR5900Analysis.h"
 #ifdef ORBIS_PS4
 #include "ps4/ps4_jit_prof.h"
@@ -115,6 +116,8 @@ static u8* recPtr = nullptr;
 // Code grows up, immutable block checks grow down. Reserve the same
 // 64 KiB margin for the last compilation and fastmem backpatch thunks.
 static u8* recPtrEnd = nullptr;
+static Dynarec::EEBlockGuard::DiscardStubs s_discardStubs;
+static EENextUse s_nextUse;
 size_t OrbisRecEEUsed(size_t* size)
 {
 	*size = HostMemoryMap::EErecSize;
@@ -758,6 +761,7 @@ static void recReserve()
 	fflush(stdout);
 	recPtr = SysMemory::GetEERec();
 	recPtrEnd = SysMemory::GetEERecEnd();
+	s_discardStubs = {};
 #ifdef ORBIS_PS4
 	OrbisJitProfInit(OrbisJitKind::EE,
 		reinterpret_cast<uint64_t>(SysMemory::GetEERec()),
@@ -798,6 +802,7 @@ static void recResetRaw()
 	printf("[dbg] recreset: eerec=%p\n", (void*)SysMemory::GetEERec());
 	fflush(stdout);
 	recPtrEnd = SysMemory::GetEERecEnd();
+	s_discardStubs = {};
 	xSetPtr(SysMemory::GetEERec());
 	printf("[dbg] recreset: _DynGen_Dispatchers begin\n");
 	fflush(stdout);
@@ -2010,30 +2015,7 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 	// pc might be past s_nEndBlock if the last instruction in the block is a DI.
 	if (pc <= s_nEndBlock && (g_pCurInstInfo + (s_nEndBlock - pc) / 4 + 1) <= s_pInstCache + s_nInstCacheSize)
 	{
-		int count;
-		for (u32 i = 0; i < iREGCNT_GPR; ++i)
-		{
-			if (x86regs[i].inuse)
-			{
-				count = _recIsRegReadOrWritten(g_pCurInstInfo, (s_nEndBlock - pc) / 4 + 1, x86regs[i].type, x86regs[i].reg);
-				if (count > 0)
-					x86regs[i].counter = 1000 - count;
-				else
-					x86regs[i].counter = 0;
-			}
-		}
-
-		for (u32 i = 0; i < iREGCNT_XMM; ++i)
-		{
-			if (xmmregs[i].inuse)
-			{
-				count = _recIsRegReadOrWritten(g_pCurInstInfo, (s_nEndBlock - pc) / 4 + 1, xmmregs[i].type, xmmregs[i].reg);
-				if (count > 0)
-					xmmregs[i].counter = 1000 - count;
-				else
-					xmmregs[i].counter = 0;
-			}
-		}
+		s_nextUse.Update(g_pCurInstInfo, (s_nEndBlock - pc) / 4 + 1);
 	}
 
 	if (g_pCurInstInfo->info & EEINST_COP2_FLUSH_VU0_REGISTERS)
@@ -2338,7 +2320,7 @@ static void memory_protect_recompiled_code(u32 startpc, u32 size)
 			break;
 
 		case ProtMode_Manual:
-			if (Dynarec::EEBlockGuard::Emit(PSM(inpage_ptr), inpage_sz, inpage_ptr, DispatchBlockDiscard, recPtrEnd, _64kb))
+			if (Dynarec::EEBlockGuard::Emit(PSM(inpage_ptr), inpage_sz, inpage_ptr, DispatchBlockDiscard, recPtrEnd, _64kb, &s_discardStubs))
 				break;
 
 			xMOV(arg1regd, inpage_ptr);
@@ -2991,6 +2973,7 @@ StartRecomp:
 	{
 		// Finally: Generate x86 recompiled code!
 		g_pCurInstInfo = s_pInstCache;
+		s_nextUse.Reset();
 		while (!g_branch && pc < s_nEndBlock)
 		{
 #ifdef DUMP_BLOCKS
